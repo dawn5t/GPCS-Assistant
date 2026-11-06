@@ -33,7 +33,7 @@ GPCS-Assistant/
     bootstrap/execution/initialization-plan.md
 ```
 
-后续运行骨架添加 pyproject.toml、精确版本的依赖锁文件、.env.example、src/gpcs_assistant/ 与 tests/。tests 中的样例采用合成数据或获准脱敏数据，固定响应回归和真实模型评估分别记录。
+运行骨架已添加 pyproject.toml、requirements.lock、.env.example、src/gpcs_assistant/ 与 tests/。当前源码包含 app.py、contracts.py、settings.py 和包入口，其余模块按后续功能创建。测试通过 HTTP 入口验证状态、配置与日志；真实模型评估在接入阶段记录。
 
 ## 第一条可运行路径
 
