@@ -1,42 +1,21 @@
 # GPCS Assistant 应用结构
 
-首版采用单个 Python 后端应用，由 GPCS-Web 提供聊天面板。应用通过 GPCS-API 读取记录，调用组内模型生成摘要。数据权限、查询和来源由应用控制。
+入口 `assistant.App.create_app` 装配配置、HTTP 客户端依赖、全服务读取并发及内存会话。代码目录使用小写单词，业务模块采用大驼峰；框架约定文件名保持不变。
 
-## 责任与调用方向
+| 模块 | 职责 |
+|---|---|
+| App、Contracts | 公开 HTTP、输入拒绝、响应类型、隐私日志 |
+| Settings、Access | 启动配置与服务端固定共享访问范围；authenticated 在可信身份源实现前不可用 |
+| Conversation | 浏览器 Cookie 所有者、短时会话、在途任务、最近结果及有界过期标记 |
+| GPCSClient | 固定根地址的 GET、上游结构验证、服务端授权头、预算和有界响应读取 |
+| Retrieval | 两类关系分页、索引变化重读、稳定记录身份匹配、原值及来源 |
+| Assistant | 当前页面与显式对象优先级、候选、查询调度与模型降级 |
+| ModelClient | OpenAI 兼容或 Ollama 协议、结构化意图及摘要、引用校验 |
 
-| 职责 | 计划代码位置 | 需要解决的问题 |
-|---|---|---|
-| HTTP 入口与组装 | src/gpcs_assistant/app.py | 装配依赖，处理请求、状态码和生命周期 |
-| 对外数据结构 | src/gpcs_assistant/contracts.py | 明确范围查询、问答、候选、证据和错误字段 |
-| 配置 | src/gpcs_assistant/settings.py | 读取并验证端点、访问模式与具名限额，给出缺省行为 |
-| 访问范围 | src/gpcs_assistant/access.py | 得到可信身份及允许读取范围，隔离共享数据中的聊天状态 |
-| GPCS 适配 | src/gpcs_assistant/gpcs.py | 固定上游与允许的只读接口，处理分页、超时与响应 |
-| 证据组织 | src/gpcs_assistant/retrieval.py | 精确对应实验记录、去重、保留条件和来源、说明覆盖范围 |
-| 问答流程 | src/gpcs_assistant/assistant.py | 解释意图、调度查询、执行预算、校验模型答案及降级 |
-| 模型适配 | src/gpcs_assistant/model.py | 连接选定的模型协议，解析结构化结果及处理调用失败 |
-| 短时会话 | src/gpcs_assistant/conversation.py | 保存对象选择、追问和请求状态，处理过期与重复提交 |
+浏览器 Cookie 只隔离对话，不授予数据权限。共享范围由服务端配置固定。会话只保存短期对象和请求结果；不引入数据库或外部缓存。完成响应最多保留配置历史轮数，过期请求编号最多随该会话100轮上限保留。应用重启使会话过期。
 
-入口调用应用流程，应用流程通过 GPCS 与模型适配执行具体访问。外部配置在应用组装处读取并传入。只有实际职责或已验证需求需要时才增加文件或抽象。提示词初期随模型调用逻辑维护，出现多类稳定模板后再按用途归档。
+GPCS 与模型通过构造参数提供 HTTP transport，测试替换的是外部 HTTP 协议，验收仍从公开助手接口观察。证据由检索结果显式组装；模型不写数值表。来源 ID 由实体类型和编号组成，只在当前响应用于引用，不作为认证凭据。候选和会话随机编号用于隔离与选择；不引入内容哈希。SessionObject 明确声明页面与候选字段；会话保存带类型的 Answer 任务及请求规范 JSON 指纹，指纹只用于相同 requestId 的内容冲突判定。缓存重试须重新读取各来源确认权限，目录可读不能替代实体授权。
 
-## 初始化产物
+模型证据超限时复制事实列表以裁剪完整记录，保留调用者拥有的原证据表；其余读取对象仅由单轮流程拥有。GPCS 请求与模型请求都使用受控生命周期，失败关闭客户端。服务不调用写接口；GPCS 关系 GET 自身的索引维护副作用沿用上游契约。
 
-```text
-GPCS-Assistant/
-  README.md
-  .gitignore
-  docs/
-    architecture.md
-  AGENTS.md                     # 本地入口，Git 排除
-  .tmp/                         # 本地约束、方案与证据，Git 排除
-    AGENTS.md
-    README.md
-    bootstrap/execution/initialization-plan.md
-```
-
-运行骨架已添加 pyproject.toml、requirements.lock、.env.example、src/gpcs_assistant/ 与 tests/。当前源码包含 app.py、contracts.py、settings.py 和包入口，其余模块按后续功能创建。测试通过 HTTP 入口验证状态、配置与日志；真实模型评估在接入阶段记录。
-
-## 第一条可运行路径
-
-先建立无模型依赖的 capabilities 接口。在访问范围尚未核实时返回 available=false，再验证非法输入和不可用状态。随后接入隔离 GPCS 样例，经查询接口得到来源，最后接入模型和网页。服务启动、依赖锁定、公开接口测试及配置缺失行为构成运行骨架验收。
-
-后续录入阶段在应用流程增加原始文件解析、对象匹配和经过写权限验证的上传。数据与领域对象由 GPCS 管理，助手通过其接口执行任务。
+真实接入需独立确认授权数据集、关系分页部署版本、实际模型名与允许发送范围，并人工核对摘要科学结论。当前只读实现不承担原始文件解析或上传。

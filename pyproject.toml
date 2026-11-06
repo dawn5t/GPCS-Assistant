@@ -21,6 +21,7 @@ test = ["pytest>=8,<10"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
+include = ["assistant*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

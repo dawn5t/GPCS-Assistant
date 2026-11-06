@@ -1,0 +1,130 @@
+"""Fixed-origin, GET-only GPCS protocol and bounded response streaming."""
+import asyncio
+import json
+from time import perf_counter
+import httpx
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
+from assistant.Access import Failure
+
+class UpstreamRecord(BaseModel):
+    model_config = ConfigDict(strict=True)
+    ID: str | None = None
+    name: str | None = None
+    sampleID: str | None = None
+    contextID: int | str | None = None
+    partIDs: list[int | str] = []
+    unit: str | None = None
+    value: JsonValue = None
+    environment: JsonValue = None
+
+class UpstreamExperiment(BaseModel):
+    records: list[UpstreamRecord]
+
+class UpstreamPart(BaseModel):
+    model_config = ConfigDict(strict=True)
+    ID: int | str
+    name: str
+
+class UpstreamPartPage(BaseModel):
+    items: list[UpstreamPart]
+
+class UpstreamPagination(BaseModel):
+    model_config = ConfigDict(strict=True)
+    page: int = Field(ge=1)
+    pageSize: int = Field(ge=1)
+    total: int | None = Field(default=None, ge=0)
+    hasMore: bool
+
+class UpstreamRelationship(BaseModel):
+    model_config = ConfigDict(strict=True)
+    experimentID: int | str
+    recordID: str | None = None
+    contextID: int | str | None = None
+    partIDs: list[int | str] = Field(default_factory=list)
+
+class UpstreamRelationshipPage(BaseModel):
+    model_config = ConfigDict(strict=True)
+    entityType: str
+    entityID: int | str
+    kind: str
+    indexVersion: str
+    partial: bool
+    items: list[UpstreamRelationship]
+    pagination: UpstreamPagination
+
+class GPCS:
+    def __init__(self, config, transport=None, semaphore=None):
+        self.config, self.transport = config, transport
+        self.calls = 0
+        self.semaphore = semaphore or asyncio.Semaphore(config.gpcs_concurrency)
+        self.deadline = perf_counter() + config.turn_timeout_seconds
+
+    async def read(self, path, params=None):
+        remaining = self.deadline - perf_counter() - min(self.config.response_reserve_seconds, self.config.turn_timeout_seconds / 2)
+        if remaining <= 0:
+            raise Failure(504,'query_timeout','本轮检索超时。')
+        try:
+            async with asyncio.timeout(min(remaining,self.config.gpcs_timeout)):
+                async with self.semaphore:
+                    return await self._read(path, params)
+        except TimeoutError:
+            raise Failure(504,'query_timeout','本轮检索超时。') from None
+
+    async def probe(self):
+        data = await self.read('part/view', {'pageIndex':1,'pageSize':1})
+        if not isinstance(data.get('items'), list):
+            raise Failure(502,'upstream_invalid','只读访问探测返回无效。')
+
+    async def _read(self, path, params=None):
+        if self.calls >= self.config.http_limit:
+            raise Failure(504, 'query_timeout', '本轮读取预算已用完。')
+        self.calls += 1
+        remaining = self.deadline - perf_counter()
+        if remaining <= 0:
+            raise Failure(504, 'query_timeout', '本轮检索超时。')
+        headers = {}
+        if self.config.gpcs_authorization:
+            headers['Authorization'] = self.config.gpcs_authorization.get_secret_value()
+        try:
+            async with httpx.AsyncClient(transport=self.transport, follow_redirects=False, trust_env=False) as client:
+                async with client.stream('GET', str(self.config.gpcs_url).rstrip('/') + '/api/' + path,
+                                         params=params, headers=headers, timeout=httpx.Timeout(min(remaining,self.config.gpcs_timeout), connect=min(remaining,5))) as response:
+                    if response.status_code in (401,403):
+                        raise Failure(response.status_code, 'unauthenticated' if response.status_code==401 else 'forbidden', '上游拒绝读取，本轮证据已清除。')
+                    if response.status_code == 404:
+                        raise Failure(502, 'upstream_invalid', '目标记录或所需只读接口不存在。')
+                    if response.status_code != 200:
+                        raise Failure(503,'gpcs_unavailable','GPCS 暂时无法读取。')
+                    chunks, size = [], 0
+                    async for chunk in response.aiter_bytes():
+                        size += len(chunk)
+                        if size > self.config.response_bytes:
+                            raise Failure(502,'upstream_invalid','上游响应超过大小限制。')
+                        chunks.append(chunk)
+                    result = json.loads(b''.join(chunks))
+                    if not isinstance(result,dict):
+                        raise ValueError()
+                    if path=='part/view':
+                        UpstreamPartPage.model_validate(result)
+                    elif path.endswith('/relationships'):
+                        UpstreamRelationshipPage.model_validate(result)
+                    return result
+        except httpx.TimeoutException:
+            raise Failure(504,'query_timeout','GPCS 请求超时。') from None
+        except (httpx.HTTPError, OSError):
+            raise Failure(503,'gpcs_unavailable','GPCS 暂时无法连接。') from None
+        except (ValueError, TypeError):
+            raise Failure(502,'upstream_invalid','GPCS 返回格式无效。') from None
+
+    async def detail(self, kind, identity):
+        if kind not in ('part','experiment') or not str(identity).isdigit() or int(identity)<1:
+            raise Failure(422,'invalid_request','对象编号无效。')
+        data = await self.read(f'{kind}/detail/{identity}')
+        if str(data.get('ID')) != str(identity) or not isinstance(data.get('name'),str):
+            raise Failure(502,'upstream_invalid','对象身份无法核对。')
+        if kind == 'experiment':
+            try:
+                UpstreamExperiment.model_validate(data)
+            except ValidationError:
+                raise Failure(502,'upstream_invalid','实验记录字段类型无效。') from None
+        return data

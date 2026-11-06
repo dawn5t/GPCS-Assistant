@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 import pytest
 
-from gpcs_assistant.app import create_app
+from assistant.App import create_app
 
 
 def test_unconfigured_service_reports_unresolved_scope():

@@ -1,0 +1,138 @@
+"""Evidence assembled from verified record identities, never model values."""
+from collections import Counter
+from assistant.Access import Failure
+
+
+def empty_result(body, conversation):
+    return dict(requestId=body.requestId,conversationId=conversation,scopeKey=body.scopeKey,
+                status='sources_only',summary=None,candidates=[],sources=[],facts=[],experimentDetails=[],
+                coverage={'direct':None,'context':None,'records':None},notices=[])
+
+
+def notice(result, code, text):
+    if not any(n['code']==code for n in result['notices']):
+        result['notices'].append({'code':code,'text':text})
+
+
+def experiment(result, data, selected=None):
+    identity = str(data['ID'])
+    source = 'experiment:'+identity
+    result['sources'].append(dict(sourceId=source,entityType='experiment',entityId=identity,label=data['name']))
+    result['experimentDetails'].append(dict(experimentId=identity,name=data['name'],globalEnvironment=data.get('globalEnvironment'),sourceIds=[source]))
+    records = data.get('records')
+    if not isinstance(records,list) or any(not isinstance(r,dict) for r in records):
+        raise Failure(502,'upstream_invalid','实验测量字段无效。')
+    counts = Counter(r.get('ID') for r in records if isinstance(r.get('ID'),str) and r.get('ID'))
+    if not records:
+        notice(result,'missing_measurements','实验未记录测量行。')
+    for row in records:
+        rid = row.get('ID')
+        if not rid or counts[rid]!=1:
+            notice(result,'record_identity_missing','记录编号缺失或重复，仅显示实验来源。')
+            continue
+        if selected is not None and rid not in selected:
+            continue
+        if 'value' not in row:
+            notice(result,'missing_value','测量值字段缺失，未生成该行数值。')
+            continue
+        result['facts'].append(dict(sourceIds=[source],experimentId=identity,recordId=rid,sampleId=row.get('sampleID'),contextId=row.get('contextID'),partIds=row.get('partIDs',[]),relationshipKinds=sorted(selected[rid]) if selected is not None else [],measureName=row.get('name'),value=row['value'],unit=row.get('unit'),recordEnvironment=row.get('environment')))
+    if selected is None:
+        result['coverage']['records'] = dict(loaded=len(records),total=len(records),hasMore=False)
+
+async def relationship_group(gpcs, part_id):
+    versions, groups, coverage = set(), {}, {}
+    for kind, label in [('direct-records','direct'),('context-records','context')]:
+        loaded,total,more,partial = 0,None,True,False
+        for page in range(1,gpcs.config.pages_per_kind+1):
+            data = await gpcs.read(f"part/{part_id}/relationships", {'kind':kind,'page':page,'pageSize':gpcs.config.page_size})
+            p=data.get('pagination',{})
+            if (data.get('entityType')!='part' or str(data.get('entityID'))!=str(part_id) or data.get('kind')!=kind
+                or p.get('page')!=page or p.get('pageSize')!=gpcs.config.page_size or not isinstance(p.get('hasMore'),bool)
+                or not isinstance(data.get('items'),list) or not isinstance(data.get('partial'),bool) or not isinstance(data.get('indexVersion'),str)):
+                raise Failure(502,'upstream_invalid','关系分页字段无法核对。')
+            versions.add(data['indexVersion'])
+            loaded+=len(data['items']); total=p.get('total'); more=p['hasMore']; partial=partial or data['partial']
+            for row in data['items']:
+                if not isinstance(row,dict):
+                    raise Failure(502,'upstream_invalid','关系条目格式无效。')
+                eid=str(row.get('experimentID',''))
+                if not eid.isdigit() or int(eid)<1:
+                    raise Failure(502,'upstream_invalid','关系实验身份缺失。')
+                rid=row.get('recordID')
+                if rid is not None and not isinstance(rid,str):
+                    raise Failure(502,'upstream_invalid','关系记录编号类型无效。')
+                groups.setdefault(eid,{}).setdefault(rid,{}).setdefault(kind,[]).append(row)
+            if not more: break
+        coverage[label]=dict(loaded=loaded,total=total,hasMore=more,indexPartial=partial)
+    return groups,coverage,len(versions)>1
+
+
+def verified_kinds(record, relations, part_id):
+    verified=set()
+    for kind, snapshots in relations.items():
+        valid=True
+        for snapshot in snapshots:
+            if kind=='direct-records' and str(part_id) not in {str(value) for value in record.get('partIDs',[])}:
+                valid=False
+            if kind=='context-records':
+                context=snapshot.get('contextID')
+                if context is None or record.get('contextID') is None or str(context)!=str(record['contextID']):
+                    valid=False
+            if 'contextID' in snapshot and str(snapshot['contextID'])!=str(record.get('contextID')):
+                valid=False
+            if 'partIDs' in snapshot:
+                if not isinstance(snapshot['partIDs'],list) or {str(v) for v in snapshot['partIDs']}!={str(v) for v in record.get('partIDs',[])}:
+                    valid=False
+        if valid: verified.add(kind)
+    return verified
+
+
+async def part_experiments(gpcs, result, part):
+    result['sources'].append(dict(sourceId='part:'+str(part['ID']),entityType='part',entityId=str(part['ID']),label=part['name']))
+    groups,coverage,details,selected_by_experiment={}, {}, {}, {}
+    changed=False
+    for attempt in range(2):
+        try:
+            groups,coverage,inconsistent=await relationship_group(gpcs,part['ID'])
+        except Failure as exc:
+            if exc.status in (401,403) or not coverage: raise
+            result['status']='partial'
+            notice(result,exc.code,exc.message)
+            break
+        details,selected_by_experiment={},{}
+        mismatch=False
+        for eid, selected in list(groups.items())[:gpcs.config.experiment_limit]:
+            try:
+                data=await gpcs.detail('experiment',eid)
+                details[eid]=data
+                records=data['records']
+                counts=Counter(row.get('ID') for row in records)
+                verified={}
+                for rid,relations in selected.items():
+                    if not rid or counts[rid]!=1:
+                        mismatch=True
+                        continue
+                    row=next(row for row in records if row.get('ID')==rid)
+                    kinds=verified_kinds(row,relations,part['ID'])
+                    if kinds!=set(relations): mismatch=True
+                    if kinds: verified[rid]=kinds
+                selected_by_experiment[eid]=verified
+            except Failure as exc:
+                if exc.status in (401,403): raise
+                result['status']='partial'
+                notice(result,exc.code,exc.message)
+        if not inconsistent and not mismatch: break
+        changed=True
+        if attempt==1:
+            result['status']='partial'
+            notice(result,'index_changed' if inconsistent else 'record_identity_missing',
+                   '关系或记录在重读后仍无法一致核对，仅展示已验证的关联与实验来源。')
+    result['coverage'].update(coverage)
+    if any(v['hasMore'] or v['indexPartial'] for v in coverage.values()) or len(groups)>gpcs.config.experiment_limit:
+        result['status']='partial'
+        notice(result,'partial_coverage','仅展示本轮预算内已核实记录。')
+    for eid,data in details.items():
+        experiment(result,data,selected_by_experiment.get(eid,{}))
+    if not groups and result['status']!='partial': result['status']='empty'
+    if changed: notice(result,'relationship_reread','关系或记录发生变化，已在本轮预算内重新读取一次。')
+    notice(result,'snapshot_limit','关系页与实验详情没有跨接口事务快照；请回到来源核对。')
