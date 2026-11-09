@@ -45,3 +45,17 @@ location ^~ /assistant/ {
 默认服务全轮预算 120 秒，代理读写等待略长于该预算。设置 `GPCS_ASSISTANT_COOKIE_SECURE=true`，使用单个 worker；模型密钥及上游固定授权只注入助手进程，网页和代理配置不保存这些密钥。先核对同源 Cookie、范围状态、失败响应和来源导航，再开放入口。本地联调代理与截图验证不代表正式部署。
 
 回退时先关闭网页助手入口或撤销 `/assistant` 代理，再停止助手进程；主 GPCS 页面及 API 保持原来的路由。重启会清空短时会话，网页应提示重新提问。
+
+## 本地联调预览
+
+前端、API 与助手是独立进程；Core 由 API 导入，不需要单独启动服务。先按相应仓库说明启动当前 API，再启动助手。在 GPCS-Web 的 PowerShell 中把两个代理目标明确指向本机：
+
+```powershell
+$env:GPCS_PROXY_TARGET='http://127.0.0.1:8020'
+$env:ASSISTANT_PROXY_TARGET='http://127.0.0.1:8012'
+npm.cmd run dev -- --host 127.0.0.1 --port 5181 --strictPort
+```
+
+这里的端口是示例，应与实际后端监听端口一致。通过前端同源路径检查 `/assistant/capabilities` 和 `/api/experiment/detail/{ID}`，确认可用范围后再查询。仅执行 npm dev 不会启动 API 或助手；npm preview 也不会自动提供完整联调代理。构建预览须先 npm.cmd run build，并由同源代理同时提供 dist、/api 和 /assistant。
+
+已准备隔离样例的本机环境另有 `.tmp/readonly-demo/execution/local-preview.md` 与 `Preview.ps1`，支持 `-Mode Build`、`-Mode Dev`、`-Action Check`、`-Action Stop`。这些本地文件不随 Git 分发，依赖该机器已配置的解释器、数据和模型端点；全新克隆应先准备环境。本机具体地址和凭据只放本地说明及配置。
