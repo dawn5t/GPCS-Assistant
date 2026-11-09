@@ -5,6 +5,7 @@ from time import perf_counter
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 from assistant.Access import Failure
+from assistant.Settings import Settings
 
 class UpstreamRecord(BaseModel):
     model_config = ConfigDict(strict=True)
@@ -53,14 +54,18 @@ class UpstreamRelationshipPage(BaseModel):
     pagination: UpstreamPagination
 
 class GPCS:
-    def __init__(self, config, transport=None, semaphore=None):
+    def __init__(self, config: Settings, transport: httpx.AsyncBaseTransport | None = None,
+                 semaphore: asyncio.Semaphore | None = None, *, http_limit: int | None = None,
+                 timeout_seconds: float | None = None) -> None:
         self.config, self.transport = config, transport
         self.calls = 0
+        self.http_limit = config.http_limit if http_limit is None else http_limit
+        self.timeout_seconds = config.turn_timeout_seconds if timeout_seconds is None else timeout_seconds
         self.semaphore = semaphore or asyncio.Semaphore(config.gpcs_concurrency)
-        self.deadline = perf_counter() + config.turn_timeout_seconds
+        self.deadline = perf_counter() + self.timeout_seconds
 
     async def read(self, path, params=None):
-        remaining = self.deadline - perf_counter() - min(self.config.response_reserve_seconds, self.config.turn_timeout_seconds / 2)
+        remaining = self.deadline - perf_counter() - min(self.config.response_reserve_seconds, self.timeout_seconds / 2)
         if remaining <= 0:
             raise Failure(504,'query_timeout','本轮检索超时。')
         try:
@@ -76,7 +81,7 @@ class GPCS:
             raise Failure(502,'upstream_invalid','只读访问探测返回无效。')
 
     async def _read(self, path, params=None):
-        if self.calls >= self.config.http_limit:
+        if self.calls >= self.http_limit:
             raise Failure(504, 'query_timeout', '本轮读取预算已用完。')
         self.calls += 1
         remaining = self.deadline - perf_counter()

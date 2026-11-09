@@ -21,11 +21,11 @@ GET /assistant/capabilities 的成功响应示例使用合成范围标识。
 
 scopeKey 为服务端给当前访问范围的非敏感标识，不能包含凭据。它用来检测客户端状态是否过期；每轮查询仍独立验证访问身份。accessMode 取 shared 或 authenticated。服务端尚未确定允许范围时 available 为 false，reasonCode 为 scope_unresolved；上游暂时不可达时为 gpcs_unavailable。此接口无需调用模型。
 
-authenticated 模式以认证入口验证的用户主体绑定会话；shared 模式的数据权限固定为获准共享的同一数据集，会话隔离另用服务端签发的随机浏览器 Cookie。Cookie 采用 HttpOnly、SameSite=Lax，正式 HTTPS 环境设置 Secure；它只隔离聊天状态。每个浏览器最多 5 个会话，不同浏览器不能凭 conversationId 读取对方对话。身份或授权版本变化时生成新的 scopeKey。共享模式下全服务最多 100 个活动会话，达到上限返回 429 service_busy，会话过期释放名额后可重试。100 为控制单进程总内存的初始上限，须测试到界限处和超限行为。
+authenticated 模式以认证入口验证的用户主体绑定会话；shared 模式的数据权限固定为获准共享的同一数据集，会话隔离另用服务端签发的随机浏览器 Cookie。Cookie 名为 gpcs_assistant_browser，capabilities 保留既有随机值并续期 Max-Age=31536000（一年），采用 HttpOnly、SameSite=Lax，正式 HTTPS 环境设置 Secure；它只隔离聊天状态。每个浏览器最多 5 个会话，不同浏览器不能凭 conversationId 读取对方对话。身份或授权版本变化时生成新的 scopeKey。共享模式下全服务最多 100 个活动会话，达到上限返回 429 service_busy，会话过期释放名额后可重试。100 为控制单进程总内存的初始上限，须测试到界限处和超限行为。
 
 ## 2. 会话与请求
 
-首版采用服务端短时内存会话。会话绑定可信身份和 scopeKey，闲置 30 分钟失效，最多保留 6 轮文本及对象选择，每个身份最多 5 个会话。初版部署单进程。进程重启后返回 conversation_expired，网页提示开始新会话。对话状态存对象编号和简短问句，证据每轮重新读取。
+活动对话采用服务端短时内存会话，完整成功回答另存本机 SQLite 历史。会话绑定可信身份和 scopeKey，闲置 30 分钟失效，最近 6 轮结果留在内存，并保留当前对象选择，每个身份最多 5 个会话。初版部署单进程。进程重启后旧 conversationId 追问返回 conversation_expired，历史仍可读取，网页可复制旧问题开始新会话。对话状态存对象编号和简短问句，证据每轮重新读取。
 
 POST /assistant/query 的请求示例使用合成编号。
 
@@ -53,6 +53,46 @@ selection 统一为 {"candidateId": "本轮服务生成的随机标识"}。candi
 
 每个会话同时只处理一轮。requestId 的重复请求在同一身份、会话和相同请求内容下复用进行中任务或已完成响应；内容不同返回冲突。首次请求尚无 conversationId 时，以可信身份、scopeKey 和 requestId 定位该轮，避免网络重试新建重复会话。处理中的另一个 requestId 返回 turn_in_progress。缓存响应只在重新确认范围及授权有效后返回，已完成响应仅缓存最近 6 轮，随会话过期释放。已淘汰轮次的 requestId 以有界过期标记保留至会话结束，重复提交返回 409 request_expired；每会话最多接受 100 轮，达到上限返回 409 conversation_limit 并提示新建会话，用于同时约束标记集合大小。客户端取消等待后，可用同一个 requestId 查询该轮结果。已经收到明确失败结果后，用户再次尝试使用新的 requestId 发起新一轮。
 
+### 持久历史
+
+首次 query 分配 conversationId，首个成功归档轮次创建历史记录，不需要单独 POST 会话。保存原问题、发送时 pageObject、requestId、完整已验证 Answer、所属 Cookie/scopeKey 和 UTC 创建/更新时间。标题只从用户首条成功保存的问题去除格式并截取 80 个字符，不从模型推导实体名称。所有成功保存的轮次独立于 6 轮 RAM 缓存保存；每会话仍最多接受 100 轮。归档失败或容量满不会丢弃实时答案，Answer.notices 增加 history_not_saved，明确该轮无法从持久历史恢复；不自动淘汰原历史。若首次归档失败后沿同一 conversationId 继续提问且存储恢复，标题取首次成功保存的问题；失败轮不自动补写，重复其 requestId 仍复用原来的未保存结果。
+
+`GET /assistant/conversations?scopeKey=demo-scope-v1&offset=0` 返回本 Cookie、本范围的列表。offset 为 0 至 2^63-1 的整数，默认为 0，每页最多 20 个，按 updatedAt 倒序排列。同页每个会话首轮的来源、候选和页面对象须经当前 GPCS 详情权限复核，才能返回首条成功保存的问题标题。
+
+```json
+{
+  "scopeKey": "demo-scope-v1",
+  "items": [{
+    "conversationId": "server-generated-uuid",
+    "title": "这个元件在哪些实验里用过？",
+    "updatedAt": "2026-01-01T00:00:00Z",
+    "turnCount": 2,
+    "resumable": true
+  }],
+  "total": 1,
+  "hasMore": false
+}
+```
+
+`GET /assistant/conversations/{conversationId}?scopeKey=demo-scope-v1&before=21` 读取小于 before 的最近 20 轮；省略 before 时取整个会话的最近 20 轮。turns 始终按 sequence 升序，sequence 为正整数，before 接受 1 至 2^63-1 的整数，越界使用 422 invalid_request。响应为：
+
+```text
+{
+  conversationId, scopeKey, title, resumable,
+  turns: [{sequence, message, pageObject, answer: 完整 Answer}],
+  hasMore,
+  nextBefore: 最早 sequence（hasMore=true 时），否则 null
+}
+```
+
+读取前对本页所有轮次的 sources/candidates 与 pageObject 去重，逐个调用 GPCS.detail 核实权限；为保护标题，也复核首轮实体，即使该页为空。目录探测 200 不能证明实体详情可读。任何 401/403 整页不返回标题、turns 或 facts，并清空当前共享范围内存；另一并发请求在复核期间发现撤权时，迟到历史同样返回 forbidden，缓存重试返回 conversation_expired，不附旧证据。超预算或上游失败同样整页失败。读取使用当前权限，但返回当时保存的 Answer，不以当前数值、名称或条件覆盖历史，不调用模型。
+
+resumable 只反映当前进程 RAM 中该会话是否仍有效；闲置达到 30 分钟、被容量回收或服务重启后为 false。读取不延长闲置时间、不重建 RAM。有效会话可继续用原 conversationId 追问，页面及样本选择规则不变；只读历史可复制问题开始新会话，不恢复长期模型记忆。Cookie 丢失后无法定位原浏览器历史，Cookie 也不能授予 GPCS 数据权限。
+
+`DELETE /assistant/conversations/{conversationId}?scopeKey=demo-scope-v1` 返回 `{conversationId, deleted:true}`。只删除本 Cookie、本范围的归档及对应 RAM，不访问 GPCS 或模型，因此上游暂时不可达时也能清理本地。正在处理的会话返回 409 turn_in_progress，删除后旧 conversationId 不能继续查询，迟到结果不能重建已删除会话。没有对应归档或属于其他 Cookie 均为 404 conversation_not_found；范围变化为 409 scope_changed。配置尚未授权时仍拒绝删除。
+
+历史列表、详情与删除沿用 `{requestId,code,message}` 错误结构，requestId 可为 null，所有响应带 Cache-Control: no-store。历史读取失败不会静默删归档或改变已保存内容。
+
 ## 3. 回答
 
 成功响应固定包含以下字段；空列表和 null 按表中约定返回。
@@ -61,7 +101,7 @@ selection 统一为 {"candidateId": "本轮服务生成的随机标识"}。candi
 |---|---|
 | requestId、conversationId、scopeKey | 字符串，分别对应请求、会话和本次验证的范围 |
 | status | answer、clarification、empty、partial、unsupported、sources_only |
-| summary | 字符串或 null。摘要无法可靠生成时为 null |
+| summary | Markdown 字符串或 null。摘要无法可靠生成时为 null |
 | candidates | 数组，元素按上文候选结构返回；澄清用，其余为空 |
 | sources | 数组，元素含 sourceId、entityType、entityId、label。前端根据 entityType/id 生成本地命名路由 |
 | facts | 数组，具体结构见下文，由查询结果生成 |
@@ -84,10 +124,11 @@ GET capabilities 失败响应的 requestId 可为 null；POST 的 requestId 使�
 | HTTP 状态 | code 与处理 |
 |---|---|
 | 401 / 403 | unauthenticated / forbidden，清除网页旧对话，按目标站点登录方式处理 |
+| 404 | conversation_not_found，历史不存在或不属于本浏览器 |
 | 409 | scope_changed、conversation_expired、turn_in_progress、request_conflict、request_expired、conversation_limit，分别刷新范围、开始新会话、等待当前轮、停止重复提交、提示重新提问、开始新会话 |
 | 422 | invalid_request，显示输入问题，保留用户文本 |
 | 429 | session_limit / service_busy，分别提示浏览器会话数或服务容量已达上限，稍后重试 |
-| 502 / 503 / 504 | upstream_invalid / gpcs_unavailable / query_timeout，提示本次检索未完成，提供重试 |
+| 502 / 503 / 504 | upstream_invalid / gpcs_unavailable / query_timeout，提示本次检索未完成，提供重试；本机历史不可读或不可删除返回 503 history_unavailable |
 
 下列数值为建议初始配置，真实模型联调后按测量调整并记录。每轮最多 6 次工具选择、20 次 GPCS HTTP 请求、2 次模型请求；同一会话串行，GPCS 并发最多 3。关系查询 pageSize=20，每类最多 2 页，最多读取 10 个实验详情。连接超时 5 秒，GPCS 单请求 15 秒，模型单请求 60 秒，全轮截止 120 秒，所有调用服从剩余时间。首版关闭隐式自动重试，未收到明确结果的网络重试沿用 requestId，明确失败后的重新尝试使用新 requestId；版本变化只允许重取一次并计入预算。
 
@@ -100,6 +141,10 @@ GET capabilities 失败响应的 requestId 可为 null；POST 的 requestId 使�
 | 两类关系分页与实验详情数量 | 控制元件关联扩展的规模 | 分类别累计 coverage，达到条数上限后停止扩展。验证跨页重复结果、总数未知及超过 10 个实验时的提示 |
 | 连接、单请求及全轮截止 | 限定等待时间，及时回收请求资源 | 下游请求使用单请求上限与剩余时间的较小值；模型超时可返回 sources_only，检索超时按已完成范围返回 partial 或 query_timeout。使用受控时间验证临界情况 |
 | 响应体与证据大小 | 限制读取内存和模型输入 | 响应体超限中止读取并返回 upstream_invalid；证据仅按完整记录裁剪，保留来源和覆盖提示。验证首条记录就超限时不会产生空证据结论 |
+
+历史容量另设每浏览器 100 个归档会话、服务总计 1000 个、逻辑正文 128 MiB；逻辑正文按各轮保存的 Query JSON 与 Answer JSON 的 UTF-8 字节合计，不等同 SQLite 文件大小。删除释放逻辑配额，SQLite 可复用空页。所有容量检查与本轮写入同属一个事务，不自动删除已有记录。数量满时已归档会话仍可追加，直至正文或会话轮数达到上限。满额及磁盘错误仍返回实时 Answer，并加入 history_not_saved。
+
+历史读取独立使用 history_http_limit=512 和 history_timeout_seconds=120，继续共享最多 3 个 GPCS 并发。512 覆盖一页 20 轮、每轮 20 个不同候选的 400 个实体，再留首轮标题及探测余量；跨轮重复实体只复核一次。自定义配置或更大证据集合超预算时返回整页 query_timeout，不复用单轮 20 次预算，也不返回半页旧证据。HTTP 预算、超限及截止时间均有公开请求边界测试。
 
 以上初始数值均作为具名配置集中管理，实际配置随运行记录保存，后续调整保留原因与测量依据。
 

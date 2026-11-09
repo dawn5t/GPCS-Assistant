@@ -3,7 +3,8 @@ import asyncio
 from dataclasses import dataclass, field
 from collections.abc import Awaitable, Callable
 from typing import Literal, NotRequired, TypedDict
-from assistant.Contracts import Answer, Query
+from assistant.Contracts import Answer, Notice, Query
+from assistant.History import History
 from assistant.Settings import Settings
 from uuid import uuid4
 from assistant.Access import Failure
@@ -28,15 +29,34 @@ class Session:
     busy: bool = False
 
 class Conversations:
-    def __init__(self, config: Settings, clock: Callable[[], float]) -> None:
-        self.config, self.clock = config, clock
+    def __init__(self, config: Settings, clock: Callable[[], float], history: History) -> None:
+        self.config, self.clock, self.history = config, clock, history
         self.sessions: dict[str, Session] = {}
         self.initial: dict[tuple[str,str,str],str] = {}
+        self.authorization_epoch: int = 0
 
     def revoke_all(self) -> None:
-        # Shared upstream authorization applies to the whole fixed dataset.
+        # Every in-flight historical read must observe a concurrent revocation.
+        self.authorization_epoch += 1
         self.sessions.clear()
         self.initial.clear()
+
+    def verify_authorization(self, expected_epoch: int) -> None:
+        if self.authorization_epoch != expected_epoch:
+            raise Failure(403, 'forbidden', '读取期间上游授权已失效，本次证据已清除。')
+
+    def resumable(self, owner: str, cid: str, scope: str) -> bool:
+        session = self.sessions.get(cid)
+        return bool(session and session.owner == owner and session.scope == scope
+                    and (session.busy or self.clock() - session.touched < self.config.session_ttl))
+
+    def delete(self, owner: str, cid: str, scope: str) -> None:
+        session = self.sessions.get(cid)
+        if session and session.owner == owner and session.scope == scope and session.busy:
+            raise Failure(409, 'turn_in_progress', '上一轮正在处理，请完成后删除。')
+        self.history.delete(owner, cid, scope)
+        self.sessions.pop(cid, None)
+        self.initial = {key: value for key, value in self.initial.items() if value != cid}
 
     async def run(self, owner: str, body: Query, execute: Callable[[Query,str,Session],Awaitable[Answer]], verify_cached: Callable[[Answer],Awaitable[None]]) -> Answer:
         now = self.clock()
@@ -73,6 +93,8 @@ class Conversations:
             if self.sessions.get(cid) is not s:
                 raise Failure(409,'conversation_expired','会话授权已经失效。')
             await verify_cached(answer)
+            if self.sessions.get(cid) is not s:
+                raise Failure(409,'conversation_expired','会话授权已经失效。')
             return answer
         if s.busy:
             raise Failure(409,'turn_in_progress','上一轮正在处理。')
@@ -82,7 +104,20 @@ class Conversations:
         async def work() -> Answer:
             try:
                 async with asyncio.timeout(self.config.turn_timeout_seconds):
-                    return await execute(body,cid,s)
+                    answer = await execute(body,cid,s)
+                if self.sessions.get(cid) is not s:
+                    raise Failure(409,'conversation_expired','会话授权已经失效。')
+                try:
+                    self.history.append(owner, body, answer)
+                except Failure as exc:
+                    answer.notices.append(Notice(code='history_not_saved',
+                        text='本轮回答未保存到历史，刷新或关闭后无法从持久历史恢复。' + exc.message))
+                return answer
+            except Failure as exc:
+                # The browser waiter can be cancelled while this shielded task continues.
+                if exc.status in (401, 403):
+                    self.revoke_all()
+                raise
             except TimeoutError:
                 raise Failure(504,'query_timeout','本轮检索超时。') from None
             finally:

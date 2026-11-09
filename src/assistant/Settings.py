@@ -1,5 +1,6 @@
 """Validated application configuration loaded at startup."""
 
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, HttpUrl, SecretStr
@@ -39,6 +40,14 @@ class Settings(BaseSettings):
     owner_sessions: int = Field(default=5, ge=1)
     service_sessions: int = Field(default=100, ge=1)
     history_limit: int = Field(default=6, ge=1)
+    # Durable answers are independent of the six-turn RAM cache and session TTL.
+    history_path: Path = Path('var/history.sqlite3')
+    history_owner_conversations: int = Field(default=100, ge=1)
+    history_service_conversations: int = Field(default=1000, ge=1)
+    history_body_bytes: int = Field(default=128 * 1024 * 1024, ge=1)
+    # Twenty turns with twenty distinct entities each, plus title checks and probe.
+    history_http_limit: int = Field(default=512, ge=1)
+    history_timeout_seconds: float = Field(default=120, gt=0, allow_inf_nan=False)
     conversation_turns: int = Field(default=100, ge=1)
 
     gpcs_concurrency: int = Field(default=3, ge=1)

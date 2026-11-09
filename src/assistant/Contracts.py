@@ -100,3 +100,40 @@ class Answer(BaseModel):
     experimentDetails: list[ExperimentDetail]
     coverage: Coverage
     notices: list[Notice]
+
+
+class HistoryTurn(BaseModel):
+    sequence: int = Field(ge=1)
+    message: str
+    pageObject: ObjectRef | None
+    answer: Answer
+
+
+class ConversationSummary(BaseModel):
+    conversationId: str
+    title: str
+    updatedAt: str
+    turnCount: int
+    resumable: bool
+
+
+class ConversationList(BaseModel):
+    scopeKey: str
+    items: list[ConversationSummary]
+    total: int
+    hasMore: bool
+
+
+class ConversationDetail(BaseModel):
+    conversationId: str
+    scopeKey: str
+    title: str
+    resumable: bool
+    turns: list[HistoryTurn]
+    hasMore: bool
+    nextBefore: int | None
+
+
+class DeletedConversation(BaseModel):
+    conversationId: str
+    deleted: Literal[True] = True

@@ -2,15 +2,18 @@
 import logging
 from time import perf_counter
 from uuid import uuid4
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Query as QueryParam
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from assistant.Contracts import Query, Answer
+from assistant.Contracts import (
+    Query, Answer, ObjectRef, ConversationList, ConversationDetail, HistoryTurn, DeletedConversation,
+)
 from assistant.Settings import Settings
 from assistant.Access import Failure, authorize, capabilities
 from assistant.Assistant import Assistant
 from assistant.GPCSClient import GPCS
 from assistant.Conversation import Conversations, Session
+from assistant.History import History
 
 logger = logging.getLogger('uvicorn.error')
 
@@ -18,7 +21,8 @@ logger = logging.getLogger('uvicorn.error')
 def create_app(settings=None, *, gpcs_transport=None, model_transport=None, clock=perf_counter):
     config = settings if settings is not None else Settings()
     app = FastAPI(title='GPCS Assistant')
-    conversations = Conversations(config, clock)
+    history = History(config)
+    conversations = Conversations(config, clock, history)
     assistant = Assistant(config, gpcs_transport, model_transport)
 
     @app.middleware('http')
@@ -39,7 +43,9 @@ def create_app(settings=None, *, gpcs_transport=None, model_transport=None, cloc
         state = capabilities(config)
         if state.available:
             try:
+                epoch = conversations.authorization_epoch
                 await GPCS(config, gpcs_transport, assistant.gpcs_semaphore).probe()
+                conversations.verify_authorization(epoch)
             except Failure as exc:
                 if exc.status in (401, 403):
                     conversations.revoke_all()
@@ -48,9 +54,85 @@ def create_app(settings=None, *, gpcs_transport=None, model_transport=None, cloc
                 state.recordTypes = []
                 state.reasonCode = 'gpcs_unavailable'
         response = JSONResponse(state.model_dump())
-        if not request.cookies.get('gpcs_assistant_browser'):
-            response.set_cookie('gpcs_assistant_browser', str(uuid4()), httponly=True, samesite='lax', secure=config.cookie_secure)
+        owner = request.cookies.get('gpcs_assistant_browser') or str(uuid4())
+        response.set_cookie('gpcs_assistant_browser', owner, max_age=365 * 24 * 60 * 60,
+                            httponly=True, samesite='lax', secure=config.cookie_secure)
         return response
+
+    def history_owner(request: Request, scope: str) -> str:
+        authorize(config, scope)
+        owner = request.cookies.get('gpcs_assistant_browser')
+        if not owner:
+            raise Failure(404, 'conversation_not_found', '未找到本浏览器的历史会话。')
+        return owner
+
+    def history_gpcs() -> GPCS:
+        return GPCS(config, gpcs_transport, assistant.gpcs_semaphore,
+                    http_limit=config.history_http_limit, timeout_seconds=config.history_timeout_seconds)
+
+    async def verify_answers(gpcs: GPCS, answers: list[Answer], page_objects: list[ObjectRef]) -> None:
+        entities: set[tuple[str, str]] = {(page.type, page.id) for page in page_objects}
+        for answer in answers:
+            entities.update((source.entityType, source.entityId) for source in answer.sources)
+            for candidate in answer.candidates:
+                if candidate.type == 'sample':
+                    if candidate.experimentId is None:
+                        raise Failure(502, 'upstream_invalid', '样本候选缺少实验编号。')
+                    entities.add(('experiment', candidate.experimentId))
+                else:
+                    entities.add((candidate.type, candidate.id))
+        for kind, identity in sorted(entities):
+            await gpcs.detail(kind, identity)
+
+    async def verify_history(gpcs: GPCS, turns: list[HistoryTurn]) -> None:
+        await gpcs.probe()
+        await verify_answers(gpcs, [turn.answer for turn in turns],
+                             [turn.pageObject for turn in turns if turn.pageObject])
+
+    def history_error(exc: Failure) -> JSONResponse:
+        if exc.status in (401, 403):
+            conversations.revoke_all()
+        return JSONResponse(status_code=exc.status, content={
+            'requestId': None, 'code': exc.code, 'message': exc.message,
+        })
+
+    @app.get('/assistant/conversations', response_model=ConversationList)
+    async def get_conversations(request: Request, scopeKey: str = QueryParam(min_length=1, max_length=100),
+                                offset: int = QueryParam(default=0, ge=0, le=2**63 - 1)):
+        try:
+            owner = history_owner(request, scopeKey)
+            epoch = conversations.authorization_epoch
+            listing, first_turns = history.list(owner, scopeKey, offset)
+            await verify_history(history_gpcs(), first_turns)
+            conversations.verify_authorization(epoch)
+            for item in listing.items:
+                item.resumable = conversations.resumable(owner, item.conversationId, scopeKey)
+            return listing
+        except Failure as exc:
+            return history_error(exc)
+
+    @app.get('/assistant/conversations/{cid}', response_model=ConversationDetail)
+    async def get_conversation(cid: str, request: Request, scopeKey: str = QueryParam(min_length=1, max_length=100),
+                               before: int | None = QueryParam(default=None, ge=1, le=2**63 - 1)):
+        try:
+            owner = history_owner(request, scopeKey)
+            epoch = conversations.authorization_epoch
+            detail, first_turn = history.detail(owner, cid, scopeKey, before)
+            await verify_history(history_gpcs(), [*detail.turns, first_turn])
+            conversations.verify_authorization(epoch)
+            detail.resumable = conversations.resumable(owner, cid, scopeKey)
+            return detail
+        except Failure as exc:
+            return history_error(exc)
+
+    @app.delete('/assistant/conversations/{cid}', response_model=DeletedConversation)
+    async def delete_conversation(cid: str, request: Request, scopeKey: str = QueryParam(min_length=1, max_length=100)):
+        try:
+            owner = history_owner(request, scopeKey)
+            conversations.delete(owner, cid, scopeKey)
+            return DeletedConversation(conversationId=cid)
+        except Failure as exc:
+            return history_error(exc)
 
     @app.post('/assistant/query', response_model=Answer)
     async def query(body: Query, request: Request):
@@ -60,17 +142,15 @@ def create_app(settings=None, *, gpcs_transport=None, model_transport=None, cloc
             if not owner:
                 raise Failure(409, 'conversation_expired', '请先刷新访问范围。')
             gpcs = GPCS(config, gpcs_transport, assistant.gpcs_semaphore)
+            epoch = conversations.authorization_epoch
             await gpcs.probe()
+            conversations.verify_authorization(epoch)
             async def execute(query_body: Query, cid: str, session: Session) -> Answer:
                 return Answer.model_validate(await assistant.execute(query_body, cid, session, gpcs=gpcs))
             async def verify_cached(answer: Answer) -> None:
                 # A public directory can remain readable after one source is revoked.
                 # Rechecks use this request's deadline and HTTP budget, never cache permission.
-                entities = {(source.entityType,source.entityId) for source in answer.sources}
-                for candidate in answer.candidates:
-                    entities.add(('experiment',candidate.experimentId) if candidate.type=='sample' else (candidate.type,candidate.id))
-                for kind,identity in sorted(entities):
-                    await gpcs.detail(kind, identity)
+                await verify_answers(gpcs, [answer], [])
             return await conversations.run(owner, body, execute, verify_cached)
         except Failure as exc:
             if exc.status in (401,403):
