@@ -20,6 +20,8 @@
 | HISTORY_OWNER_CONVERSATIONS、HISTORY_SERVICE_CONVERSATIONS | 每浏览器及全服务归档会话数量上限，默认 100 / 1000，不自动删旧记录 |
 | HISTORY_BODY_BYTES | 全部归档正文逻辑字节上限，默认 134217728（128 MiB）；按保存的 Query/Answer JSON UTF-8 大小累计 |
 | HISTORY_HTTP_LIMIT、HISTORY_TIMEOUT_SECONDS | 单次历史列表/详情独立预算，默认 512 次 GPCS 读取 / 120 秒；共享全服务并发限制 |
+| CHAT_REPLY_CHARS | 模型轻量回复上限，默认500字符，可设100至4000；空白、超限或失败使用本地短回复 |
+| SUMMARY_NOTE_ITEMS、SUMMARY_NOTE_CHARS | 关联表说明默认最多4条、每条160字符；超限放弃模型说明，已验证表格仍显示 |
 
 其余具名限额见 `src/assistant/Settings.py`：输入上限 2000 字、6 轮结果、每浏览器 5 会话、服务总计 100 会话、30 分钟闲置、每会话 100 轮；每轮 20 次 GPCS 请求、两类关系各 2 页、每页 20 条、最多 10 个实验、最多 2 次模型调用。服务 GPCS 并发上限 3。单请求 15 秒、模型 60 秒、全轮 120 秒，绝对截止控制覆盖响应读取与模型处理；下游预留最多 0.25 秒用于整理已获取证据，短预算下预留不超过其一半；上游响应上限 5 MiB，模型证据上限 24000 字符。
 
@@ -73,3 +75,5 @@ npm.cmd run dev -- --host 127.0.0.1 --port 5181 --strictPort
 这里的端口是示例，应与实际后端监听端口一致。通过前端同源路径检查 `/assistant/capabilities` 和 `/api/experiment/detail/{ID}`，确认可用范围后再查询。仅执行 npm dev 不会启动 API 或助手；npm preview 也不会自动提供完整联调代理。构建预览须先 npm.cmd run build，并由同源代理同时提供 dist、/api 和 /assistant。
 
 已准备隔离样例的本机环境另有 `.tmp/readonly-demo/execution/local-preview.md` 与 `Preview.ps1`，支持 `-Mode Build`、`-Mode Dev`、`-Action Check`、`-Action Stop`。这些本地文件不随 Git 分发，依赖该机器已配置的解释器、数据和模型端点；全新克隆应先准备环境。本机具体地址和凭据只放本地说明及配置。
+
+联调代理必须转发 `DELETE /assistant/conversations/{id}`，连同Cookie、scopeKey、状态和响应头一起保留；只测试直连助手或拦截浏览器fetch不能证明这条链路正常。当前本地构建代理为这条路径显式注册DELETE，不因此扩展GPCS API或静态资源的方法。Web与Assistant配套升级后重新构建并重启预览代理；无需迁移已有历史库。用隔离测试会话验证创建、删除、刷新及重启后不再出现，保持用户原有历史。

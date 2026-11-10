@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, JsonValue, model_validator
 
 
 class Capabilities(BaseModel):
@@ -34,8 +34,6 @@ class Query(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
     pageObject: ObjectRef | None = None
     selection: Selection | None = None
-
-from pydantic import JsonValue
 
 class Source(BaseModel):
     sourceId: str
