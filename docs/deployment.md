@@ -20,7 +20,7 @@
 | HISTORY_OWNER_CONVERSATIONS、HISTORY_SERVICE_CONVERSATIONS | 每浏览器及全服务归档会话数量上限，默认 100 / 1000，不自动删旧记录 |
 | HISTORY_BODY_BYTES | 全部归档正文逻辑字节上限，默认 134217728（128 MiB）；按保存的 Query/Answer JSON UTF-8 大小累计 |
 | HISTORY_HTTP_LIMIT、HISTORY_TIMEOUT_SECONDS | 单次历史列表/详情独立预算，默认 512 次 GPCS 读取 / 120 秒；共享全服务并发限制 |
-| CHAT_REPLY_CHARS | 模型轻量回复上限，默认500字符，可设100至4000；空白、超限或失败使用本地短回复 |
+| CHAT_REPLY_CHARS | 受控轻量回复文本上限，默认500字符，可设100至4000；普通问候直接使用服务端短句 |
 | SUMMARY_NOTE_ITEMS、SUMMARY_NOTE_CHARS | 关联表说明默认最多4条、每条160字符；超限放弃模型说明，已验证表格仍显示 |
 
 其余具名限额见 `src/assistant/Settings.py`：输入上限 2000 字、6 轮结果、每浏览器 5 会话、服务总计 100 会话、30 分钟闲置、每会话 100 轮；每轮 20 次 GPCS 请求、两类关系各 2 页、每页 20 条、最多 10 个实验、最多 2 次模型调用。服务 GPCS 并发上限 3。单请求 15 秒、模型 60 秒、全轮 120 秒，绝对截止控制覆盖响应读取与模型处理；下游预留最多 0.25 秒用于整理已获取证据，短预算下预留不超过其一半；上游响应上限 5 MiB，模型证据上限 24000 字符。

@@ -24,6 +24,7 @@ class Session:
     turns: dict[str, tuple[str, asyncio.Task[Answer]]] = field(default_factory=dict)
     expired: set[str] = field(default_factory=set)
     candidates: dict[str, SessionObject] = field(default_factory=dict)
+    candidate_question: str | None = None
     current: SessionObject | None = None
     page: SessionObject | None = None
     busy: bool = False

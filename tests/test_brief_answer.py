@@ -83,6 +83,7 @@ def test_explicit_part_measurement_request_keeps_data_without_an_experiment_list
     with TestClient(create_app(configured(), gpcs_transport=httpx.MockTransport(relationships))) as client:
         result = ask(client, message='part 12 measurement values', pageObject=None).json()
         assert result['partExperiments'] is None
+        assert result['presentation'] == 'measurements'
         assert result['facts'][0]['value'] == 0
         assert result['facts'][0]['unit'] == ''
 
@@ -102,6 +103,39 @@ def test_planned_part_measurement_reply_uses_the_verified_values():
         result = ask(client, message='查看这个元件的测量值', pageObject={'type': 'part', 'id': '12'}).json()
         assert result['partExperiments'] is None
         assert result['summary'] == '测量值为0，原记录未标注单位。'
+
+
+def test_a_list_request_mentioning_measurement_experiments_stays_a_list_without_a_model():
+    with TestClient(create_app(configured(), gpcs_transport=httpx.MockTransport(relationships))) as client:
+        result = ask(client, message='元件12用于哪些测量实验？', pageObject=None).json()
+        assert result['partExperiments'] is not None
+
+
+def test_choosing_a_part_preserves_the_original_measurement_question():
+    def upstream(request):
+        if request.url.path == '/api/part/view' and 'filter' in request.url.params:
+            return httpx.Response(200, json={'items': [{'ID': 12, 'name': 'Fixture part'}]})
+        return relationships(request)
+
+    def model(request):
+        data = json.loads(json.loads(request.content)['messages'][-1]['content'])
+        if 'message' in data:
+            message = data['message']
+            if 'Fixture part' in message and not message.startswith('选择'):
+                content = {'intent': 'find_part', 'name': 'Fixture part'}
+            else:
+                content = {'intent': 'part_measurements' if '测量值' in message else 'part_experiments', 'id': '12'}
+        else:
+            content = {'summary': '所选元件测量值为0。', 'sourceIds': ['experiment:7']}
+        return httpx.Response(200, json={'choices': [{'message': {'content': json.dumps(content)}}]})
+
+    config = configured(model_url='http://model/v1', model_name='fixture')
+    with TestClient(create_app(config, gpcs_transport=httpx.MockTransport(upstream), model_transport=httpx.MockTransport(model))) as client:
+        first = ask(client, message='查看Fixture part的测量值', pageObject=None).json()
+        selected = ask(client, requestId='selection', message='选择: Fixture part', pageObject=None,
+                       conversationId=first['conversationId'], selection={'candidateId': first['candidates'][0]['candidateId']}).json()
+        assert selected['partExperiments'] is None
+        assert selected['summary'] == '所选元件测量值为0。'
 
 
 def test_empty_part_result_has_a_verified_empty_list():
@@ -145,7 +179,9 @@ def test_old_answers_and_new_association_history_remain_readable_after_restart()
         result = ask(client, message='part 12', pageObject=None).json()
         legacy = dict(result)
         del legacy['partExperiments']
+        del legacy['presentation']
         assert Answer.model_validate(legacy).partExperiments is None
+        assert Answer.model_validate(legacy).presentation == 'text'
         invalid = dict(result)
         invalid['partExperiments'] = {'partId': '12', 'experiments': [{'experimentId': '999', 'relationshipKinds': ['direct-records']}]}
         with pytest.raises(ValidationError):

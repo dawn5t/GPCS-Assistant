@@ -23,7 +23,6 @@ class Assistant:
         page=body.pageObject.model_dump() if body.pageObject else None
         obj=page if page!=session.page else session.current or page
         gpcs=gpcs or GPCS(self.config,self.gpcs_transport,self.gpcs_semaphore)
-        model=Model(self.config,self.model_transport,gpcs.deadline)
         greeting = body.message.strip().lower().rstrip('!?！？。.,，;；').strip()
         dialogue = {
             '你好': 'greeting', '您好': 'greeting', '你好呀': 'greeting',
@@ -33,20 +32,21 @@ class Assistant:
             '你是谁': 'help', '你能做什么': 'help', 'what can you do': 'help',
         }.get(greeting)
         if dialogue and body.selection is None:
-            plan = await model.plan(body.message, obj)
             fallback = {
                 'greeting': '你好！我可以帮你检索 GPCS 中的元件、关联实验和测量数据。你也可以直接询问当前页面的元件。',
                 'thanks': '不客气！需要时可以继续询问 GPCS 中的元件、实验和测量数据。',
                 'help': '我是 GPCS 科研助手，可以检索元件、关联实验和测量数据，并整理已核实的查询结果。',
             }[dialogue]
-            reply = plan.reply.strip() if plan and plan.intent == 'conversation' and plan.reply else ''
             result['status'] = 'answer'
-            result['summary'] = reply if 0 < len(reply) <= self.config.chat_reply_chars else fallback
+            result['summary'] = fallback[:self.config.chat_reply_chars]
             session.candidates = {}
+            session.candidate_question = None
             return result
+        model=Model(self.config,self.model_transport,gpcs.deadline)
         name=None
         plan=None
-        measurements = bool(re.search(r'测量|数值|读数|\b(?:measurements?|values?|readings?)\b', body.message, re.I))
+        question = session.candidate_question if body.selection and session.candidate_question else body.message
+        measurements = bool(re.search(r'测量值|测量数据|数值|读数|\b(?:measurements?|values?|readings?)\b', question, re.I))
         if body.selection:
             obj=session.candidates.get(body.selection.candidateId)
             if obj is None:
@@ -57,7 +57,7 @@ class Assistant:
             if explicit or part:
                 obj={'type':'experiment' if explicit else 'part','id':(explicit or part).group(1)}
             else:
-                plan=await model.plan(body.message,obj)
+                plan=await model.plan(question,obj)
                 if plan:
                     if plan.intent == 'conversation':
                         result['status'] = 'clarification'
@@ -68,6 +68,8 @@ class Assistant:
                         result['summary']='请明确要查询的 GPCS 元件、实验或测量；当前仅支持只读查询。'
                         if plan.intent=='clarification' and page==session.page:
                             result['candidates']=[dict(candidateId=key,type=value['type'],id=value['id'],name=value.get('name',value['id']),experimentId=value.get('experimentId'),recordId=None,sampleId=value.get('sampleId')) for key,value in session.candidates.items()]
+                            if result['candidates']:
+                                session.candidate_question = question
                         return result
                     if plan.intent=='find_part': name=plan.name; obj=None
                     elif plan.id:
@@ -84,6 +86,7 @@ class Assistant:
             items=data.get('items')
             if not isinstance(items,list): raise Failure(502,'upstream_invalid','元件列表格式无效。')
             session.candidates={}
+            session.candidate_question = question
             for item in items:
                 identity=str(item.get('ID',''))
                 if not identity.isdigit() or int(identity)<1 or not isinstance(item.get('name'),str):
@@ -97,7 +100,7 @@ class Assistant:
         if not obj:
             result['status']='clarification'; result['summary']='请提供元件或实验编号，或打开对应详情页。'; return result
         data=await gpcs.detail('experiment' if obj['type']=='sample' else obj['type'],obj['experimentId'] if obj['type']=='sample' else obj['id'])
-        session.current=obj; session.page=page; session.candidates={}
+        session.current=obj; session.page=page; session.candidates={}; session.candidate_question=None
         if obj['type'] in ('experiment','sample'):
             experiment(result,data)
             if obj['type']=='sample':
@@ -113,15 +116,17 @@ class Assistant:
                 candidate=str(uuid4())
                 session.candidates[candidate]={'type':'experiment','id':item['experimentId'],'name':item['name']}
             if plan is None and result['status'] != 'empty':
-                plan = await model.plan(body.message, obj)
+                plan = await model.plan(question, obj)
                 if plan and plan.intent in ('part_experiments', 'part_measurements'):
                     measurements = plan.intent == 'part_measurements'
         associations_only = obj['type'] == 'part' and not measurements
+        if not associations_only:
+            result['presentation'] = 'measurements'
         if result['status']=='empty':
             if not associations_only:
                 result['partExperiments'] = None
             return result
-        result['summary']=await model.summarize(body.message,result,associations_only=associations_only)
+        result['summary']=await model.summarize(question,result,associations_only=associations_only)
         if not associations_only:
             result['partExperiments'] = None
         if result['summary']:

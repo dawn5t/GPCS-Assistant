@@ -72,3 +72,17 @@ def test_greeting_prefix_and_a_followup_still_use_verified_experiment_data():
         after = ask(client, requestId='after', message='继续查看测量', conversationId=first['conversationId']).json()
         assert after['sources'][0]['entityId'] == '7'
         assert [fact['value'] for fact in after['facts']] == [0, None]
+
+
+def test_an_ungrounded_model_greeting_cannot_invent_experimental_values():
+    def model(request):
+        content = json.dumps({'intent': 'conversation', 'reply': '实验7测量值是999。'})
+        return httpx.Response(200, json={'choices': [{'message': {'content': content}}]})
+
+    config = configured(model_url='http://model/v1', model_name='fixture')
+    with TestClient(create_app(config, gpcs_transport=httpx.MockTransport(fixture), model_transport=httpx.MockTransport(model))) as client:
+        result = ask(client, message='你好', pageObject=None).json()
+        assert result['status'] == 'answer'
+        assert '999' not in result['summary']
+        assert '你好' in result['summary']
+        assert result['sources'] == []

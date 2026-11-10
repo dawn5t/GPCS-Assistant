@@ -107,6 +107,7 @@ class Answer(BaseModel):
     coverage: Coverage
     notices: list[Notice]
     partExperiments: PartExperimentsAnswer | None = None
+    presentation: Literal['text', 'measurements'] = 'text'
 
     @model_validator(mode='after')
     def verify_association_sources(self):

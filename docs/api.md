@@ -51,7 +51,9 @@ selection 统一为 {"candidateId": "本轮服务生成的随机标识"}。candi
 3. 页面对象未变化时，明确选择的实验或样本沿用为追问对象。“其中哪个”的候选不唯一时返回澄清选项。
 4. 消息既没明确对象，也没有可用页面或会话对象时，返回 clarification。
 
-纯问候、感谢和助手能力咨询另走轻量对话出口；可识别常见中英文短句及句尾标点。返回 status=answer、summary为短回复，sources/facts为空，不读取当前元件详情。保留当前追问对象并清理旧候选。带数据请求的混合句仍走检索；英文问题可识别，正文当前沿用中文。轻量回复仍受既有访问范围、会话、重试和归档约定约束，模型不可用时使用本地短回复。
+纯问候、感谢和助手能力咨询另走轻量对话出口；可识别常见中英文短句及句尾标点。返回 status=answer、summary为服务端定义的受控短回复，sources/facts为空，不读取当前元件详情，也不使用模型生成无依据的实验事实。保留当前追问对象并清理旧候选。带数据请求的混合句仍走检索；英文问题可识别，正文当前沿用中文。轻量回复仍受既有访问范围、会话、重试和归档约定约束。
+
+名称搜索等待选择时，RAM中暂存产生候选的原问题；点击候选后，仍以该问题决定列实验还是查测量和组织摘要。字段随候选清理，不作为长期上下文或新增历史内容。
 
 每个会话同时只处理一轮。requestId 的重复请求在同一身份、会话和相同请求内容下复用进行中任务或已完成响应；内容不同返回冲突。首次请求尚无 conversationId 时，以可信身份、scopeKey 和 requestId 定位该轮，避免网络重试新建重复会话。处理中的另一个 requestId 返回 turn_in_progress。缓存响应只在重新确认范围及授权有效后返回，已完成响应仅缓存最近 6 轮，随会话过期释放。已淘汰轮次的 requestId 以有界过期标记保留至会话结束，重复提交返回 409 request_expired；每会话最多接受 100 轮，达到上限返回 409 conversation_limit 并提示新建会话，用于同时约束标记集合大小。客户端取消等待后，可用同一个 requestId 查询该轮结果。已经收到明确失败结果后，用户再次尝试使用新的 requestId 发起新一轮。
 
@@ -111,6 +113,7 @@ resumable 只反映当前进程 RAM 中该会话是否仍有效；闲置达到 3
 | coverage | 包含 direct、context、records，具体按下文场景返回。关系组含 loaded、total、hasMore、indexPartial，total 未知时为 null |
 | notices | 数组，元素含 code、text，说明字段缺失、限制或部分失败 |
 | partExperiments | 对象或 null；仅列元件关联实验时提供，结构与验证规则见下文。旧JSON缺少时默认为null |
+| presentation | text或measurements，默认为text；只有明确数据回答才能启用无摘要时的事实表回退，旧JSON不从facts猜测意图 |
 
 每条 fact 包含 sourceIds、experimentId、recordId、sampleId、contextId、partIds、relationshipKinds、measureName、value、unit、recordEnvironment。value 保留上游实际类型及精度，空值与 0 分开处理。recordId 缺失或无法唯一匹配时，输出 experimentDetails、实验来源和缺失提示，不生成该行的数值 fact。全局条件集中在 experimentDetails，按 experimentId 关联，首版不做单位换算或自动合并实验条件。
 
@@ -118,7 +121,7 @@ resumable 只反映当前进程 RAM 中该会话是否仍有效；闲置达到 3
 
 网页据此生成“元件关联的实验”和“说明”两节，表格为编号、名称、关联方式、测量数据；名称来自sources，链接由前端命名路由生成，“查看测量”使用实验详情的 `#experiment-records`。LLM仅为该表组织短说明，输出受条数、长度与来源白名单约束；超限或引用错误则放弃说明，已验证的表格仍可用。summary在此场景保存转义后的说明条目，完整facts/条件/coverage/notices继续保存于Answer，界面不固定追加原始明细。
 
-专门询问测量使用数据摘要路径；无可靠摘要时，网页用已验证facts回退展示实验、记录、样本、测量、数值与原单位。模型自由文本引用合规仍不能证明科学结论正确，实测样例必须人工核对结论。覆盖有限或读取变化的必要提示以简短说明保留，history_not_saved始终可见。旧历史使用原summary和必要提示，不重新调用模型或改写历史；原summary本身的内容保持当时版本。
+专门询问测量使用数据摘要路径，返回presentation=measurements；无可靠摘要时，网页用已验证facts回退展示实验、记录、样本、测量、数值与原单位。模型自由文本引用合规仍不能证明科学结论正确，实测样例必须人工核对结论。覆盖有限或读取变化的必要提示以简短说明保留，history_not_saved始终可见。旧历史使用原summary、来源和必要提示，即使summary缺失且有facts，也不自动推断为测量问题；不重新调用模型或改写历史。原summary本身的内容保持当时版本。
 
 状态优先顺序为权限失败的 HTTP 错误、其余无法取得证据的 HTTP 错误、clarification、unsupported、partial、empty、sources_only、answer。partial 与模型失败同时发生时保留 partial、summary=null，并加入 model_unavailable 提示。实验本身已核实但没有测量行时，返回来源和 missing_measurements 提示，使用 answer 或 sources_only；empty 仅表示本次查询无匹配对象或关联。直读实验时 coverage 的 direct/context 均为 null，并额外返回 records={loaded,total,hasMore}；关系检索时 records 为 null，direct/context 按关系条目数量统计，去重后的测量数由 facts 长度表达。
 
