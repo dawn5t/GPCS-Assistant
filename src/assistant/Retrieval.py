@@ -6,7 +6,7 @@ from assistant.Access import Failure
 def empty_result(body, conversation):
     return dict(requestId=body.requestId,conversationId=conversation,scopeKey=body.scopeKey,
                 status='sources_only',summary=None,candidates=[],sources=[],facts=[],experimentDetails=[],
-                coverage={'direct':None,'context':None,'records':None},notices=[])
+                coverage={'direct':None,'context':None,'records':None},notices=[],partExperiments=None)
 
 
 def notice(result, code, text):
@@ -131,8 +131,14 @@ async def part_experiments(gpcs, result, part):
     if any(v['hasMore'] or v['indexPartial'] for v in coverage.values()) or len(groups)>gpcs.config.experiment_limit:
         result['status']='partial'
         notice(result,'partial_coverage','仅展示本轮预算内已核实记录。')
+    associations = []
     for eid,data in details.items():
-        experiment(result,data,selected_by_experiment.get(eid,{}))
+        selected = selected_by_experiment.get(eid,{})
+        experiment(result,data,selected)
+        kinds = sorted({kind for verified in selected.values() for kind in verified})
+        if kinds:
+            associations.append(dict(experimentId=eid, relationshipKinds=kinds))
+    result['partExperiments'] = dict(partId=str(part['ID']), experiments=associations)
     if not groups and result['status']!='partial': result['status']='empty'
     if changed: notice(result,'relationship_reread','关系或记录发生变化，已在本轮预算内重新读取一次。')
     notice(result,'snapshot_limit','关系页与实验详情没有跨接口事务快照；请回到来源核对。')

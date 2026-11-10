@@ -45,6 +45,8 @@ class Assistant:
             session.candidates = {}
             return result
         name=None
+        plan=None
+        measurements = bool(re.search(r'测量|数值|读数|\b(?:measurements?|values?|readings?)\b', body.message, re.I))
         if body.selection:
             obj=session.candidates.get(body.selection.candidateId)
             if obj is None:
@@ -57,6 +59,10 @@ class Assistant:
             else:
                 plan=await model.plan(body.message,obj)
                 if plan:
+                    if plan.intent == 'conversation':
+                        result['status'] = 'clarification'
+                        result['summary'] = '我可以帮你检索 GPCS 中的元件、实验和测量数据。请说明需要查询的内容。'
+                        return result
                     if plan.intent in ('unsupported','clarification'):
                         result['status']=plan.intent
                         result['summary']='请明确要查询的 GPCS 元件、实验或测量；当前仅支持只读查询。'
@@ -68,7 +74,9 @@ class Assistant:
                         keep_sample = (obj and obj['type']=='sample' and page==session.page
                                        and plan.intent=='experiment_details' and plan.id==obj['experimentId'])
                         if not keep_sample:
-                            obj={'type':'part' if plan.intent=='part_experiments' else 'experiment','id':plan.id}
+                            obj={'type':'part' if plan.intent in ('part_experiments','part_measurements') else 'experiment','id':plan.id}
+                    if plan.intent in ('part_experiments', 'part_measurements'):
+                        measurements = plan.intent == 'part_measurements'
         if name:
             if any(c in name for c in ',#=<>!&|;'):
                 result['status']='clarification'; result['summary']='请提供编号或不含筛选符号的简化名称。'; return result
@@ -98,11 +106,24 @@ class Assistant:
                 session.candidates[str(uuid4())]={'type':'sample','id':sample,'name':sample,'experimentId':str(data['ID']),'sampleId':sample}
         else:
             await part_experiments(gpcs,result,data)
+            verified_ids = {row['experimentId'] for row in result['partExperiments']['experiments']}
             for item in result['experimentDetails']:
+                if item['experimentId'] not in verified_ids:
+                    continue
                 candidate=str(uuid4())
                 session.candidates[candidate]={'type':'experiment','id':item['experimentId'],'name':item['name']}
-        if result['status']=='empty': return result
-        result['summary']=await model.summarize(body.message,result)
+            if plan is None and result['status'] != 'empty':
+                plan = await model.plan(body.message, obj)
+                if plan and plan.intent in ('part_experiments', 'part_measurements'):
+                    measurements = plan.intent == 'part_measurements'
+        associations_only = obj['type'] == 'part' and not measurements
+        if result['status']=='empty':
+            if not associations_only:
+                result['partExperiments'] = None
+            return result
+        result['summary']=await model.summarize(body.message,result,associations_only=associations_only)
+        if not associations_only:
+            result['partExperiments'] = None
         if result['summary']:
             if result['status']!='partial': result['status']='answer'
         else:

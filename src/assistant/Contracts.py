@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class Capabilities(BaseModel):
@@ -88,6 +88,14 @@ class Notice(BaseModel):
     code: str
     text: str
 
+class ExperimentAssociation(BaseModel):
+    experimentId: str = Field(pattern=r'^[1-9][0-9]*$', max_length=20)
+    relationshipKinds: list[Literal['direct-records', 'context-records']] = Field(min_length=1, max_length=2)
+
+class PartExperimentsAnswer(BaseModel):
+    partId: str = Field(pattern=r'^[1-9][0-9]*$', max_length=20)
+    experiments: list[ExperimentAssociation]
+
 class Answer(BaseModel):
     requestId: str
     conversationId: str
@@ -100,6 +108,25 @@ class Answer(BaseModel):
     experimentDetails: list[ExperimentDetail]
     coverage: Coverage
     notices: list[Notice]
+    partExperiments: PartExperimentsAnswer | None = None
+
+    @model_validator(mode='after')
+    def verify_association_sources(self):
+        if self.partExperiments is None:
+            return self
+        sources = {(source.entityType, source.entityId, source.sourceId) for source in self.sources}
+        part_id = self.partExperiments.partId
+        if ('part', part_id, 'part:' + part_id) not in sources:
+            raise ValueError('Part association requires its verified source.')
+        seen: set[str] = set()
+        for association in self.partExperiments.experiments:
+            identity = association.experimentId
+            if identity in seen or ('experiment', identity, 'experiment:' + identity) not in sources:
+                raise ValueError('Experiment association requires one verified source per identity.')
+            if len(set(association.relationshipKinds)) != len(association.relationshipKinds):
+                raise ValueError('Relationship kinds must be unique.')
+            seen.add(identity)
+        return self
 
 
 class HistoryTurn(BaseModel):
