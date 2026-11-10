@@ -24,6 +24,26 @@ class Assistant:
         obj=page if page!=session.page else session.current or page
         gpcs=gpcs or GPCS(self.config,self.gpcs_transport,self.gpcs_semaphore)
         model=Model(self.config,self.model_transport,gpcs.deadline)
+        greeting = body.message.strip().lower().rstrip('!?！？。.,，;；').strip()
+        dialogue = {
+            '你好': 'greeting', '您好': 'greeting', '你好呀': 'greeting',
+            '早上好': 'greeting', '晚上好': 'greeting', 'hi': 'greeting',
+            'hello': 'greeting', 'hey': 'greeting',
+            '谢谢': 'thanks', '谢谢你': 'thanks', 'thanks': 'thanks', 'thank you': 'thanks',
+            '你是谁': 'help', '你能做什么': 'help', 'what can you do': 'help',
+        }.get(greeting)
+        if dialogue and body.selection is None:
+            plan = await model.plan(body.message, obj)
+            fallback = {
+                'greeting': '你好！我可以帮你检索 GPCS 中的元件、关联实验和测量数据。你也可以直接询问当前页面的元件。',
+                'thanks': '不客气！需要时可以继续询问 GPCS 中的元件、实验和测量数据。',
+                'help': '我是 GPCS 科研助手，可以检索元件、关联实验和测量数据，并整理已核实的查询结果。',
+            }[dialogue]
+            reply = plan.reply.strip() if plan and plan.intent == 'conversation' and plan.reply else ''
+            result['status'] = 'answer'
+            result['summary'] = reply if 0 < len(reply) <= self.config.chat_reply_chars else fallback
+            session.candidates = {}
+            return result
         name=None
         if body.selection:
             obj=session.candidates.get(body.selection.candidateId)

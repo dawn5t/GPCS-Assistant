@@ -52,6 +52,7 @@ class Settings(BaseSettings):
 
     gpcs_concurrency: int = Field(default=3, ge=1)
     model_calls: int = Field(default=2, ge=1, le=2)
+    chat_reply_chars: int = Field(default=500, ge=100, le=4000)
     tool_limit: int = Field(default=6, ge=1)
 
 
