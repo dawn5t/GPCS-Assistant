@@ -117,7 +117,7 @@ resumable 只反映当前进程 RAM 中该会话是否仍有效；闲置达到 3
 
 列实验回答的 partExperiments 结构为 `{partId, experiments:[{experimentId, relationshipKinds}]}`。partId必须有对应part来源，每个实验必须有对应experiment来源，实验和关系种类去重，关系种类非空。只有通过稳定记录身份和成员核验的关系进入此列表；单独获取到详情不代表关联已确认。即使测量value缺失而不能生成fact，已独立核实的关联仍可保留。
 
-partOverview.partId 对应已验证的 part 来源，名称从该来源取得。序列长度以 bp 表示，缺少序列时为 null。备注使用有界摘录。strength 复用 GPCS 的默认显示记录及选择原因。display-default 和 first-valid-default 携带原数值与单位，零值有效。no-valid-measurements、default-unavailable 和 default-ambiguous 的数值为 null。缺少强度摘要时 strength 为 null。
+partOverview.partId 对应已验证的 part 来源，名称从该来源取得。序列长度以 bp 表示，缺少序列时为 null。备注使用有界摘录。strength 的 selectionOutcome 沿用 GPCS 的默认强度选择结果。display-default 和 first-valid-default 携带原数值与单位，零值有效。no-valid-measurements、default-unavailable 和 default-ambiguous 的数值为 null。缺少强度摘要时 strength 为 null。读取旧会话时，已归档的 strength.reason 在响应中转换为 selectionOutcome，SQLite 原记录保留。
 
 实验概览给出编号、名称、已记录日期和测量记录数。整体条件从 globalEnvironment 提取，保留原值、单位和已有分布，附实验来源。查询记录测量时使用独立的测量回答。
 

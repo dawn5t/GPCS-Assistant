@@ -8,7 +8,7 @@ from typing import TypeVar
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 from assistant.Access import Failure
-from assistant.Contracts import StrengthReason, StrengthValue
+from assistant.Contracts import StrengthSelectionOutcome, StrengthValue
 from assistant.QueryIntent import EntityKind
 from assistant.Settings import Settings
 
@@ -46,7 +46,7 @@ class UpstreamStrengthMeasurement(BaseModel):
 
 
 class UpstreamStrengthSelection(BaseModel):
-    reason: StrengthReason
+    selectionOutcome: StrengthSelectionOutcome
     measurement: UpstreamStrengthMeasurement | None = None
 
 

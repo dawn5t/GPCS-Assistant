@@ -26,7 +26,8 @@ def catalog_fixture(request):
     if path == '/api/part/detail/1211':
         return httpx.Response(200, json={
             'ID': 1211, 'name': 'Fixture coding part', 'functionality': 'CDS', 'sequence': 'ACTG',
-            'strengthSummary': {'reason': 'display-default', 'measurement': {'measure': {'value': 0, 'unit': 'RPU'}}},
+            'strengthSummary': {'version': 1, 'selectionOutcome': 'display-default',
+                                'measurement': {'measure': {'value': 0, 'unit': 'RPU'}}},
         })
     if path == '/api/part/detail/32':
         return httpx.Response(200, json={'ID': 32, 'name': 'BCD8', 'functionality': 'RBS', 'sequence': 'ACC'})
@@ -56,9 +57,13 @@ def test_directory_resolves_number_before_part_type_as_overview():
         assert answer['status'] == 'answer'
         assert answer['partOverview']['partId'] == '1211'
         assert answer['partOverview']['sequenceLength'] == 4
-        assert answer['partOverview']['strength']['value'] == 0
+        assert answer['partOverview']['strength'] == {
+            'selectionOutcome': 'display-default', 'value': 0, 'unit': 'RPU',
+        }
         assert [source['sourceId'] for source in answer['sources']] == ['part:1211']
         assert answer['partExperiments'] is None
+        schema = client.get('/openapi.json').json()['components']['schemas']['PartOverviewStrength']
+        assert set(schema['properties']) == {'selectionOutcome', 'value', 'unit'}
 
 
 @pytest.mark.parametrize('message', [
@@ -328,3 +333,33 @@ def test_archived_overview_and_pre_overview_answers_roundtrip(tmp_path):
         assert history['resumable'] is False
         assert history['turns'][0]['answer'] == overview
         assert history['turns'][1]['answer'] == {**previous, 'partOverview': None}
+
+
+def test_archived_strength_with_legacy_key_returns_selection_outcome(tmp_path):
+    config = configured(history_path=tmp_path / 'legacy-strength.sqlite3')
+    transport = httpx.MockTransport(catalog_fixture)
+    with TestClient(create_app(config, gpcs_transport=transport)) as client:
+        response = ask(client, message='元件1211', pageObject=None)
+        assert response.status_code == 200
+        answer = response.json()
+        cid = answer['conversationId']
+        cookies = dict(client.cookies)
+
+    # Seed the archive format used before selectionOutcome.
+    with sqlite3.connect(config.history_path) as db:
+        query, body = db.execute('SELECT query_json, answer_json FROM turns WHERE conversation_id=?', (cid,)).fetchone()
+        saved = json.loads(body)
+        strength = saved['partOverview']['strength']
+        strength['reason'] = strength.pop('selectionOutcome')
+        legacy_body = json.dumps(saved, ensure_ascii=False)
+        size = len(query.encode('utf-8')) + len(legacy_body.encode('utf-8'))
+        db.execute('UPDATE turns SET answer_json=?, body_bytes=? WHERE conversation_id=?', (legacy_body, size, cid))
+
+    with TestClient(create_app(config, gpcs_transport=transport)) as restarted:
+        restarted.cookies.update(cookies)
+        response = restarted.get('/assistant/conversations/' + cid, params={'scopeKey': 'fixture-v1'})
+        assert response.status_code == 200
+        assert response.json()['turns'][0]['answer'] == answer
+    with sqlite3.connect(config.history_path) as db:
+        stored = db.execute('SELECT answer_json FROM turns WHERE conversation_id=?', (cid,)).fetchone()[0]
+        assert stored == legacy_body

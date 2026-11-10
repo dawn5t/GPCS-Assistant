@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 
 class Capabilities(BaseModel):
@@ -94,22 +94,23 @@ class PartExperimentsAnswer(BaseModel):
     partId: str = Field(pattern=r'^[1-9][0-9]*$', max_length=20)
     experiments: list[ExperimentAssociation]
 
-StrengthReason = Literal['display-default', 'first-valid-default', 'no-valid-measurements',
-                         'default-unavailable', 'default-ambiguous']
+StrengthSelectionOutcome = Literal['display-default', 'first-valid-default', 'no-valid-measurements',
+                                   'default-unavailable', 'default-ambiguous']
 StrengthValue = int | Annotated[float, Field(allow_inf_nan=False)]
 
 
 class PartOverviewStrength(BaseModel):
     model_config = ConfigDict(strict=True)
-    reason: StrengthReason
+    # The legacy spelling is accepted on input for answers already stored in SQLite.
+    selectionOutcome: StrengthSelectionOutcome = Field(validation_alias=AliasChoices('selectionOutcome', 'reason'))
     value: StrengthValue | None = None
     unit: str | None = None
 
     @model_validator(mode='after')
     def check_selection(self):
-        selected = self.reason in ('display-default', 'first-valid-default')
+        selected = self.selectionOutcome in ('display-default', 'first-valid-default')
         if selected != (self.value is not None):
-            raise ValueError('Strength value must agree with the selection reason.')
+            raise ValueError('Strength value must agree with the selection outcome.')
         return self
 
 class PartOverview(BaseModel):

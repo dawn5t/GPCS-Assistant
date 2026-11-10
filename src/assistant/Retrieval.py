@@ -26,13 +26,14 @@ def part_overview(result, part: UpstreamPartOverview, note_chars: int) -> None:
         excerpt = excerpt[:note_chars - 1].rstrip() + '…'
     strength = None
     if summary := part.strengthSummary:
-        if summary.reason in ('display-default', 'first-valid-default'):
+        outcome = summary.selectionOutcome
+        if outcome in ('display-default', 'first-valid-default'):
             if summary.measurement is None:
                 raise Failure(502, 'upstream_invalid', '元件默认强度缺少已选测量。')
             measure = summary.measurement.measure
-            strength = PartOverviewStrength(reason=summary.reason, value=measure.value, unit=measure.unit)
+            strength = PartOverviewStrength(selectionOutcome=outcome, value=measure.value, unit=measure.unit)
         else:
-            strength = PartOverviewStrength(reason=summary.reason)
+            strength = PartOverviewStrength(selectionOutcome=outcome)
     overview = PartOverview(partId=identity, functionality=part.functionality or None,
                             sequenceLength=len(part.sequence) if part.sequence is not None else None,
                             noteExcerpt=excerpt or None, strength=strength)
