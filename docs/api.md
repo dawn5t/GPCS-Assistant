@@ -34,26 +34,23 @@ POST /assistant/query 的请求示例使用合成编号。
   "requestId": "client-generated-uuid",
   "scopeKey": "demo-scope-v1",
   "conversationId": null,
-  "message": "这个元件在哪些实验里用过？",
-  "pageObject": {"type": "part", "id": "12"},
+  "message": "元件 RBS-A 在哪些实验里用过？",
+  "pageObject": null,
   "selection": null
 }
 ```
 
-message 为 1–2000 个字符，pageObject 可为 null，类型只允许 part、experiment，编号须为正整数文本。服务端返回 conversationId。随后选择候选时，selection 填本会话上轮返回的 candidateId；服务验证其属于候选集合，并重新读取。请求体仅携带对象提示，身份从可信请求上下文取得。
+message 为 1–2000 个字符。pageObject 可为 null。提供时类型为 part 或 experiment，编号为正整数文本。服务端返回 conversationId。选择候选时，selection 填本会话当前待选的 candidateId。服务复核其实体编号、名称和读取权限，再继续原问题。身份从可信请求上下文取得。
 
 selection 统一为 {"candidateId": "本轮服务生成的随机标识"}。candidates 的每一项含 candidateId、type、id、name，以及可空的 experimentId、recordId、sampleId。type 允许 part、experiment、sample。part/experiment 的 id 为对象编号；sample 的 id 为该实验内的样本原始标识，experimentId 必填。样本可对应多条测量，选择后读取该实验全部匹配 sampleId 的记录并保留每个 recordId。样本标识缺失时只允许选择实验；服务端保存候选映射，浏览器只回传 candidateId。
 
-指代处理按以下规则实现。
+首页、目录和详情页都可按名称或带类型的编号查询。只提供对象时给出概览。可继续查询元件关联的实验、测量或实验整体条件。明确目标经详情验证后成为会话对象，优先于页面线索。明确说“当前页”时取页面对象。“刚才那个”和“条件呢”等追问使用类型相符的已核实会话对象。切换到新的匹配详情页后，“这个”可指向新页面。裸编号和没有可用对象的指代返回 clarification。明确目标的详情不存在时返回 empty。
 
-1. 明确给出的编号或候选选择优先，经服务端查询验证后成为当前对象。
-2. 页面对象与该会话上一轮页面对象不同，下一次“这个/它”优先指向新页面对象，提问气泡标注发送时对象。
-3. 页面对象未变化时，明确选择的实验或样本沿用为追问对象。“其中哪个”的候选不唯一时返回澄清选项。
-4. 消息既没明确对象，也没有可用页面或会话对象时，返回 clarification。
+名称查询采用 GPCS 目录的不区分大小写包含匹配。读到过滤结果的短页或空页后，唯一精确命中优先。没有精确命中时，唯一包含匹配可直接回答。重名、未读完的搜索和显式“名称包含”查询返回经详情复核的候选。有限结果提供 name_search_partial。改名或消失的候选提示重查，查询重试返回 409 candidate_changed。两类实体按实际问题选择目录，类型不明时查询两类。
 
 纯问候、感谢和助手能力咨询另走轻量对话出口；可识别常见中英文短句及句尾标点。返回 status=answer、summary为服务端定义的受控短回复，sources/facts为空，不读取当前元件详情，也不使用模型生成无依据的实验事实。保留当前追问对象并清理旧候选。带数据请求的混合句仍走检索；英文问题可识别，正文当前沿用中文。轻量回复仍受既有访问范围、会话、重试和归档约定约束。
 
-名称搜索等待选择时，RAM中暂存产生候选的原问题；点击候选后，仍以该问题决定列实验还是查测量和组织摘要。字段随候选清理，不作为长期上下文或新增历史内容。
+等待选择时，活动会话保存候选、原问题和已判定的查询任务。选择后继续原任务。“名称包含”的候选选中后显示概览。选中、换题、过期或撤权时释放待选状态。
 
 每个会话同时只处理一轮。requestId 的重复请求在同一身份、会话和相同请求内容下复用进行中任务或已完成响应；内容不同返回冲突。首次请求尚无 conversationId 时，以可信身份、scopeKey 和 requestId 定位该轮，避免网络重试新建重复会话。处理中的另一个 requestId 返回 turn_in_progress。缓存响应只在重新确认范围及授权有效后返回，已完成响应仅缓存最近 6 轮，随会话过期释放。已淘汰轮次的 requestId 以有界过期标记保留至会话结束，重复提交返回 409 request_expired；每会话最多接受 100 轮，达到上限返回 409 conversation_limit 并提示新建会话，用于同时约束标记集合大小。客户端取消等待后，可用同一个 requestId 查询该轮结果。已经收到明确失败结果后，用户再次尝试使用新的 requestId 发起新一轮。
 
@@ -113,11 +110,16 @@ resumable 只反映当前进程 RAM 中该会话是否仍有效；闲置达到 3
 | coverage | 包含 direct、context、records，具体按下文场景返回。关系组含 loaded、total、hasMore、indexPartial，total 未知时为 null |
 | notices | 数组，元素含 code、text，说明字段缺失、限制或部分失败 |
 | partExperiments | 对象或 null；仅列元件关联实验时提供，结构与验证规则见下文。旧JSON缺少时默认为null |
+| partOverview | 对象或 null。元件概览含 partId、functionality、sequenceLength、noteExcerpt 和 strength。旧历史缺字段时默认为 null |
 | presentation | text或measurements，默认为text；只有明确数据回答才能启用无摘要时的事实表回退，旧JSON不从facts猜测意图 |
 
 每条 fact 包含 sourceIds、experimentId、recordId、sampleId、contextId、partIds、relationshipKinds、measureName、value、unit、recordEnvironment。value 保留上游实际类型及精度，空值与 0 分开处理。recordId 缺失或无法唯一匹配时，输出 experimentDetails、实验来源和缺失提示，不生成该行的数值 fact。全局条件集中在 experimentDetails，按 experimentId 关联，首版不做单位换算或自动合并实验条件。
 
 列实验回答的 partExperiments 结构为 `{partId, experiments:[{experimentId, relationshipKinds}]}`。partId必须有对应part来源，每个实验必须有对应experiment来源，实验和关系种类去重，关系种类非空。只有通过稳定记录身份和成员核验的关系进入此列表；单独获取到详情不代表关联已确认。即使测量value缺失而不能生成fact，已独立核实的关联仍可保留。
+
+partOverview.partId 对应已验证的 part 来源，名称从该来源取得。序列长度以 bp 表示，缺少序列时为 null。备注使用有界摘录。strength 复用 GPCS 的默认显示记录及选择原因。display-default 和 first-valid-default 携带原数值与单位，零值有效。no-valid-measurements、default-unavailable 和 default-ambiguous 的数值为 null。缺少强度摘要时 strength 为 null。
+
+实验概览给出编号、名称、已记录日期和测量记录数。整体条件从 globalEnvironment 提取，保留原值、单位和已有分布，附实验来源。查询记录测量时使用独立的测量回答。
 
 网页据此生成“元件关联的实验”和“说明”两节，表格为编号、名称、关联方式、测量数据；名称来自sources，链接由前端命名路由生成，“查看测量”使用实验详情的 `#experiment-records`。LLM仅为该表组织短说明，输出受条数、长度与来源白名单约束；超限或引用错误则放弃说明，已验证的表格仍可用。summary在此场景保存转义后的说明条目，完整facts/条件/coverage/notices继续保存于Answer，界面不固定追加原始明细。
 
@@ -135,7 +137,7 @@ GET capabilities 失败响应的 requestId 可为 null；POST 的 requestId 使�
 |---|---|
 | 401 / 403 | unauthenticated / forbidden，清除网页旧对话，按目标站点登录方式处理 |
 | 404 | conversation_not_found，历史不存在或不属于本浏览器 |
-| 409 | scope_changed、conversation_expired、turn_in_progress、request_conflict、request_expired、conversation_limit，分别刷新范围、开始新会话、等待当前轮、停止重复提交、提示重新提问、开始新会话 |
+| 409 | scope_changed、conversation_expired、turn_in_progress、request_conflict、request_expired、conversation_limit，分别刷新范围、开始新会话、等待当前轮、停止重复提交、提示重新提问、开始新会话。candidate_changed 表示恢复本轮候选时发现实体改名或消失，请重新查询 |
 | 422 | invalid_request，显示输入问题，保留用户文本 |
 | 429 | session_limit / service_busy，分别提示浏览器会话数或服务容量已达上限，稍后重试 |
 | 502 / 503 / 504 | upstream_invalid / gpcs_unavailable / query_timeout，提示本次检索未完成，提供重试；本机历史不可读或不可删除返回 503 history_unavailable |
@@ -150,6 +152,8 @@ GET capabilities 失败响应的 requestId 可为 null；POST 的 requestId 使�
 | 工具、HTTP、模型次数及并发 | 限定单轮工作量和上游负载 | 总预算取最先耗尽者，仍有未查内容时返回 partial；无可用结果时提示限制。验证调用错误及索引重取也计入预算 |
 | 两类关系分页与实验详情数量 | 控制元件关联扩展的规模 | 分类别累计 coverage，达到条数上限后停止扩展。验证跨页重复结果、总数未知及超过 10 个实验时的提示 |
 | 连接、单请求及全轮截止 | 限定等待时间，及时回收请求资源 | 下游请求使用单请求上限与剩余时间的较小值；模型超时可返回 sources_only，检索超时按已完成范围返回 partial 或 query_timeout。使用受控时间验证临界情况 |
+| 名称搜索每类默认 2 页，每轮最多展示 8 个候选 | 限定目录读取和候选复核成本 | 满页继续核对，未读完或候选超限提示 name_search_partial。测试覆盖短页、满页、跨页重名和上游故障 |
+| 元件备注摘录默认 240 字符 | 限定概览内容 | 长备注截断并显示省略号 |
 | 响应体与证据大小 | 限制读取内存和模型输入 | 响应体超限中止读取并返回 upstream_invalid；证据仅按完整记录裁剪，保留来源和覆盖提示。验证首条记录就超限时不会产生空证据结论 |
 
 历史容量另设每浏览器 100 个归档会话、服务总计 1000 个、逻辑正文 128 MiB；逻辑正文按各轮保存的 Query JSON 与 Answer JSON 的 UTF-8 字节合计，不等同 SQLite 文件大小。删除释放逻辑配额，SQLite 可复用空页。所有容量检查与本轮写入同属一个事务，不自动删除已有记录。数量满时已归档会话仍可追加，直至正文或会话轮数达到上限。满额及磁盘错误仍返回实时 Answer，并加入 history_not_saved。

@@ -31,7 +31,7 @@ def relationships(request):
 
 def test_part_table_includes_only_verified_associations_and_merges_relationship_kinds():
     with TestClient(create_app(configured(), gpcs_transport=httpx.MockTransport(relationships))) as client:
-        response = ask(client, message='part 12', pageObject=None)
+        response = ask(client, message='part 12 associated experiments', pageObject=None)
         assert response.status_code == 200
         answer = response.json()
         assert answer.get('partExperiments') == {
@@ -47,14 +47,11 @@ def test_part_summary_uses_compact_notes_without_measurement_or_condition_dump()
     def model(request):
         payload = json.loads(request.content)
         data = json.loads(payload['messages'][-1]['content'])
-        if 'message' in data:
-            content = {'intent': 'part_experiments', 'id': '12'}
-        else:
-            evidence = data['evidence']
-            assert 'facts' not in evidence
-            assert 'experimentDetails' not in evidence
-            assert evidence['verifiedAssociations'][0]['experimentId'] == '7'
-            content = {'notes': ['当前列出已核实的关联。'], 'sourceIds': ['experiment:7']}
+        evidence = data['evidence']
+        assert 'facts' not in evidence
+        assert 'experimentDetails' not in evidence
+        assert evidence['verifiedAssociations'][0]['experimentId'] == '7'
+        content = {'notes': ['当前列出已核实的关联。'], 'sourceIds': ['experiment:7']}
         return httpx.Response(200, json={'choices': [{'message': {'content': json.dumps(content)}}]})
 
     config = configured(model_url='http://model/v1', model_name='fixture')
@@ -74,7 +71,7 @@ def test_verified_relationship_survives_a_missing_measurement_value():
         return response
 
     with TestClient(create_app(configured(), gpcs_transport=httpx.MockTransport(upstream))) as client:
-        result = ask(client, message='part 12', pageObject=None).json()
+        result = ask(client, message='part 12 associated experiments', pageObject=None).json()
         assert result['facts'] == []
         assert result['partExperiments']['experiments'][0]['experimentId'] == '7'
 
@@ -88,14 +85,11 @@ def test_explicit_part_measurement_request_keeps_data_without_an_experiment_list
         assert result['facts'][0]['unit'] == ''
 
 
-def test_planned_part_measurement_reply_uses_the_verified_values():
+def test_part_measurement_reply_uses_the_verified_values():
     def model(request):
         data = json.loads(json.loads(request.content)['messages'][-1]['content'])
-        if 'message' in data:
-            result = {'intent': 'part_measurements', 'id': '12'}
-        else:
-            assert data['evidence']['facts'][0]['value'] == 0
-            result = {'summary': '测量值为0，原记录未标注单位。', 'sourceIds': ['experiment:7']}
+        assert data['evidence']['facts'][0]['value'] == 0
+        result = {'summary': '测量值为0，原记录未标注单位。', 'sourceIds': ['experiment:7']}
         return httpx.Response(200, json={'choices': [{'message': {'content': json.dumps(result)}}]})
 
     config = configured(model_url='http://model/v1', model_name='fixture')
@@ -112,26 +106,25 @@ def test_a_list_request_mentioning_measurement_experiments_stays_a_list_without_
 
 
 def test_choosing_a_part_preserves_the_original_measurement_question():
+    question = '查看元件「Fixture part」的测量值'
+
     def upstream(request):
         if request.url.path == '/api/part/view' and 'filter' in request.url.params:
-            return httpx.Response(200, json={'items': [{'ID': 12, 'name': 'Fixture part'}]})
+            return httpx.Response(200, json={'items': [{'ID': 12, 'name': 'Fixture part'}, {'ID': 13, 'name': 'Fixture part'}]})
+        if request.url.path == '/api/part/detail/13':
+            return httpx.Response(200, json={'ID': 13, 'name': 'Fixture part'})
         return relationships(request)
 
     def model(request):
         data = json.loads(json.loads(request.content)['messages'][-1]['content'])
-        if 'message' in data:
-            message = data['message']
-            if 'Fixture part' in message and not message.startswith('选择'):
-                content = {'intent': 'find_part', 'name': 'Fixture part'}
-            else:
-                content = {'intent': 'part_measurements' if '测量值' in message else 'part_experiments', 'id': '12'}
-        else:
-            content = {'summary': '所选元件测量值为0。', 'sourceIds': ['experiment:7']}
+        assert data['question'] == question
+        content = {'summary': '所选元件测量值为0。', 'sourceIds': ['experiment:7']}
         return httpx.Response(200, json={'choices': [{'message': {'content': json.dumps(content)}}]})
 
     config = configured(model_url='http://model/v1', model_name='fixture')
     with TestClient(create_app(config, gpcs_transport=httpx.MockTransport(upstream), model_transport=httpx.MockTransport(model))) as client:
-        first = ask(client, message='查看Fixture part的测量值', pageObject=None).json()
+        first = ask(client, message=question, pageObject=None).json()
+        assert len(first['candidates']) == 2
         selected = ask(client, requestId='selection', message='选择: Fixture part', pageObject=None,
                        conversationId=first['conversationId'], selection={'candidateId': first['candidates'][0]['candidateId']}).json()
         assert selected['partExperiments'] is None
@@ -148,7 +141,7 @@ def test_empty_part_result_has_a_verified_empty_list():
         return relationships(request)
 
     with TestClient(create_app(configured(), gpcs_transport=httpx.MockTransport(upstream))) as client:
-        result = ask(client, message='part 12', pageObject=None).json()
+        result = ask(client, message='part 12 associated experiments', pageObject=None).json()
         assert result['status'] == 'empty'
         assert result['partExperiments'] == {'partId': '12', 'experiments': []}
 
@@ -161,13 +154,11 @@ def test_empty_part_result_has_a_verified_empty_list():
 ])
 def test_invalid_notes_never_remove_the_verified_table(content):
     def model(request):
-        data = json.loads(json.loads(request.content)['messages'][-1]['content'])
-        result = {'intent': 'part_experiments', 'id': '12'} if 'message' in data else content
-        return httpx.Response(200, json={'choices': [{'message': {'content': json.dumps(result)}}]})
+        return httpx.Response(200, json={'choices': [{'message': {'content': json.dumps(content)}}]})
 
     config = configured(model_url='http://model/v1', model_name='fixture')
     with TestClient(create_app(config, gpcs_transport=httpx.MockTransport(relationships), model_transport=httpx.MockTransport(model))) as client:
-        result = ask(client, message='part 12', pageObject=None).json()
+        result = ask(client, message='part 12 associated experiments', pageObject=None).json()
         assert result['summary'] is None
         assert result['partExperiments']['experiments'][0]['experimentId'] == '7'
         assert 'model_unavailable' in {notice['code'] for notice in result['notices']}
@@ -176,11 +167,13 @@ def test_invalid_notes_never_remove_the_verified_table(content):
 def test_old_answers_and_new_association_history_remain_readable_after_restart():
     app = create_app(configured(), gpcs_transport=httpx.MockTransport(relationships))
     with TestClient(app) as client:
-        result = ask(client, message='part 12', pageObject=None).json()
+        result = ask(client, message='part 12 associated experiments', pageObject=None).json()
         legacy = dict(result)
         del legacy['partExperiments']
+        del legacy['partOverview']
         del legacy['presentation']
         assert Answer.model_validate(legacy).partExperiments is None
+        assert Answer.model_validate(legacy).partOverview is None
         assert Answer.model_validate(legacy).presentation == 'text'
         invalid = dict(result)
         invalid['partExperiments'] = {'partId': '12', 'experiments': [{'experimentId': '999', 'relationshipKinds': ['direct-records']}]}

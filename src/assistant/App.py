@@ -70,8 +70,10 @@ def create_app(settings=None, *, gpcs_transport=None, model_transport=None, cloc
         return GPCS(config, gpcs_transport, assistant.gpcs_semaphore,
                     http_limit=config.history_http_limit, timeout_seconds=config.history_timeout_seconds)
 
-    async def verify_answers(gpcs: GPCS, answers: list[Answer], page_objects: list[ObjectRef]) -> None:
+    async def verify_answers(gpcs: GPCS, answers: list[Answer], page_objects: list[ObjectRef], *,
+                             recheck_candidate_names: bool = False) -> None:
         entities: set[tuple[str, str]] = {(page.type, page.id) for page in page_objects}
+        candidate_names: dict[tuple[str, str], str] = {}
         for answer in answers:
             entities.update((source.entityType, source.entityId) for source in answer.sources)
             for candidate in answer.candidates:
@@ -80,9 +82,18 @@ def create_app(settings=None, *, gpcs_transport=None, model_transport=None, cloc
                         raise Failure(502, 'upstream_invalid', '样本候选缺少实验编号。')
                     entities.add(('experiment', candidate.experimentId))
                 else:
-                    entities.add((candidate.type, candidate.id))
+                    entity = (candidate.type, candidate.id)
+                    entities.add(entity)
+                    if recheck_candidate_names:
+                        candidate_names[entity] = candidate.name
         for kind, identity in sorted(entities):
-            await gpcs.detail(kind, identity)
+            name = candidate_names.get((kind, identity))
+            try:
+                await gpcs.detail(kind, identity, expected_name=name, target_detail=name is not None)
+            except Failure as exc:
+                if exc.code == 'object_not_found':
+                    raise Failure(409, 'candidate_changed', '匹配对象已有变化，请重新按名称或编号查询。') from None
+                raise
 
     async def verify_history(gpcs: GPCS, turns: list[HistoryTurn]) -> None:
         await gpcs.probe()
@@ -150,7 +161,7 @@ def create_app(settings=None, *, gpcs_transport=None, model_transport=None, cloc
             async def verify_cached(answer: Answer) -> None:
                 # A public directory can remain readable after one source is revoked.
                 # Rechecks use this request's deadline and HTTP budget, never cache permission.
-                await verify_answers(gpcs, [answer], [])
+                await verify_answers(gpcs, [answer], [], recheck_candidate_names=True)
             return await conversations.run(owner, body, execute, verify_cached)
         except Failure as exc:
             if exc.status in (401,403):

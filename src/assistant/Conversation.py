@@ -5,6 +5,7 @@ from collections.abc import Awaitable, Callable
 from typing import Literal, NotRequired, TypedDict
 from assistant.Contracts import Answer, Notice, Query
 from assistant.History import History
+from assistant.QueryIntent import DataIntent
 from assistant.Settings import Settings
 from uuid import uuid4
 from assistant.Access import Failure
@@ -17,14 +18,20 @@ class SessionObject(TypedDict):
     sampleId: NotRequired[str]
 
 @dataclass
+class PendingChoice:
+    question: str
+    intent: DataIntent
+    candidates: dict[str, SessionObject]
+
+@dataclass
 class Session:
     owner: str
     scope: str
     touched: float
     turns: dict[str, tuple[str, asyncio.Task[Answer]]] = field(default_factory=dict)
     expired: set[str] = field(default_factory=set)
-    candidates: dict[str, SessionObject] = field(default_factory=dict)
-    candidate_question: str | None = None
+    pending: PendingChoice | None = None
+    related: list[SessionObject] = field(default_factory=list)
     current: SessionObject | None = None
     page: SessionObject | None = None
     busy: bool = False

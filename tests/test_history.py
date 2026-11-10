@@ -36,7 +36,7 @@ def upstream(request):
 
 def ask(client, **changes):
     return client.post('/assistant/query', json={
-        'requestId': 'first', 'scopeKey': SCOPE, 'message': '**查看实验7**',
+        'requestId': 'first', 'scopeKey': SCOPE, 'message': '**查看实验7的测量**',
         'pageObject': {'type': 'experiment', 'id': '7'}, **changes,
     })
 
@@ -61,11 +61,11 @@ def test_history_survives_app_restart_as_readonly_original_answer(tmp_path):
         listing = history(first)
         assert listing.status_code == 200
         assert listing.json() == {'scopeKey': SCOPE, 'items': [{
-            'conversationId': cid, 'title': '查看实验7', 'updatedAt': listing.json()['items'][0]['updatedAt'],
+            'conversationId': cid, 'title': '查看实验7的测量', 'updatedAt': listing.json()['items'][0]['updatedAt'],
             'turnCount': 1, 'resumable': True,
         }], 'total': 1, 'hasMore': False}
         detail = history(first, cid).json()
-        assert detail['turns'] == [{'sequence': 1, 'message': '**查看实验7**',
+        assert detail['turns'] == [{'sequence': 1, 'message': '**查看实验7的测量**',
                                    'pageObject': {'type': 'experiment', 'id': '7'}, 'answer': answer}]
         assert detail['resumable'] is True
         owner = first.cookies.get('gpcs_assistant_browser')
@@ -153,7 +153,8 @@ def test_history_title_is_checked_even_when_requested_page_has_no_turns():
         return upstream(request)
     with TestClient(create_app(configured(), gpcs_transport=httpx.MockTransport(controlled))) as client:
         client.get('/assistant/capabilities')
-        answer = ask(client, message='私有实验名称').json()
+        answer = ask(client, message='查看实验7的测量（私有实验名称）', pageObject=None).json()
+        assert answer['sources']
         revoked[0] = True
         response = history(client, answer['conversationId'], before=1)
         assert response.status_code == 403
@@ -170,7 +171,8 @@ def test_revoked_entity_blocks_entire_history_page_and_expires_memory(status, ro
         return upstream(request)
     with TestClient(create_app(configured(), gpcs_transport=httpx.MockTransport(controlled))) as client:
         client.get('/assistant/capabilities')
-        answer = ask(client, message='私有实验名称').json()
+        answer = ask(client, message='查看实验7的测量（私有实验名称）', pageObject=None).json()
+        assert answer['sources']
         cid = answer['conversationId']
         revoked[0] = True
         response = history(client, cid if route == 'detail' else None)
@@ -223,39 +225,36 @@ def test_twenty_conversation_pages_and_cross_browser_isolation():
             assert history(other, first['items'][0]['conversationId']).status_code == 404
 
 
-@pytest.mark.parametrize('unique_candidates,limit', [(True, 512), (False, 21)])
+@pytest.mark.parametrize('unique_candidates,limit', [(True, 512), (False, 9)])
 def test_history_uses_its_own_page_budget_and_deduplicates_entities(unique_candidates, limit):
     def candidates(request):
         if request.url.path == '/api/part/view':
             selected = request.url.params.get('filter')
             number = int(selected.rsplit('batch', 1)[1]) if selected and unique_candidates else 0
             return httpx.Response(200, json={'items': [
-                {'ID': number * 20 + index + 1, 'name': f'candidate {index}'}
-                for index in range(20)
+                {'ID': number * 8 + index + 1, 'name': f'batch{number} candidate {index}'}
+                for index in range(8)
             ] if selected else []})
         if request.url.path.startswith('/api/part/detail/'):
-            return httpx.Response(200, json={'ID': int(request.url.path.rsplit('/', 1)[1]), 'name': 'candidate'})
+            identity = int(request.url.path.rsplit('/', 1)[1])
+            batch, index = divmod(identity - 1, 8)
+            return httpx.Response(200, json={'ID': identity, 'name': f'batch{batch} candidate {index}'})
         return httpx.Response(404)
-    def model(request):
-        payload = json.loads(json.loads(request.content)['messages'][-1]['content'])
-        number = payload['message'].rsplit('batch', 1)[1]
-        return httpx.Response(200, json={'choices': [{'message': {'content': json.dumps({
-            'intent': 'find_part', 'name': f'batch{number}',
-        })}}]})
-    config = configured(http_limit=2, history_http_limit=limit, model_url='http://model/v1', model_name='fixture')
-    with TestClient(create_app(config, gpcs_transport=httpx.MockTransport(candidates),
-                               model_transport=httpx.MockTransport(model))) as client:
+    config = configured(http_limit=10, history_http_limit=limit)
+    with TestClient(create_app(config, gpcs_transport=httpx.MockTransport(candidates))) as client:
         client.get('/assistant/capabilities')
         cid = None
         for number in range(20):
+            batch = number if unique_candidates else 0
             response = ask(client, requestId=f'candidate{number}', conversationId=cid,
-                           pageObject=None, message=f'查找 batch{number}')
+                           pageObject=None, message=f'查找名称包含 batch{batch} 的元件')
             assert response.status_code == 200
+            assert len(response.json()['candidates']) == 8
             cid = response.json()['conversationId']
         response = history(client, cid)
         assert response.status_code == 200, response.text
         assert len(response.json()['turns']) == 20
-        config.history_http_limit = 400 if unique_candidates else 20
+        config.history_http_limit = 160 if unique_candidates else 8
         over_budget = history(client, cid)
         assert over_budget.status_code == 504
         assert over_budget.json()['code'] == 'query_timeout'
@@ -308,7 +307,7 @@ def test_cancelled_http_wait_still_finishes_and_archives_the_shielded_turn():
             cid = initial['conversationId']
             task = asyncio.create_task(client.post('/assistant/query', json={
                 'requestId': 'cancelled', 'scopeKey': SCOPE, 'conversationId': cid,
-                'message': '实验7', 'pageObject': {'type': 'experiment', 'id': '7'},
+                'message': '实验7的测量值', 'pageObject': {'type': 'experiment', 'id': '7'},
             }))
             await asyncio.wait_for(entered.wait(), 3)
             task.cancel()
@@ -497,7 +496,7 @@ def test_cancelled_wait_cannot_leave_live_memory_after_background_permission_den
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://fixture') as client:
             await client.get('/assistant/capabilities')
             initial = (await client.post('/assistant/query', json={
-                'requestId': 'initial', 'scopeKey': SCOPE, 'message': '实验7',
+                'requestId': 'initial', 'scopeKey': SCOPE, 'message': '实验7的测量值',
             })).json()
             cid = initial['conversationId']
             pending = asyncio.create_task(client.post('/assistant/query', json={
@@ -587,7 +586,7 @@ def test_sqlite_exclusive_lock_fails_immediately_without_blocking_capabilities(t
                     assert response.status_code == 503
                     assert response.json()['code'] == 'history_unavailable'
                     live = (await client.post('/assistant/query', json={
-                        'requestId': 'during-lock', 'scopeKey': SCOPE, 'conversationId': cid, 'message': '实验7',
+                        'requestId': 'during-lock', 'scopeKey': SCOPE, 'conversationId': cid, 'message': '实验7的测量值',
                     })).json()
                     assert live['facts'][0]['value'] == 0
                     assert 'history_not_saved' in {notice['code'] for notice in live['notices']}

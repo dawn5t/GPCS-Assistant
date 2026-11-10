@@ -1,6 +1,11 @@
 """Evidence assembled from verified record identities, never model values."""
+import json
+import re
 from collections import Counter
+
 from assistant.Access import Failure
+from assistant.Contracts import PartOverview, PartOverviewStrength
+from assistant.GPCSClient import UpstreamExperimentMetadata, UpstreamPartOverview
 
 
 def empty_result(body, conversation):
@@ -14,10 +19,79 @@ def notice(result, code, text):
         result['notices'].append({'code':code,'text':text})
 
 
+def part_overview(result, part: UpstreamPartOverview, note_chars: int) -> None:
+    identity = str(part.ID)
+    excerpt = ' '.join(part.note.split()) if part.note else ''
+    if len(excerpt) > note_chars:
+        excerpt = excerpt[:note_chars - 1].rstrip() + '…'
+    strength = None
+    if summary := part.strengthSummary:
+        if summary.reason in ('display-default', 'first-valid-default'):
+            if summary.measurement is None:
+                raise Failure(502, 'upstream_invalid', '元件默认强度缺少已选测量。')
+            measure = summary.measurement.measure
+            strength = PartOverviewStrength(reason=summary.reason, value=measure.value, unit=measure.unit)
+        else:
+            strength = PartOverviewStrength(reason=summary.reason)
+    overview = PartOverview(partId=identity, functionality=part.functionality or None,
+                            sequenceLength=len(part.sequence) if part.sequence is not None else None,
+                            noteExcerpt=excerpt or None, strength=strength)
+    result['partOverview'] = overview.model_dump()
+    result['sources'].append(dict(sourceId='part:' + identity, entityType='part', entityId=identity, label=part.name))
+    result['status'] = 'answer'
+
+
+def _experiment_source(result, identity: str, name: str) -> str:
+    source = 'experiment:'+identity
+    result['sources'].append(dict(sourceId=source,entityType='experiment',entityId=identity,label=name))
+    return source
+
+
+def _literal(value) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return re.sub(r'([\\`*_{}\[\]()#+.!|<>-])', r'\\\1', ' '.join(text.splitlines()).replace('&', '&amp;'))
+
+
+def experiment_metadata(result, metadata: UpstreamExperimentMetadata, record_count: int, *,
+                        conditions: bool, text_limit: int) -> None:
+    identity = str(metadata.ID)
+    source = _experiment_source(result, identity, metadata.name)
+    title = f'## 实验 {_literal(metadata.name)}（实验 {identity}）'
+    if not conditions:
+        lines = [title, f'- 测量记录数：{record_count}']
+        if metadata.date:
+            lines.insert(1, f'- 实验日期：{_literal(metadata.date)}')
+        result.update(status='answer', summary='\n\n'.join(lines))
+        return
+
+    environment = metadata.globalEnvironment
+    lines = [title + '的整体条件']
+    used_chars = len(lines[0])
+    shown = []
+    for measure in environment or []:
+        value = '未记录' if measure.value is None else _literal(measure.value)
+        unit = f' {_literal(measure.unit)}' if measure.unit else ''
+        line = f'- {_literal(measure.name)}：{value}{unit}'
+        used_chars += len(line) + 2
+        if used_chars > text_limit:
+            notice(result, 'condition_limit', '仅显示本轮能展示的整体条件，完整记录可在实验详情查看。')
+            break
+        lines.append(line)
+        condition = dict(name=measure.name, value=measure.value, unit=measure.unit)
+        if 'distribution' in measure.model_fields_set:
+            distribution = measure.distribution
+            condition['distribution'] = dict(values=distribution.values, densities=distribution.densities) if distribution else None
+        shown.append(condition)
+    if not environment:
+        lines.append('GPCS 暂无记录该实验的整体条件。')
+    result['experimentDetails'].append(dict(experimentId=identity, name=metadata.name,
+                                           globalEnvironment=shown if environment is not None else None, sourceIds=[source]))
+    result.update(status='partial' if len(shown) < len(environment or []) else 'answer', summary='\n\n'.join(lines))
+
+
 def experiment(result, data, selected=None):
     identity = str(data['ID'])
-    source = 'experiment:'+identity
-    result['sources'].append(dict(sourceId=source,entityType='experiment',entityId=identity,label=data['name']))
+    source = _experiment_source(result, identity, data['name'])
     result['experimentDetails'].append(dict(experimentId=identity,name=data['name'],globalEnvironment=data.get('globalEnvironment'),sourceIds=[source]))
     records = data.get('records')
     if not isinstance(records,list) or any(not isinstance(r,dict) for r in records):

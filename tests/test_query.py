@@ -111,14 +111,13 @@ def test_duplicate_names_candidates_are_bound_to_session():
             return httpx.Response(200,json={'items':[]})
         if req.url.path.endswith('/part/view'):
             return httpx.Response(200,json={'items':[{'ID':12,'name':'same'},{'ID':13,'name':'same'}]})
-        if req.url.path.endswith('/detail/12'): return httpx.Response(200,json={'ID':12,'name':'same'})
+        if req.url.path.rsplit('/', 1)[-1] in ('12', '13'):
+            return httpx.Response(200,json={'ID':int(req.url.path.rsplit('/', 1)[-1]),'name':'same'})
         if req.url.path.endswith('/relationships'):
             return httpx.Response(200,json={'entityType':'part','entityID':'12','kind':req.url.params['kind'],'indexVersion':'v1','partial':False,'items':[], 'pagination':{'page':1,'pageSize':20,'total':0,'hasMore':False}})
         return fixture(req)
-    def model(req):
-        return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps({'intent':'find_part','name':'same'})}}]})
-    with TestClient(create_app(configured(model_url='http://model/v1',model_name='fixture'),gpcs_transport=httpx.MockTransport(upstream),model_transport=httpx.MockTransport(model))) as client:
-        one=ask(client,pageObject=None,message='查same').json()
+    with TestClient(create_app(configured(),gpcs_transport=httpx.MockTransport(upstream))) as client:
+        one=ask(client,pageObject=None,message='元件 same 用于哪些实验').json()
         assert one['status']=='clarification'
         assert len(one['candidates'])==2
         selected=ask(client,requestId='r2',conversationId=one['conversationId'],selection={'candidateId':one['candidates'][0]['candidateId']}).json()
@@ -263,10 +262,11 @@ def test_changed_record_id_preserves_experiment_without_wrong_measurements():
 
 
 def test_filter_control_characters_require_clarification():
-    def model(req):
-        return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps({'intent':'find_part','name':'x,name=y'})}}]})
-    with TestClient(create_app(configured(model_url='http://model/v1',model_name='fixture'),gpcs_transport=httpx.MockTransport(fixture),model_transport=httpx.MockTransport(model))) as client:
-        data=ask(client,pageObject=None).json()
+    def upstream(req):
+        assert 'filter' not in req.url.params
+        return fixture(req)
+    with TestClient(create_app(configured(),gpcs_transport=httpx.MockTransport(upstream))) as client:
+        data=ask(client,pageObject=None,message='查元件「x,name=y」').json()
         assert data['status']=='clarification'
         assert data['sources']==[]
 
@@ -320,7 +320,7 @@ def test_absolute_model_deadline_preserves_collected_evidence():
         return httpx.Response(200,json={})
     config=configured(turn_timeout_seconds=0.15,model_timeout=1,model_url='http://model/v1',model_name='fixture')
     with TestClient(create_app(config,gpcs_transport=httpx.MockTransport(fixture),model_transport=httpx.MockTransport(model))) as client:
-        response=ask(client,message='实验7')
+        response=ask(client,message='实验7的测量值')
         assert response.status_code==200
         assert response.json()['status']=='sources_only'
         assert len(response.json()['facts'])==2
@@ -382,7 +382,7 @@ def test_partial_retrieval_deadline_keeps_completed_experiment():
             return httpx.Response(200,json={'ID':8,'name':'late','records':[]})
         return fixture(req)
     with TestClient(create_app(configured(turn_timeout_seconds=.15),gpcs_transport=httpx.MockTransport(upstream))) as client:
-        response=ask(client,message='元件12',pageObject={'type':'part','id':'12'})
+        response=ask(client,message='元件12用于哪些实验',pageObject={'type':'part','id':'12'})
         assert response.status_code==200, response.json()
         assert response.json()['status']=='partial'
         assert [f['recordId'] for f in response.json()['facts']]==['r-zero']
@@ -403,10 +403,8 @@ def test_malformed_relationship_pagination_is_502(bad_pagination):
 def test_non_object_name_candidate_is_502():
     def upstream(req):
         return httpx.Response(200,json={'items':[] if 'filter' not in req.url.params else [42]})
-    def model(req):
-        return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps({'intent':'find_part','name':'same'})}}]})
-    with TestClient(create_app(configured(model_url='http://model/v1',model_name='fixture'),gpcs_transport=httpx.MockTransport(upstream),model_transport=httpx.MockTransport(model))) as client:
-        response=ask(client,pageObject=None)
+    with TestClient(create_app(configured(),gpcs_transport=httpx.MockTransport(upstream))) as client:
+        response=ask(client,pageObject=None,message='查元件 same')
         assert response.status_code==502
         assert response.json()['code']=='upstream_invalid'
 
@@ -440,9 +438,6 @@ def test_summary_receives_verified_context_association_and_deterministic_samplin
         body=json.loads(req.content)
         assert (body.get('temperature') if protocol=='openai' else body.get('options',{}).get('temperature'))==0
         payload=json.loads(body['messages'][-1]['content'])
-        if 'message' in payload:
-            content=json.dumps({'intent':'part_experiments','id':'12'})
-            return httpx.Response(200,json={'choices':[{'message':{'content':content}}]} if protocol=='openai' else {'message':{'content':content}})
         association=payload['evidence']['verifiedAssociations'][0]
         assert association['partId']=='12'
         assert association['experimentId']=='7'
@@ -450,7 +445,7 @@ def test_summary_receives_verified_context_association_and_deterministic_samplin
         content=json.dumps({'notes':['元件12经遗传背景关联实验7。'],'sourceIds':['experiment:7']})
         return httpx.Response(200,json={'choices':[{'message':{'content':content}}]} if protocol=='openai' else {'message':{'content':content}})
     with TestClient(create_app(configured(model_url='http://model/v1',model_name='fixture',model_protocol=protocol),gpcs_transport=httpx.MockTransport(upstream),model_transport=httpx.MockTransport(model))) as client:
-        result=ask(client,message='元件12',pageObject={'type':'part','id':'12'}).json()
+        result=ask(client,message='元件12用于哪些实验',pageObject={'type':'part','id':'12'}).json()
         assert result['status']=='answer'
         assert result['summary']=='- 元件12经遗传背景关联实验7。'
 
@@ -462,11 +457,11 @@ def test_cached_candidates_recheck_object_visibility():
         if req.url.path=='/api/part/detail/12':
             return httpx.Response(403) if revoked[0] else httpx.Response(200,json={'ID':12,'name':'private-name'})
         return fixture(req)
-    def model(req): return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps({'intent':'find_part','name':'private-name'})}}]})
-    with TestClient(create_app(configured(model_url='http://model/v1',model_name='fixture'),gpcs_transport=httpx.MockTransport(upstream),model_transport=httpx.MockTransport(model))) as client:
-        assert ask(client,pageObject=None).json()['candidates'][0]['name']=='private-name'
+    with TestClient(create_app(configured(),gpcs_transport=httpx.MockTransport(upstream))) as client:
+        message='找名称包含 private-name 的元件'
+        assert ask(client,pageObject=None,message=message).json()['candidates'][0]['name']=='private-name'
         revoked[0]=True
-        response=ask(client,pageObject=None)
+        response=ask(client,pageObject=None,message=message)
         assert response.status_code==403
         assert 'private-name' not in response.text
 

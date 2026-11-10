@@ -1,8 +1,8 @@
 """Public response models for the assistant."""
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, JsonValue, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 
 class Capabilities(BaseModel):
@@ -94,6 +94,32 @@ class PartExperimentsAnswer(BaseModel):
     partId: str = Field(pattern=r'^[1-9][0-9]*$', max_length=20)
     experiments: list[ExperimentAssociation]
 
+StrengthReason = Literal['display-default', 'first-valid-default', 'no-valid-measurements',
+                         'default-unavailable', 'default-ambiguous']
+StrengthValue = int | Annotated[float, Field(allow_inf_nan=False)]
+
+
+class PartOverviewStrength(BaseModel):
+    model_config = ConfigDict(strict=True)
+    reason: StrengthReason
+    value: StrengthValue | None = None
+    unit: str | None = None
+
+    @model_validator(mode='after')
+    def check_selection(self):
+        selected = self.reason in ('display-default', 'first-valid-default')
+        if selected != (self.value is not None):
+            raise ValueError('Strength value must agree with the selection reason.')
+        return self
+
+class PartOverview(BaseModel):
+    model_config = ConfigDict(strict=True)
+    partId: str = Field(pattern=r'^[1-9][0-9]*$', max_length=20)
+    functionality: str | None = None
+    sequenceLength: int | None = Field(default=None, ge=0)
+    noteExcerpt: str | None = None
+    strength: PartOverviewStrength | None = None
+
 class Answer(BaseModel):
     requestId: str
     conversationId: str
@@ -107,13 +133,21 @@ class Answer(BaseModel):
     coverage: Coverage
     notices: list[Notice]
     partExperiments: PartExperimentsAnswer | None = None
+    partOverview: PartOverview | None = None
     presentation: Literal['text', 'measurements'] = 'text'
 
     @model_validator(mode='after')
-    def verify_association_sources(self):
-        if self.partExperiments is None:
+    def verify_part_sources(self):
+        if self.partExperiments is None and self.partOverview is None:
             return self
         sources = {(source.entityType, source.entityId, source.sourceId) for source in self.sources}
+        if self.partOverview is not None:
+            part_id = self.partOverview.partId
+            if ('part', part_id, 'part:' + part_id) not in sources:
+                raise ValueError('Part overview requires its verified source.')
+            if self.partExperiments is not None:
+                raise ValueError('Overview and experiment list are separate answer formats.')
+            return self
         part_id = self.partExperiments.partId
         if ('part', part_id, 'part:' + part_id) not in sources:
             raise ValueError('Part association requires its verified source.')

@@ -1,10 +1,15 @@
 """Fixed-origin, GET-only GPCS protocol and bounded response streaming."""
 import asyncio
 import json
+import re
+from dataclasses import dataclass
 from time import perf_counter
+from typing import TypeVar
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 from assistant.Access import Failure
+from assistant.Contracts import StrengthReason, StrengthValue
+from assistant.QueryIntent import EntityKind
 from assistant.Settings import Settings
 
 class UpstreamRecord(BaseModel):
@@ -21,13 +26,88 @@ class UpstreamRecord(BaseModel):
 class UpstreamExperiment(BaseModel):
     records: list[UpstreamRecord]
 
-class UpstreamPart(BaseModel):
+class CatalogItem(BaseModel):
     model_config = ConfigDict(strict=True)
     ID: int | str
     name: str
 
-class UpstreamPartPage(BaseModel):
-    items: list[UpstreamPart]
+class CatalogPage(BaseModel):
+    items: list[CatalogItem]
+
+
+class UpstreamStrengthMeasure(BaseModel):
+    model_config = ConfigDict(strict=True)
+    value: StrengthValue
+    unit: str | None = None
+
+
+class UpstreamStrengthMeasurement(BaseModel):
+    measure: UpstreamStrengthMeasure
+
+
+class UpstreamStrengthSelection(BaseModel):
+    reason: StrengthReason
+    measurement: UpstreamStrengthMeasurement | None = None
+
+
+class UpstreamPartOverview(CatalogItem):
+    functionality: str | None = None
+    sequence: str | None = None
+    note: str | None = None
+    strengthSummary: UpstreamStrengthSelection | None = None
+
+
+class UpstreamDistribution(BaseModel):
+    model_config = ConfigDict(strict=True)
+    values: list[StrengthValue | str]
+    densities: list[int]
+
+
+class UpstreamCondition(BaseModel):
+    model_config = ConfigDict(strict=True)
+    name: str
+    value: StrengthValue | str | None = None
+    unit: str | None = None
+    distribution: UpstreamDistribution | None = None
+
+
+class UpstreamExperimentMetadata(CatalogItem):
+    date: str | None = None
+    globalEnvironment: list[UpstreamCondition] | None = None
+
+
+UpstreamModel = TypeVar('UpstreamModel', bound=BaseModel)
+
+
+def parse_upstream(schema: type[UpstreamModel], data: dict, message: str) -> UpstreamModel:
+    try:
+        return schema.model_validate(data)
+    except ValidationError:
+        raise Failure(502, 'upstream_invalid', message) from None
+
+
+@dataclass(frozen=True)
+class CatalogMatch:
+    kind: EntityKind
+    id: str
+    name: str
+
+@dataclass(frozen=True)
+class NameSearch:
+    matches: list[CatalogMatch]
+    complete: bool
+
+
+def _catalog_literal(name: str) -> str:
+    # The upstream filter grammar splits clauses before converting numeral values.
+    name = name.strip()
+    if not name or re.search(r'[,=<>@#\x00-\x1f\x7f-\x9f]', name):
+        raise Failure(422, 'invalid_search_name', '请提供不含筛选符号的名称，或使用带类型的编号。')
+    try:
+        (float if '.' in name else int)(name)
+    except ValueError:
+        return name
+    raise Failure(422, 'invalid_search_name', '纯数字名称请改用带类型的对象编号。')
 
 class UpstreamPagination(BaseModel):
     model_config = ConfigDict(strict=True)
@@ -64,23 +144,47 @@ class GPCS:
         self.semaphore = semaphore or asyncio.Semaphore(config.gpcs_concurrency)
         self.deadline = perf_counter() + self.timeout_seconds
 
-    async def read(self, path, params=None):
+    async def read(self, path, params=None, *, target_detail=False):
         remaining = self.deadline - perf_counter() - min(self.config.response_reserve_seconds, self.timeout_seconds / 2)
         if remaining <= 0:
             raise Failure(504,'query_timeout','本轮检索超时。')
         try:
             async with asyncio.timeout(min(remaining,self.config.gpcs_timeout)):
                 async with self.semaphore:
-                    return await self._read(path, params)
+                    return await self._read(path, params, target_detail=target_detail)
         except TimeoutError:
             raise Failure(504,'query_timeout','本轮检索超时。') from None
 
     async def probe(self):
         data = await self.read('part/view', {'pageIndex':1,'pageSize':1})
-        if not isinstance(data.get('items'), list):
-            raise Failure(502,'upstream_invalid','只读访问探测返回无效。')
+        parse_upstream(CatalogPage, data, '只读访问探测返回无效。')
 
-    async def _read(self, path, params=None):
+    async def search_name(self, kind: EntityKind, name: str) -> NameSearch:
+        path = {'part': 'part/view', 'experiment': 'experiment/view'}[kind]
+        literal = _catalog_literal(name)
+        key = literal.casefold()
+        matches: dict[str, CatalogMatch] = {}
+        page_size = self.config.page_size
+        drift = False
+        for index in range(1, self.config.name_search_pages + 1):
+            data = await self.read(path, {'pageIndex': index, 'pageSize': page_size, 'filter': 'name#' + literal})
+            rows = parse_upstream(CatalogPage, data, '名称查找返回的列表无效。').items
+            if len(rows) > page_size:
+                raise Failure(502, 'upstream_invalid', '名称查找返回的行数超过请求上限。')
+            for row in rows:
+                identity = str(row.ID)
+                if not re.fullmatch(r'[1-9][0-9]{0,19}', identity) or key not in row.name.strip().casefold():
+                    raise Failure(502, 'upstream_invalid', '名称查找返回的对象无法核对。')
+                if identity in matches:
+                    drift = True
+                else:
+                    matches[identity] = CatalogMatch(kind, identity, row.name)
+            # Directory totals may describe the full catalog, including non-matches.
+            if len(rows) < page_size:
+                return NameSearch(list(matches.values()), complete=not drift)
+        return NameSearch(list(matches.values()), complete=False)
+
+    async def _read(self, path, params=None, *, target_detail=False):
         if self.calls >= self.http_limit:
             raise Failure(504, 'query_timeout', '本轮读取预算已用完。')
         self.calls += 1
@@ -97,6 +201,8 @@ class GPCS:
                     if response.status_code in (401,403):
                         raise Failure(response.status_code, 'unauthenticated' if response.status_code==401 else 'forbidden', '上游拒绝读取，本轮证据已清除。')
                     if response.status_code == 404:
+                        if target_detail:
+                            raise Failure(404, 'object_not_found', '当前范围内未找到该对象。')
                         raise Failure(502, 'upstream_invalid', '目标记录或所需只读接口不存在。')
                     if response.status_code != 200:
                         raise Failure(503,'gpcs_unavailable','GPCS 暂时无法读取。')
@@ -109,9 +215,7 @@ class GPCS:
                     result = json.loads(b''.join(chunks))
                     if not isinstance(result,dict):
                         raise ValueError()
-                    if path=='part/view':
-                        UpstreamPartPage.model_validate(result)
-                    elif path.endswith('/relationships'):
+                    if path.endswith('/relationships'):
                         UpstreamRelationshipPage.model_validate(result)
                     return result
         except httpx.TimeoutException:
@@ -121,15 +225,26 @@ class GPCS:
         except (ValueError, TypeError):
             raise Failure(502,'upstream_invalid','GPCS 返回格式无效。') from None
 
-    async def detail(self, kind, identity):
+    async def detail(self, kind, identity, *, target_detail=False, expected_name=None, sample_id=None):
         if kind not in ('part','experiment') or not str(identity).isdigit() or int(identity)<1:
             raise Failure(422,'invalid_request','对象编号无效。')
-        data = await self.read(f'{kind}/detail/{identity}')
+        data = await self.read(f'{kind}/detail/{identity}', target_detail=target_detail)
         if str(data.get('ID')) != str(identity) or not isinstance(data.get('name'),str):
             raise Failure(502,'upstream_invalid','对象身份无法核对。')
+        if expected_name is not None and expected_name.strip().casefold() != data['name'].strip().casefold():
+            raise Failure(404, 'object_not_found', '目录中的名称已变化。')
         if kind == 'experiment':
-            try:
-                UpstreamExperiment.model_validate(data)
-            except ValidationError:
-                raise Failure(502,'upstream_invalid','实验记录字段类型无效。') from None
+            parse_upstream(UpstreamExperiment, data, '实验记录字段类型无效。')
+            if sample_id is not None and not any(row.get('sampleID') == sample_id for row in data['records']):
+                raise Failure(404, 'object_not_found', '该样本已无法核对。')
         return data
+
+    async def part_overview(self, identity: str, *, expected_name: str | None) -> UpstreamPartOverview:
+        data = await self.detail('part', identity, target_detail=True, expected_name=expected_name)
+        return parse_upstream(UpstreamPartOverview, data, '元件概览字段格式无效。')
+
+    async def experiment_metadata(self, identity: str, *, expected_name: str | None,
+                                  sample_id: str | None = None) -> tuple[UpstreamExperimentMetadata, int]:
+        data = await self.detail('experiment', identity, target_detail=True, expected_name=expected_name, sample_id=sample_id)
+        fields = parse_upstream(UpstreamExperimentMetadata, data, '实验概览或整体条件字段无效。')
+        return fields, len(data['records'])
