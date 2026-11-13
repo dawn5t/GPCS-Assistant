@@ -4,6 +4,8 @@ from typing import Annotated, Literal
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, JsonValue, model_validator
 
+EntityKind = Literal['part', 'experiment']
+
 
 class Capabilities(BaseModel):
     source: Literal["GPCS"] = "GPCS"

@@ -4,15 +4,19 @@
 
 | 模块 | 职责 |
 |---|---|
-| App、Contracts | 公开 HTTP、输入拒绝、响应类型、隐私日志 |
-| Settings、Access | 启动配置与服务端固定共享访问范围；authenticated 在可信身份源实现前不可用 |
-| Conversation | 浏览器 Cookie 所有者、短时会话、在途任务、最近结果及有界过期标记；完成任务内归档与同步删除 |
-| History | 标准库 sqlite3 的参数化 SQL、原子归档、归属查询、20 项分页、容量检查及删除 |
-| QueryIntent | 从文字分别识别查询任务、明确目标和指代。声明结构化模型计划 |
-| GPCSClient | 固定地址的 GET、目录名称分页、详情身份及字段验证、授权与读取预算 |
-| Retrieval | 从已核对字段整理概览和条件。维护关联分页、记录身份与来源 |
-| Assistant | 目标优先级、候选续查、任务调度与模型降级 |
-| ModelClient | OpenAI 兼容或 Ollama 协议、结构化意图及摘要、引用校验 |
+| App、Settings | 装配应用和显式依赖、读取并验证启动配置 |
+| service/Routes | 注册 HTTP 路由、中间件和异常转换；响应校验后进入会话归档 |
+| contracts/Contracts、Failure | 公开输入输出类型、共享实体类型及受控失败 |
+| application/Access | 服务端固定共享访问范围；authenticated 在可信身份源实现前不可用 |
+| application/Conversation | 浏览器 Cookie 所有者、短时会话、在途任务、最近结果及有界过期标记；完成任务内归档与同步删除 |
+| infrastructure/History | 标准库 sqlite3 的参数化 SQL、原子归档、归属查询、20 项分页、容量检查及删除 |
+| application/agent/QueryIntent、Planning | 从文字分别识别查询任务、明确目标和指代；声明结构化计划并通过模型补充意图 |
+| infrastructure/GPCSClient | 固定地址的 GET、目录名称分页、详情身份及字段验证、授权与读取预算 |
+| application/query/Retrieval | 从已核对字段整理概览和条件。维护关联分页、记录身份与来源 |
+| application/agent/Assistant、Summary | 目标优先级、候选续查、任务调度、模型降级；组织摘要证据并核验引用 |
+| infrastructure/ModelClient | OpenAI 兼容或 Ollama 协议，按传入 schema 校验结构化响应，管理调用次数和截止时间 |
+
+App 调用 `register_routes(app, config, assistant, conversations, history, *, gpcs_transport=None)` 注册 HTTP 行为。应用层通过 `plan(model, message, current)` 和 `summarize(model, message, result, *, associations_only=False)` 组织业务提示；ModelClient 仅接收指令、数据和 schema。基础设施依赖共享契约与配置，应用层承担业务含义及失败回退。
 
 候选绑定原问题和任务。可确定的对象与任务直接查 GPCS，模型补充复杂问法的计划并整理已核实证据。服务端保留已解析的目标，模型提出的名称须出现在问题中。GPCSClient 根据实体类型构造固定目录请求，按过滤后的实际页长判断是否读完。查询、候选复核和关联取证共享同轮读取预算。
 

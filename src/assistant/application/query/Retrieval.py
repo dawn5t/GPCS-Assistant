@@ -3,7 +3,7 @@ import json
 import re
 from collections import Counter
 
-from assistant.application.Access import Failure
+from assistant.contracts.Failure import Failure
 from assistant.contracts.Contracts import PartOverview, PartOverviewStrength
 from assistant.infrastructure.GPCSClient import UpstreamExperimentMetadata, UpstreamPartOverview
 

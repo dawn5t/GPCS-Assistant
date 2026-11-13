@@ -5,11 +5,13 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 
-from assistant.application.Access import Failure
+from assistant.contracts.Failure import Failure
 from assistant.contracts.Contracts import ObjectRef
 from assistant.application.Conversation import PendingChoice, Session, SessionObject
 from assistant.infrastructure.GPCSClient import CatalogMatch, GPCS
 from assistant.infrastructure.ModelClient import Model
+from assistant.application.agent.Planning import plan
+from assistant.application.agent.Summary import summarize
 from assistant.application.agent.QueryIntent import (
     ENTITY, OVERALL, QUOTED_NAME, DataIntent, NameRef, Question, analyze_question,
     entity_kind, literal_name_in,
@@ -123,7 +125,7 @@ class Assistant:
             await self._offer_related(gpcs, result, session, question, hints.choice_type, obj)
             return result
         if intent is None or (target is None and obj is None):
-            proposal = await model.plan(question, obj)
+            proposal = await plan(model, question, obj)
             if proposal and proposal.intent == 'unsupported':
                 result.update(status='unsupported', summary='当前支持 GPCS 只读查询，包括元件概览、关联实验、测量值和条件。')
                 return result
@@ -275,7 +277,7 @@ class Assistant:
             related = [{'type': 'sample', 'id': sample, 'name': sample,
                         'experimentId': str(data['ID']), 'sampleId': sample} for sample in samples]
         if result['status'] != 'empty':
-            result['summary'] = await model.summarize(question, result, associations_only=associations_only)
+            result['summary'] = await summarize(model, question, result, associations_only=associations_only)
             if result['summary'] and result['status'] != 'partial':
                 result['status'] = 'answer'
             elif not result['summary']:

@@ -6,10 +6,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from assistant.contracts.Contracts import ObjectRef
+from assistant.contracts.Contracts import EntityKind, ObjectRef
 
 
-EntityKind = Literal['part', 'experiment']
 DataIntent = Literal['overview', 'part_experiments', 'measurements', 'experiment_conditions', 'find']
 QueryIntent = Literal[DataIntent, 'clarification', 'unsupported', 'conversation']
 

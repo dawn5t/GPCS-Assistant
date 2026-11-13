@@ -1,10 +1,6 @@
 """Access policy: only explicit server configuration grants shared access."""
 from assistant.contracts.Contracts import Capabilities
-
-class Failure(Exception):
-    def __init__(self, status, code, message):
-        self.status, self.code, self.message = status, code, message
-
+from assistant.contracts.Failure import Failure
 
 def capabilities(config):
     if config.access_mode == 'shared' and config.scope_confirmed and config.scope_key and config.gpcs_url:

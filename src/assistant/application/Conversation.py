@@ -8,7 +8,7 @@ from assistant.infrastructure.History import History
 from assistant.application.agent.QueryIntent import DataIntent
 from assistant.Settings import Settings
 from uuid import uuid4
-from assistant.application.Access import Failure
+from assistant.contracts.Failure import Failure
 
 class SessionObject(TypedDict):
     type: Literal['part','experiment','sample']

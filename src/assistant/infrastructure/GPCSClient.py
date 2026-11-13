@@ -7,9 +7,8 @@ from time import perf_counter
 from typing import TypeVar
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
-from assistant.application.Access import Failure
-from assistant.contracts.Contracts import StrengthSelectionOutcome, StrengthValue
-from assistant.application.agent.QueryIntent import EntityKind
+from assistant.contracts.Failure import Failure
+from assistant.contracts.Contracts import EntityKind, StrengthSelectionOutcome, StrengthValue
 from assistant.Settings import Settings
 
 class UpstreamRecord(BaseModel):
