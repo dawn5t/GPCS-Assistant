@@ -64,11 +64,17 @@ selection 统一为 {"candidateId": "本轮服务生成的随机标识"}。candi
 
 ### 宿主与条件查询
 
-支持按明确宿主字段发现关联实验，以及按整体条件、记录条件或记录覆盖后的有效条件核对实验。询问“实验条件是酵母”时先澄清宿主、菌株或培养基含义。此阶段仅处理单项筛选；组合筛选与完整分页另行接入。
+支持按明确宿主字段发现关联实验，以及按整体条件、记录条件或记录覆盖后的有效条件核对实验。询问“实验条件是酵母”时先澄清宿主、菌株或培养基含义。支持多个精确宿主取并集，最多三项条件取交集；宿主与记录条件由GPCS在同一记录上核验。条件用逗号或“并且”分开，数值比较保留原单位。泛称“酵母”仅返回有界结果并提示指定宿主；“酿酒酵母”对应 Saccharomyces cerevisiae，完整覆盖以选定精确宿主范围为准。
 
 `Answer.experimentSearch` 可空，旧历史缺省为 null。非空时包含 `items` 和 `coverage`。每项有 `experimentId`、`name`、可空的登记 `methodId`、`contextIds`、`recordIds` 和 `conditions`。条件包含 `name`、原始 `value`（数值、字符串或null）、`unit`、`scope`（experiment/record/effective/context）和可空 `recordId`；宿主证据用 name=host、scope=context 及已核对的背景host原文。登记方法只有在method来源可核对时提供详情链接；同一方法合并说明，但各实验保留登记映射。
 
-覆盖包含 `complete`、可空 `total`、已核对数量 `verified`、`hasMore` 和可空 `nextCursor`。当前有界旧API检索没有续页令牌；遇到未查完目录、预算耗尽或不一致证据时明确partial，total为null。背景目录和关系页发现最多10次GET，核对背景/实验及方法仍共享每轮20次GET。旧environmentFilter完整性未经验证，条件查询使用普通目录及详情核对，完整读完短目录才可报告empty。背景来源与实验、方法一起进入缓存及历史权限复核。
+覆盖包含 `complete`、可空 `total`、当前页已核对数量 `verified`、累计 `seenCount`、`hasMore` 和可空 `nextCursor`。原生查询每页使用一个 `GET /experiment/search` 返回的已授权批量证据，核对ID顺序、总数和generation；无需逐个重读实验详情。`queryId`为首轮requestId，Web与历史展示据此合并同查询相邻页；原始各页仍单独归档。seenCount用于显示累计浏览数量，verified对应当前items，不混淆两个范围。只有全部页已读完才complete=true。
+
+`POST /assistant/query` 可提交 `pageCursor`，须同时有活跃conversationId且不能带selection。令牌为随机不透明值，服务端绑定会话、授权范围、原问题、筛选、上游游标、generation与queryId；续查沿原条件，不信任本轮message中的改写。每个会话保存一个待续页状态，令牌不进入长期可恢复状态。重复相同requestId复用缓存页并重新核验来源；数据版本变化返回409 search_changed，令牌无效返回409 page_expired，活动会话过期沿用conversation_expired。续查失败不降级到有界扫描。
+
+`methodsRequested`说明是否查询登记方法，`methodsCoverage`含本页唯一登记方法数requested、详情已核对数verified与complete。实验覆盖与方法详情覆盖分开：方法暂不可读不抹去实验结果，方法链接仅依据可核对的method来源。前端可按queryId合并各页items和sources，再按methodId重组方法展示。
+
+首轮遇到原生接口404/503时，单项查询可回退旧API有界核对，明确partial且total=null；组合查询无法可靠回退时返回search_unavailable。旧environmentFilter完整性未经验证，回退使用普通目录及详情扫描。背景目录和关系页发现最多10次GET，全部核对仍共享每轮20次GET。缓存与历史回读按当前权限重新核验背景、实验和方法来源。新增分页字段在旧历史中有缺省值。
 
 ### 历史列表与详情
 

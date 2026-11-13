@@ -4,7 +4,7 @@ import json
 import re
 from dataclasses import dataclass
 from time import perf_counter
-from typing import TypeVar
+from typing import TypeVar, Literal
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 from assistant.contracts.Failure import Failure
@@ -40,6 +40,34 @@ class ContextCatalogPage(BaseModel):
 
 class CatalogPage(BaseModel):
     items: list[CatalogItem]
+
+
+class UpstreamSearchCondition(BaseModel):
+    model_config = ConfigDict(strict=True)
+    name: str
+    value: StrengthValue | str
+    unit: str
+    scope: Literal['experiment', 'record', 'context']
+    recordId: str | None = None
+
+
+class UpstreamSearchItem(BaseModel):
+    model_config = ConfigDict(strict=True)
+    experimentId: int = Field(ge=1)
+    name: str
+    methodId: int | None = Field(default=None, ge=1)
+    contextIds: list[int]
+    recordIds: list[str]
+    conditions: list[UpstreamSearchCondition]
+
+
+class UpstreamSearchPage(BaseModel):
+    model_config = ConfigDict(strict=True)
+    items: list[UpstreamSearchItem]
+    total: int = Field(ge=0)
+    hasMore: bool
+    nextCursor: str | None
+    generation: str = Field(min_length=1)
 
 
 class UpstreamStrengthMeasure(BaseModel):
@@ -210,6 +238,15 @@ class GPCS:
         return result
 
 
+    async def experiment_search(self, hosts: list[str], conditions: list[dict], *, cursor: str | None = None) -> UpstreamSearchPage:
+        params = [('host', host) for host in hosts]
+        params.extend(('condition', json.dumps(condition, ensure_ascii=False)) for condition in conditions)
+        params.append(('pageSize', str(min(20, self.config.page_size))))
+        if cursor is not None:
+            params.append(('cursor', cursor))
+        data = await self.read('experiment/search', params, target_detail=True)
+        return parse_upstream(UpstreamSearchPage, data, '实验分页返回格式无效。')
+
     async def probe(self):
         data = await self.read('part/view', {'pageIndex':1,'pageSize':1})
         parse_upstream(CatalogPage, data, '只读访问探测返回无效。')
@@ -255,6 +292,10 @@ class GPCS:
                                          params=params, headers=headers, timeout=httpx.Timeout(min(remaining,self.config.gpcs_timeout), connect=min(remaining,5))) as response:
                     if response.status_code in (401,403):
                         raise Failure(response.status_code, 'unauthenticated' if response.status_code==401 else 'forbidden', '上游拒绝读取，本轮证据已清除。')
+                    if response.status_code == 409 and path == 'experiment/search':
+                        raise Failure(409, 'search_changed', '实验数据已有变化，请从第一页重新查询。')
+                    if response.status_code == 422 and path == 'experiment/search':
+                        raise Failure(422, 'invalid_search', '实验筛选或续页条件无效，请重新提问。')
                     if response.status_code == 404:
                         if target_detail:
                             raise Failure(404, 'object_not_found', '当前范围内未找到该对象。')

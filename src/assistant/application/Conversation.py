@@ -6,6 +6,7 @@ from typing import Literal, NotRequired, TypedDict
 from assistant.contracts.Contracts import Answer, Notice, Query
 from assistant.infrastructure.History import History
 from assistant.application.agent.QueryIntent import DataIntent
+from assistant.application.agent.Discovery import ExperimentSearch
 from assistant.Settings import Settings
 from uuid import uuid4
 from assistant.contracts.Failure import Failure
@@ -24,6 +25,19 @@ class PendingChoice:
     candidates: dict[str, SessionObject]
 
 @dataclass
+class PendingPage:
+    token: str
+    question: str
+    search: ExperimentSearch
+    cursor: str
+    generation: str
+    query_id: str
+    total: int
+    seen_count: int
+    last_id: int
+
+
+@dataclass
 class Session:
     owner: str
     scope: str
@@ -35,6 +49,7 @@ class Session:
     current: SessionObject | None = None
     page: SessionObject | None = None
     busy: bool = False
+    pending_page: PendingPage | None = None
 
 class Conversations:
     def __init__(self, config: Settings, clock: Callable[[], float], history: History) -> None:

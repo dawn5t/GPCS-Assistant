@@ -63,20 +63,25 @@ def analyze_experiment_search(question: str) -> ExperimentSearch | None:
         return None
     if numbered_mentions(text):
         return None
-    if re.search(r'(?:^|\s)(?:或|or)(?:\s|$)|并且|同时满足|\band\b', masked, re.I):
-        raise ValueError('请先给出一项要筛选的实验条件。')
+    text = re.sub(r'并且|同时满足|以及|\band\b', '，', text, flags=re.I)
     clauses = list(CONDITION_CLAUSE.finditer(text))
-    custom = list(CUSTOM_CONDITION.finditer(text)) if not clauses else []
+    # Known fields also match the custom syntax; retain each textual clause once.
+    custom = [match for match in CUSTOM_CONDITION.finditer(text)
+              if not any(match.start() < known.end() and known.start() < match.end()
+                         for known in clauses)]
+    clauses = sorted([*clauses, *custom], key=lambda match: match.start())
     host = NAMED_HOST.search(text)
     known = KNOWN_HOST.search(masked)
     has_host = host is not None or (known is not None and ('宿主' in masked or has_methods
                 or re.search(r'(?:酵母|yeast)\s*(?:的)?\s*(?:实验|experiments?)', masked, re.I)))
-    if len(clauses or custom) > 1 or (has_host and (clauses or custom)):
-        raise ValueError('请先给出一项要筛选的实验条件。')
+    if len(clauses) > 3:
+        raise ValueError('一次最多组合三项实验条件。')
+    hosts = []
+    conditions = []
     if has_host:
         value = host['value'] if host else known[0]
-        return ExperimentSearch(hosts=[_search_value(value)], methods=has_methods)
-    if match := next(iter(clauses or custom), None):
+        hosts = [_search_value(part) for part in re.split(r'\s*(?:或|、|\bor\b)\s*', value, flags=re.I)]
+    for match in clauses:
         field = match['field'].strip()
         field = CONDITION_FIELD.get(field.casefold(), field)
         operator = CONDITION_OP.get(match['op'].casefold(), match['op'])
@@ -91,8 +96,12 @@ def analyze_experiment_search(question: str) -> ExperimentSearch | None:
             value = numeric[1]
         if operator in ('>=', '<=', '>', '<') and not numeric:
             raise ValueError('数值条件需要给出具体数值和适用单位。')
-        scope = 'experiment' if OVERALL.search(masked) else 'record' if '记录条件' in masked else 'effective'
-        return ExperimentSearch(conditions=[SearchCondition(field=field, operator=operator, value=float(value) if numeric else value, scope=scope, unit=unit)], methods=has_methods)
+        clause_start = max(text.rfind('，', 0, match.start()), text.rfind(',', 0, match.start())) + 1
+        clause = text[clause_start:match.end()]
+        scope = 'experiment' if OVERALL.search(clause) else 'record' if '记录条件' in clause else 'effective'
+        conditions.append(SearchCondition(field=field, operator=operator, value=float(value) if numeric else value, scope=scope, unit=unit))
+    if hosts or conditions:
+        return ExperimentSearch(hosts=hosts, conditions=conditions, methods=has_methods)
     if re.search(r'实验条件\s*(?:是|为)|conditions?\s+(?:is|are)', masked, re.I):
         raise ValueError('请说明要查的是宿主、菌株、培养基，还是其他具体实验条件。')
     return None

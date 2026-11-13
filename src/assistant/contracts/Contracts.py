@@ -36,6 +36,13 @@ class Query(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
     pageObject: ObjectRef | None = None
     selection: Selection | None = None
+    pageCursor: str | None = Field(default=None, min_length=1, max_length=100)
+
+    @model_validator(mode='after')
+    def verify_page_request(self):
+        if self.pageCursor is not None and (self.selection is not None or not self.conversationId):
+            raise ValueError('Paging requires an active conversation and excludes selection.')
+        return self
 
 class Source(BaseModel):
     sourceId: str
@@ -144,13 +151,23 @@ class ExperimentSearchCoverage(BaseModel):
     complete: bool
     total: int | None = Field(default=None, ge=0)
     verified: int = Field(ge=0)
+    seenCount: int | None = Field(default=None, ge=0)
     hasMore: bool
     nextCursor: str | None = None
 
 
 class ExperimentSearchResult(BaseModel):
+    queryId: str | None = None
+    methodsRequested: bool = False
     items: list[ExperimentSearchItem]
     coverage: ExperimentSearchCoverage
+    methodsCoverage: 'MethodCoverage | None' = None
+
+
+class MethodCoverage(BaseModel):
+    requested: int = Field(ge=0)
+    verified: int = Field(ge=0)
+    complete: bool
 
 
 class Answer(BaseModel):

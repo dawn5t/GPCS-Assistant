@@ -12,7 +12,7 @@ from assistant.infrastructure.GPCSClient import CatalogMatch, GPCS
 from assistant.infrastructure.ModelClient import Model
 from assistant.application.agent.Planning import plan
 from assistant.application.agent.Discovery import analyze_experiment_search
-from assistant.application.query.Discovery import discover_experiments
+from assistant.application.query.Pagination import search_page
 from assistant.application.agent.Summary import summarize
 from assistant.application.agent.QueryIntent import (
     ENTITY, OVERALL, QUOTED_NAME, DataIntent, NameRef, Question, analyze_question,
@@ -95,6 +95,10 @@ class Assistant:
         gpcs = gpcs or GPCS(self.config, self.gpcs_transport, self.gpcs_semaphore)
         model = Model(self.config, self.model_transport, gpcs.deadline, request_id=body.requestId)
 
+        if body.pageCursor:
+            await search_page(gpcs, result, None, session, body)
+            return result
+
         if body.selection:
             pending = session.pending
             obj = pending.candidates.get(body.selection.candidateId) if pending else None
@@ -116,7 +120,7 @@ class Assistant:
         try:
             discovery = analyze_experiment_search(question)
             if discovery is not None:
-                await discover_experiments(gpcs, result, discovery)
+                await search_page(gpcs, result, discovery, session, body)
                 return result
             hints = analyze_question(question)
         except ValidationError:

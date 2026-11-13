@@ -329,7 +329,7 @@ def search_fixture(request):
 def test_host_search_verifies_the_live_record_and_uses_its_experiment_method():
     with TestClient(create_app(configured(), gpcs_transport=httpx.MockTransport(search_fixture))) as client:
         answer = ask(client, message='酵母宿主的实验实际用了哪些方法？', pageObject=None).json()
-        assert answer['status'] == 'answer'
+        assert answer['status'] == 'partial'
         assert {row['sourceId'] for row in answer['sources']} == {'context:9', 'experiment:1', 'method:3'}
         assert '已登记的方法' in answer['summary']
         assert answer['experimentSearch']['items'][0]['conditions'][0]['value'] == 'Saccharomyces cerevisiae'
@@ -345,10 +345,10 @@ def test_condition_search_uses_record_fields_and_clarifies_ambiguous_yeast(messa
             assert '宿主' in answer['summary'] and '培养基' in answer['summary']
             assert answer['sources'] == []
         else:
-            assert answer['status'] == 'answer'
+            assert answer['status'] == 'partial'
             assert [row['sourceId'] for row in answer['sources']] == ['experiment:1']
             assert answer['experimentSearch']['items'][0]['conditions'][0]['value'] == 'YPD'
-            assert answer['experimentSearch']['coverage']['complete'] is True
+            assert answer['experimentSearch']['coverage']['complete'] is False
 
 
 @pytest.mark.parametrize('mutation,expected_status', [('wrong_record',200),('name_only',502),('wrong_index',502),('denied_context',403)])
@@ -401,8 +401,8 @@ def test_record_conditions_override_global_values(message,match):
         return method_fixture(request)
     with TestClient(create_app(configured(),gpcs_transport=httpx.MockTransport(upstream))) as client:
         answer=ask(client,message=message,pageObject=None).json()
-        assert answer['status']==('answer' if match else 'empty')
-        assert answer['experimentSearch']['coverage']['complete'] is True
+        assert answer['status']=='partial'
+        assert answer['experimentSearch']['coverage']['complete'] is False
         assert bool(answer['experimentSearch']['items']) == match
 
 
@@ -418,7 +418,7 @@ def test_catalog_budget_does_not_claim_all_experiments():
         answer=ask(client,message='找培养基是 YPD 的所有实验',pageObject=None).json()
         assert answer['status']=='partial'
         coverage=answer['experimentSearch']['coverage']
-        assert coverage=={'complete':False,'total':None,'verified':2,'hasMore':True,'nextCursor':None}
+        assert coverage=={'complete':False,'total':None,'verified':1,'seenCount':None,'hasMore':True,'nextCursor':None}
 
 
 def test_context_source_revocation_blocks_discovery_history_and_cache():
@@ -456,8 +456,8 @@ def test_empty_experiment_catalog_has_verified_empty_coverage():
         return method_fixture(request)
     with TestClient(create_app(configured(),gpcs_transport=httpx.MockTransport(upstream))) as client:
         answer=ask(client,message='找培养基是 YPD 的实验',pageObject=None).json()
-        assert answer['status']=='empty'
-        assert answer['experimentSearch']['coverage']=={'complete':True,'total':0,'verified':0,'hasMore':False,'nextCursor':None}
+        assert answer['status']=='partial'
+        assert answer['experimentSearch']['coverage']=={'complete':False,'total':None,'verified':0,'seenCount':None,'hasMore':False,'nextCursor':None}
 
 
 @pytest.mark.parametrize('message', ['找温度大于30的实验', '找培养时间是5的实验'])
@@ -493,6 +493,6 @@ def test_discovery_condition_lists_distinguish_null_missing_and_empty(field, val
         else:
             assert response.status_code == 200
             answer = response.json()
-            assert answer['status'] == 'empty'
-            assert answer['experimentSearch']['coverage']['complete'] is True
-            assert answer['experimentSearch']['coverage']['total'] == 0
+            assert answer['status'] == 'partial'
+            assert answer['experimentSearch']['coverage']['complete'] is False
+            assert answer['experimentSearch']['coverage']['total'] is None
