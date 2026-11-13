@@ -597,3 +597,35 @@ def test_sqlite_exclusive_lock_fails_immediately_without_blocking_capabilities(t
             assert detail['resumable'] is True
             assert len(detail['turns']) == 1
     asyncio.run(scenario())
+
+
+def test_fixed_scope_reconfiguration_separates_same_id_archives(tmp_path):
+    """Two fixed shared deployments, not authenticated users of one service."""
+    database=tmp_path/'scope-history.sqlite3'
+    records=[]
+    owner=None
+    for scope,label in [('scope-a','Dataset A experiment'),('scope-b','Dataset B experiment')]:
+        def scoped_upstream(request):
+            response=upstream(request)
+            if '/experiment/detail/' in request.url.path:
+                data=response.json();data['name']=label
+                return httpx.Response(200,json=data)
+            return response
+        config=Settings(access_mode='shared',scope_confirmed=True,scope_key=scope,
+                        gpcs_url='http://fixture',history_path=database)
+        with TestClient(create_app(config,gpcs_transport=httpx.MockTransport(scoped_upstream))) as client:
+            if owner: client.cookies.set('gpcs_assistant_browser',owner,domain='testserver.local',path='/')
+            client.get('/assistant/capabilities')
+            owner=client.cookies.get('gpcs_assistant_browser')
+            answer=ask(client,scopeKey=scope).json()
+            assert any(source['label']==label for source in answer['sources'])
+            listing=history(client,scopeKey=scope).json()
+            assert listing['total']==1
+            assert listing['items'][0]['conversationId']==answer['conversationId']
+            for previous in records:
+                denied=history(client,previous['conversationId'],scopeKey=scope)
+                assert denied.status_code==409
+                assert set(denied.json())=={'requestId','code','message'}
+                assert previous['sources'][0]['label'] not in denied.text
+            records.append(answer)
+    assert records[0]['sources'][0]['entityId']==records[1]['sources'][0]['entityId']=='7'
