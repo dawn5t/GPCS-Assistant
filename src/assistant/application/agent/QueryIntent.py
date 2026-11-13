@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from assistant.Contracts import ObjectRef
+from assistant.contracts.Contracts import ObjectRef
 
 
 EntityKind = Literal['part', 'experiment']

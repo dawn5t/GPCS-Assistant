@@ -5,15 +5,15 @@ from uuid import uuid4
 from fastapi import FastAPI, Request, Query as QueryParam
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from assistant.Contracts import (
+from assistant.contracts.Contracts import (
     Query, Answer, ObjectRef, ConversationList, ConversationDetail, HistoryTurn, DeletedConversation,
 )
 from assistant.Settings import Settings
-from assistant.Access import Failure, authorize, capabilities
-from assistant.Assistant import Assistant
-from assistant.GPCSClient import GPCS
-from assistant.Conversation import Conversations, Session
-from assistant.History import History
+from assistant.application.Access import Failure, authorize, capabilities
+from assistant.application.agent.Assistant import Assistant
+from assistant.infrastructure.GPCSClient import GPCS
+from assistant.application.Conversation import Conversations, Session
+from assistant.infrastructure.History import History
 
 logger = logging.getLogger('uvicorn.error')
 

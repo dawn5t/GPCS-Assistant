@@ -3,12 +3,12 @@ import asyncio
 from dataclasses import dataclass, field
 from collections.abc import Awaitable, Callable
 from typing import Literal, NotRequired, TypedDict
-from assistant.Contracts import Answer, Notice, Query
-from assistant.History import History
-from assistant.QueryIntent import DataIntent
+from assistant.contracts.Contracts import Answer, Notice, Query
+from assistant.infrastructure.History import History
+from assistant.application.agent.QueryIntent import DataIntent
 from assistant.Settings import Settings
 from uuid import uuid4
-from assistant.Access import Failure
+from assistant.application.Access import Failure
 
 class SessionObject(TypedDict):
     type: Literal['part','experiment','sample']

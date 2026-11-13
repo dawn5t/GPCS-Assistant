@@ -5,8 +5,8 @@ import re
 from time import perf_counter
 import httpx
 from pydantic import BaseModel, Field
-from assistant.QueryIntent import Plan
-from assistant.Retrieval import notice
+from assistant.application.agent.QueryIntent import Plan
+from assistant.application.query.Retrieval import notice
 
 class Summary(BaseModel):
     model_config={'extra':'forbid'}

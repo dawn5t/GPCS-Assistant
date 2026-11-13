@@ -6,8 +6,8 @@ import sqlite3
 
 from pydantic import ValidationError
 
-from assistant.Access import Failure
-from assistant.Contracts import (
+from assistant.application.Access import Failure
+from assistant.contracts.Contracts import (
     Answer, ConversationDetail, ConversationList, ConversationSummary, HistoryTurn, Query,
 )
 from assistant.Settings import Settings

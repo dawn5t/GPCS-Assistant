@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from assistant.App import create_app
-from assistant.Contracts import Answer
+from assistant.contracts.Contracts import Answer
 from test_query import configured, fixture, ask
 
 

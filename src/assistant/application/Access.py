@@ -1,5 +1,5 @@
 """Access policy: only explicit server configuration grants shared access."""
-from assistant.Contracts import Capabilities
+from assistant.contracts.Contracts import Capabilities
 
 class Failure(Exception):
     def __init__(self, status, code, message):

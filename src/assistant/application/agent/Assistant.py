@@ -5,16 +5,16 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 
-from assistant.Access import Failure
-from assistant.Contracts import ObjectRef
-from assistant.Conversation import PendingChoice, Session, SessionObject
-from assistant.GPCSClient import CatalogMatch, GPCS
-from assistant.ModelClient import Model
-from assistant.QueryIntent import (
+from assistant.application.Access import Failure
+from assistant.contracts.Contracts import ObjectRef
+from assistant.application.Conversation import PendingChoice, Session, SessionObject
+from assistant.infrastructure.GPCSClient import CatalogMatch, GPCS
+from assistant.infrastructure.ModelClient import Model
+from assistant.application.agent.QueryIntent import (
     ENTITY, OVERALL, QUOTED_NAME, DataIntent, NameRef, Question, analyze_question,
     entity_kind, literal_name_in,
 )
-from assistant.Retrieval import (
+from assistant.application.query.Retrieval import (
     empty_result, experiment, experiment_metadata, notice, part_experiments, part_overview,
 )
 
