@@ -73,13 +73,13 @@ TASK_ONLY = re.compile(
     r'(?:测量(?:值|数据|与条件)?|(?:整体|全局)?条件|关联(?:的)?实验|概览|简介|基本信息|相关信息)(?:呢|吧)?\s*[?？。!！]*$'
     r'|^\s*(?:show|list|check|continue with)\s+(?:the\s+)?(?:measurements?|conditions?|overview|associated experiments?)\s*[?!.]*$', re.I,
 )
-PAGE_REFERENCE = re.compile(r'当前(?:这个)?(?:页面|页|元件|实验)|本页|\b(?:current|this)\s+page\b|\bcurrent\s+(?:part|experiment)\b', re.I)
+PAGE_REFERENCE = re.compile(r'当前(?:这个)?(?:页面|页|元件|实验|方法)|本页|\b(?:current|this)\s+page\b|\bcurrent\s+(?:part|experiment|method)\b', re.I)
 PREVIOUS_REFERENCE = re.compile(r'(?:刚才|刚刚)(?:查的)?(?:那个|这个)?|上一个|上次(?:查|提到)|\b(?:the previous|the last one|that same)\b', re.I)
 CONTEXT_REFERENCE = re.compile(
-    r'这个\s*(?:元件|实验|样本)?|该\s*(?:元件|实验|样本)|它(?=的|在|用|参|有|是|测|呢)|'
-    r'\b(?:this|that)\s+(?:part|experiment|sample|one)\b|\b(?:it|its)\b', re.I,
+    r'这个\s*(?:元件|实验|样本|方法)?|该\s*(?:元件|实验|样本|方法)|它(?=的|在|用|参|有|是|测|呢)|'
+    r'\b(?:this|that)\s+(?:part|experiment|sample|method|one)\b|\b(?:it|its)\b', re.I,
 )
-DEMONSTRATIVE = re.compile(r'这个|\bthis\s+(?:part|experiment|sample|one)\b', re.I)
+DEMONSTRATIVE = re.compile(r'这个|\bthis\s+(?:part|experiment|sample|method|one)\b', re.I)
 OVERALL = re.compile(r'整体|全局|\b(?:overall|global)\b', re.I)
 ONLY_NUMBER = re.compile(r'^(?:编号\s*)?#?\s*[0-9]+\s*(?:号)?$', re.I)
 NON_ENTITY_NUMBER = re.compile(r'(?:样本|记录|测量|\bsample\b|\brecord\b)\s*(?:的\s*)?$', re.I)

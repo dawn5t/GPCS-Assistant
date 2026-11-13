@@ -233,9 +233,10 @@ def test_cached_method_answer_rechecks_access():
         assert response.status_code == 403 and 'sources' not in response.json()
 
 
-def test_method_page_context_steps_without_explicit_id():
+@pytest.mark.parametrize('message', ['这个方法的步骤', '这个方法的步骤是什么？', '当前方法的步骤是什么？', 'What are the steps of this method?'])
+def test_method_page_context_steps_without_explicit_id(message):
     with TestClient(create_app(configured(), gpcs_transport=httpx.MockTransport(method_fixture))) as client:
-        response = ask(client, message='这个方法的步骤', pageObject={'type': 'method', 'id': '3'})
+        response = ask(client, message=message, pageObject={'type': 'method', 'id': '3'})
         assert response.status_code == 200
         assert response.json()['status'] == 'answer'
         assert '保留原始流式记录。' in response.json()['summary']
