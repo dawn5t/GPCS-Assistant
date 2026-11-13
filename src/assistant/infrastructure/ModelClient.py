@@ -1,20 +1,27 @@
 """Bounded structured requests to one configured model origin."""
 import json
 import asyncio
+import logging
 from time import perf_counter
 
 import httpx
 
+logger = logging.getLogger('uvicorn.error')
+
 class Model:
-    def __init__(self,config,transport=None,deadline=None):
+    def __init__(self,config,transport=None,deadline=None,*,request_id=None):
         self.config,self.transport=config,transport
         self.calls=0
         self.deadline=deadline or perf_counter()+config.turn_timeout_seconds
+        self.request_id = request_id
 
-    async def structured(self, instruction, payload, schema):
+    async def structured(self, instruction, payload, schema, *, max_output_tokens: int | None = None):
         if not self.config.model_url or not self.config.model_name or self.calls>=self.config.model_calls:
             return None
         self.calls+=1
+        started = perf_counter()
+        status, failure, response_model = None, None, None
+        input_tokens, output_tokens = None, None
         messages=[{'role':'system','content':instruction+' Return only a JSON object matching this schema: '+json.dumps(schema.model_json_schema())},
                   {'role':'user','content':json.dumps(payload,ensure_ascii=False)}]
         body={'model':self.config.model_name,'messages':messages,'stream':False}
@@ -22,23 +29,62 @@ class Model:
             path='/chat/completions'; body['response_format']={'type':'json_object'}; body['temperature']=0
         else:
             path='/api/chat'; body['format']=schema.model_json_schema(); body['options']={'temperature':0}
+        if self.config.model_provider == 'deepseek':
+            body['thinking'] = {'type': 'disabled'}
+        elif self.config.model_provider == 'openrouter':
+            body['reasoning'] = {'enabled': False}
+            body['provider'] = {'require_parameters': True}
+        if self.config.model_provider == 'local' and max_output_tokens is not None:
+            if self.config.model_protocol == 'openai':
+                body['max_tokens'] = max_output_tokens
+            else:
+                body['options']['num_predict'] = max_output_tokens
         headers={}
-        if self.config.model_api_key:
-            headers['Authorization']='Bearer '+self.config.model_api_key.get_secret_value()
+        credential = self.config.model_deepseek_api_key if self.config.model_provider == 'deepseek' else self.config.model_api_key
+        if credential:
+            headers['Authorization']='Bearer '+credential.get_secret_value()
         try:
             remaining = min(self.config.model_timeout, self.deadline-perf_counter()-min(self.config.response_reserve_seconds,self.config.turn_timeout_seconds/2))
-            if remaining <= 0: return None
+            if remaining <= 0:
+                failure = 'deadline'
+                return None
             async with asyncio.timeout(remaining):
                 async with httpx.AsyncClient(transport=self.transport,trust_env=False,follow_redirects=False) as client:
                     async with client.stream('POST',str(self.config.model_url).rstrip('/')+path,json=body,headers=headers,timeout=max(0.01,min(self.config.model_timeout,self.deadline-perf_counter()-0.1))) as response:
+                        status = response.status_code
                         response.raise_for_status()
                         chunks,size=[],0
                         async for chunk in response.aiter_bytes():
                             size+=len(chunk)
-                            if size>self.config.response_bytes: return None
+                            if size>self.config.response_bytes:
+                                failure = 'response_size'
+                                return None
                             chunks.append(chunk)
                         data=json.loads(b''.join(chunks))
-            text=data['choices'][0]['message']['content'] if self.config.model_protocol=='openai' else data['message']['content']
+            response_model = data.get('model')
+            usage = data.get('usage') or {}
+            if self.config.model_protocol == 'openai':
+                input_tokens, output_tokens = usage.get('prompt_tokens'), usage.get('completion_tokens')
+                choice = data['choices'][0]
+                finish = choice.get('finish_reason')
+                if finish not in (None, 'stop') or (self.config.model_provider in ('deepseek', 'openrouter') and finish != 'stop'):
+                    failure = 'incomplete_output'
+                    return None
+                text = choice['message']['content']
+            else:
+                input_tokens, output_tokens = data.get('prompt_eval_count'), data.get('eval_count')
+                if data.get('done') is False or data.get('done_reason') not in (None, 'stop'):
+                    failure = 'incomplete_output'
+                    return None
+                text = data['message']['content']
             return schema.model_validate_json(text)
-        except (TimeoutError,httpx.HTTPError,ValueError,KeyError,IndexError,TypeError):
+        except (TimeoutError,httpx.HTTPError,ValueError,KeyError,IndexError,TypeError,AttributeError) as exc:
+            failure = type(exc).__name__
             return None
+        finally:
+            logger.info('model_completed request_id=%s provider=%s model=%s status=%s error=%s duration_ms=%.3f input_tokens=%s output_tokens=%s',
+                        self.request_id, self.config.model_provider or 'legacy',
+                        response_model if isinstance(response_model, str) else None, status, failure,
+                        (perf_counter()-started)*1000,
+                        input_tokens if type(input_tokens) is int and input_tokens >= 0 else None,
+                        output_tokens if type(output_tokens) is int and output_tokens >= 0 else None)

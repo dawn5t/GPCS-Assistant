@@ -91,7 +91,7 @@ class Assistant:
         result = empty_result(body, cid)
         page: SessionObject | None = {'type': body.pageObject.type, 'id': body.pageObject.id} if body.pageObject else None
         gpcs = gpcs or GPCS(self.config, self.gpcs_transport, self.gpcs_semaphore)
-        model = Model(self.config, self.model_transport, gpcs.deadline)
+        model = Model(self.config, self.model_transport, gpcs.deadline, request_id=body.requestId)
 
         if body.selection:
             pending = session.pending

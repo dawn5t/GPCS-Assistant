@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, HttpUrl, SecretStr
+from pydantic import Field, HttpUrl, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -21,6 +21,10 @@ class Settings(BaseSettings):
     model_url: HttpUrl | None = None
     model_name: str | None = None
     model_api_key: SecretStr | None = None
+    model_deepseek_api_key: SecretStr | None = None
+    model_provider: Literal['local', 'deepseek', 'openrouter'] | None = None
+    local_model_plan_tokens: int | None = Field(default=None, gt=0)
+    local_model_summary_tokens: int | None = Field(default=None, gt=0)
     turn_timeout_seconds: float = Field(default=120, gt=0, allow_inf_nan=False)
     scope_confirmed: bool = False
     scope_key: str | None = None
@@ -64,3 +68,31 @@ class Settings(BaseSettings):
 
 
     response_reserve_seconds: float = Field(default=0.25, gt=0, allow_inf_nan=False)
+
+    @model_validator(mode='after')
+    def resolve_model_provider(self):
+        if self.model_provider is None:
+            return self
+        if self.model_provider == 'local':
+            if not self.model_url or not self.model_name:
+                raise ValueError('Local model requires an explicit URL and model name.')
+            return self
+        if self.model_protocol != 'openai':
+            raise ValueError('External model providers require the openai protocol.')
+        if self.model_provider == 'deepseek':
+            base = 'https://api.deepseek.com'
+            allowed = {base, base + '/v1'}
+            model = 'deepseek-flash'
+            credential = self.model_deepseek_api_key
+        else:
+            base = 'https://openrouter.ai/api/v1'
+            allowed = {base}
+            model = 'deepseek/deepseek-v4.1-flash-1017'
+            credential = self.model_api_key
+        if self.model_url and str(self.model_url).rstrip('/') not in allowed:
+            raise ValueError('Model URL does not match the selected provider.')
+        if not credential or not credential.get_secret_value().strip():
+            raise ValueError('The selected model provider requires its own API key.')
+        self.model_url = self.model_url or HttpUrl(base)
+        self.model_name = self.model_name or model
+        return self

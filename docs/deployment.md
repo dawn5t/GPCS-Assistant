@@ -15,6 +15,9 @@
 | GPCS_AUTHORIZATION | 可选服务端固定上游授权头；不会采用浏览器的 Authorization |
 | MODEL_URL、MODEL_NAME、MODEL_API_KEY | 已获准使用的模型端点、实际模型 ID 和可选私有密钥 |
 | MODEL_PROTOCOL | 默认 `openai`，MODEL_URL 包含 `/v1`，请求 `/chat/completions`；`ollama` 使用根地址和 `/api/chat` |
+| MODEL_PROVIDER | 留空沿用原配置；`local` 使用显式地址和模型名；`deepseek`、`openrouter` 采用下表默认值 |
+| MODEL_DEEPSEEK_API_KEY | DeepSeek 官方专用密钥；官方线路不会复用 MODEL_API_KEY，防止把其他提供方密钥发送到官方端点 |
+| LOCAL_MODEL_PLAN_TOKENS、LOCAL_MODEL_SUMMARY_TOKENS | 可选正整数，仅明确选择 local 时使用；分别限制规划和摘要输出，默认省略 |
 | COOKIE_SECURE | HTTPS 环境设为 true；浏览器隔离 Cookie 每次 capabilities 常规响应续期一年 |
 | HISTORY_PATH | 本机 SQLite 文件，默认 `var/history.sqlite3`，相对路径以工作目录为准；仅服务端管理员配置 |
 | HISTORY_OWNER_CONVERSATIONS、HISTORY_SERVICE_CONVERSATIONS | 每浏览器及全服务归档会话数量上限，默认 100 / 1000，不自动删旧记录 |
@@ -29,6 +32,20 @@
 
 RAM 容量满时返回明确错误；闲置活动会话回收；分页未读完标记 partial；模型超时、无效结构或引用越界保留来源并降级。模型采用 temperature=0 并接收服务端已核实的直接/经背景关联说明；这些措施不保证自由文本科学结论正确，真实摘要仍需人工核对。无稳定记录 ID 的行不产生数值事实。0、null、原单位、全局及行条件保持上游含义。关系接口与详情没有跨请求事务快照，重读后仍不一致则报告部分覆盖。
 
+
+## 模型提供方
+
+| MODEL_PROVIDER | 默认 MODEL_URL | 默认 MODEL_NAME | 密钥配置后缀 |
+|---|---|---|---|
+| local | 显式填写部署地址 | 显式填写实际模型名 | MODEL_API_KEY（部署需要时） |
+| deepseek | `https://api.deepseek.com` | `deepseek-flash` | MODEL_DEEPSEEK_API_KEY |
+| openrouter | `https://openrouter.ai/api/v1` | `deepseek/deepseek-v4.1-flash-1017` | MODEL_API_KEY |
+
+外部提供方的模型名可显式覆盖。官方地址同时接受 `/v1` 后缀；OpenRouter 使用表中地址。地址、协议与具名提供方冲突或缺少该提供方密钥时启动报错，错误信息省略配置值。需要自定义代理时，provider 留空并使用原有地址、协议与模型名配置。切换提供方时清空旧 MODEL_URL 和 MODEL_NAME，或填写新提供方对应值，重启后生效。
+
+两种外部线路默认非思考模式、JSON 对象响应，省略输出 token 上限字段。local 有显式输出配置时，OpenAI 兼容协议发送 `max_tokens`，Ollama 原生协议发送 `options.num_predict`；未设置时省略。规划与摘要共享每轮调用次数及绝对截止时间。上下文容量按实际部署核对，输入与预留输出合计须在容量内。
+
+响应截断、空内容、非法结构、错误来源和上游错误会回退到已核实的数据或澄清，不自动重试。日志记录请求编号、提供方、响应模型、状态、错误类型、耗时及可用的输入输出用量；用量缺失记为未知，不记录密钥和正文。真实模型验收需分别核对规划和摘要；配置及模拟测试通过不代表外部线路已连通。外部联调用合成样例，真实数据是否可以发往外部由部署授权决定。
 
 ## 本机历史文件
 
