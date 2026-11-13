@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, JsonValue, model_validator
 
-EntityKind = Literal['part', 'experiment', 'method']
+EntityKind = Literal['part', 'experiment', 'method', 'context']
 
 
 class Capabilities(BaseModel):
@@ -13,7 +13,7 @@ class Capabilities(BaseModel):
     scopeLabel: str = "访问范围待核实"
     accessMode: Literal["shared", "authenticated"] | None = None
     readOnly: Literal[True] = True
-    recordTypes: list[Literal["part", "experiment", "measurement", "method"]] = Field(
+    recordTypes: list[Literal["part", "experiment", "measurement", "method", "context"]] = Field(
         default_factory=list
     )
     available: bool = False
@@ -21,7 +21,7 @@ class Capabilities(BaseModel):
 
 class ObjectRef(BaseModel):
     model_config = {'extra': 'forbid'}
-    type: Literal['part', 'experiment', 'method']
+    type: Literal['part', 'experiment', 'method', 'context']
     id: str = Field(pattern=r'^[1-9][0-9]*$', max_length=20)
 
 class Selection(BaseModel):
@@ -39,13 +39,13 @@ class Query(BaseModel):
 
 class Source(BaseModel):
     sourceId: str
-    entityType: Literal['part','experiment','method']
+    entityType: Literal['part','experiment','method','context']
     entityId: str
     label: str
 
 class Candidate(BaseModel):
     candidateId: str
-    type: Literal['part','experiment','method','sample']
+    type: Literal['part','experiment','method','context','sample']
     id: str
     name: str
     experimentId: str | None = None
@@ -123,6 +123,36 @@ class PartOverview(BaseModel):
     noteExcerpt: str | None = None
     strength: PartOverviewStrength | None = None
 
+class ExperimentMatchCondition(BaseModel):
+    name: str
+    value: StrengthValue | str | None
+    unit: str | None = None
+    scope: Literal['experiment', 'record', 'effective', 'context']
+    recordId: str | None = None
+
+
+class ExperimentSearchItem(BaseModel):
+    experimentId: str
+    name: str
+    methodId: str | None = None
+    contextIds: list[str] = Field(default_factory=list)
+    recordIds: list[str] = Field(default_factory=list)
+    conditions: list[ExperimentMatchCondition] = Field(default_factory=list)
+
+
+class ExperimentSearchCoverage(BaseModel):
+    complete: bool
+    total: int | None = Field(default=None, ge=0)
+    verified: int = Field(ge=0)
+    hasMore: bool
+    nextCursor: str | None = None
+
+
+class ExperimentSearchResult(BaseModel):
+    items: list[ExperimentSearchItem]
+    coverage: ExperimentSearchCoverage
+
+
 class Answer(BaseModel):
     requestId: str
     conversationId: str
@@ -137,10 +167,22 @@ class Answer(BaseModel):
     notices: list[Notice]
     partExperiments: PartExperimentsAnswer | None = None
     partOverview: PartOverview | None = None
+    experimentSearch: ExperimentSearchResult | None = None
     presentation: Literal['text', 'measurements'] = 'text'
 
     @model_validator(mode='after')
     def verify_part_sources(self):
+        if self.experimentSearch is not None:
+            identities = {(s.entityType, s.entityId) for s in self.sources}
+            seen = set()
+            for item in self.experimentSearch.items:
+                if item.experimentId in seen or ('experiment', item.experimentId) not in identities:
+                    raise ValueError('Experiment search requires unique verified experiment sources.')
+                if any(('context', identity) not in identities for identity in item.contextIds):
+                    raise ValueError('Matched contexts require verified sources.')
+                seen.add(item.experimentId)
+            if self.experimentSearch.coverage.verified != len(seen):
+                raise ValueError('Verified experiment count must match listed experiments.')
         if self.partExperiments is None and self.partOverview is None:
             return self
         sources = {(source.entityType, source.entityId, source.sourceId) for source in self.sources}

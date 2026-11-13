@@ -146,7 +146,7 @@ def test_same_session_serializes_different_requests_and_reuses_inflight():
 
 @pytest.mark.parametrize('changes',[
     {'message':''},{'message':'x'*2001},{'token':'forged'},
-    {'pageObject':{'type':'context','id':'2'}},{'pageObject':{'type':'part','id':'0'}}])
+    {'pageObject':{'type':'unknown','id':'2'}},{'pageObject':{'type':'part','id':'0'}}])
 def test_invalid_query_fields(changes):
     with TestClient(create_app(configured(),gpcs_transport=httpx.MockTransport(fixture))) as client:
         assert ask(client,**changes).json()['code']=='invalid_request'

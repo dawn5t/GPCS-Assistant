@@ -11,9 +11,11 @@
 | application/Conversation | 浏览器 Cookie 所有者、短时会话、在途任务、最近结果及有界过期标记；完成任务内归档与同步删除 |
 | infrastructure/History | 标准库 sqlite3 的参数化 SQL、原子归档、归属查询、20 项分页、容量检查及删除 |
 | application/agent/QueryIntent、Planning | 从文字分别识别查询任务、明确目标和指代；声明结构化计划并通过模型补充意图 |
+| application/agent/Discovery | 识别宿主或明确字段的实验筛选，声明条件值、单位和作用层级；歧义问题先澄清 |
 | infrastructure/GPCSClient | 固定地址的 GET、目录名称分页、详情身份及字段验证、授权与读取预算 |
 | application/query/Retrieval | 从已核对字段整理概览和条件。维护关联分页、记录身份与来源 |
 | application/query/Methods | 方法标题查找、步骤与引用展示，以及实验登记的方法；执行 method_search、experiment_method 和方法详情查询，保留范围与缺失提示 |
+| application/query/Discovery | 从宿主背景关联或实验目录发现候选，回读真实记录核对条件并整理匹配证据、登记方法及覆盖状态 |
 | application/agent/Assistant、Summary | 目标优先级、候选续查、任务调度、模型降级；组织摘要证据并核验引用 |
 | infrastructure/ModelClient | OpenAI 兼容或 Ollama 协议，按传入 schema 校验结构化响应，管理调用次数和截止时间 |
 
@@ -44,3 +46,5 @@ History 直接使用标准库 sqlite3，不引入 ORM 或外部缓存。SQLite �
 归档在 shield 保护的查询任务内进行，Answer 完成结构验证且会话仍持有效授权后写入；取消 HTTP 等待不会中止该任务；其内部处理 401/403 并立即撤销 RAM，不依赖仍有浏览器等待响应。明确失败不生成历史回答。归档不可用或容量满时，实时 Answer 保留并追加 history_not_saved；原记录不被静默覆盖或淘汰。默认只保留最近 6 轮 RAM 响应，所有成功保存的轮次独立留在 SQLite。删除拒绝忙会话，先完成本地事务，再移除对应内存和初始请求映射；此流程不访问 GPCS。
 
 新字段在 Contracts 中声明，SQLite 读取显式构造分页 DTO，JSON 反序列化重新验证 Query/Answer。模型裁剪复制的事实列表与归档的序列化值各自承担隔离用途；历史返回使用新构造对象，不与活动会话共享可变答案。数据库不保存模型密钥或浏览器 Authorization。
+
+当前宿主与条件发现使用旧接口的有界检索，尚不支持组合条件与完整分页。发现最多10次GET、最多8个背景，核对详情及方法与发现共享每轮20次GET；实际未查完时返回部分覆盖，数量未知保持null。

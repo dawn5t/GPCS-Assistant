@@ -62,7 +62,15 @@ selection 统一为 {"candidateId": "本轮服务生成的随机标识"}。candi
 
 实验登记 `methodID` 为空时返回 empty 并保留实验来源；已登记方法详情不存在、超时或暂不可用时返回 partial，保留已核实的实验来源。401/403 仍拒绝整轮证据并撤销相关内存状态。直接方法查询在无可核对来源时使用原有错误响应。method 来源和候选进入现有缓存、历史、标题与访问范围复核；重启后归档可读，活动会话过期，旧历史格式沿用现有默认值。
 
-### 持久历史接口
+### 宿主与条件查询
+
+支持按明确宿主字段发现关联实验，以及按整体条件、记录条件或记录覆盖后的有效条件核对实验。询问“实验条件是酵母”时先澄清宿主、菌株或培养基含义。此阶段仅处理单项筛选；组合筛选与完整分页另行接入。
+
+`Answer.experimentSearch` 可空，旧历史缺省为 null。非空时包含 `items` 和 `coverage`。每项有 `experimentId`、`name`、可空的登记 `methodId`、`contextIds`、`recordIds` 和 `conditions`。条件包含 `name`、原始 `value`（数值、字符串或null）、`unit`、`scope`（experiment/record/effective/context）和可空 `recordId`；宿主证据用 name=host、scope=context 及已核对的背景host原文。登记方法只有在method来源可核对时提供详情链接；同一方法合并说明，但各实验保留登记映射。
+
+覆盖包含 `complete`、可空 `total`、已核对数量 `verified`、`hasMore` 和可空 `nextCursor`。当前有界旧API检索没有续页令牌；遇到未查完目录、预算耗尽或不一致证据时明确partial，total为null。背景目录和关系页发现最多10次GET，核对背景/实验及方法仍共享每轮20次GET。旧environmentFilter完整性未经验证，条件查询使用普通目录及详情核对，完整读完短目录才可报告empty。背景来源与实验、方法一起进入缓存及历史权限复核。
+
+### 历史列表与详情
 
 首次 query 分配 conversationId，首个成功归档轮次创建历史记录，不需要单独 POST 会话。保存原问题、发送时 pageObject、requestId、完整已验证 Answer、所属 Cookie/scopeKey 和 UTC 创建/更新时间。标题只从用户首条成功保存的问题去除格式并截取 80 个字符，不从模型推导实体名称。所有成功保存的轮次独立于 6 轮 RAM 缓存保存；每会话仍最多接受 100 轮。归档失败或容量满不会丢弃实时答案，Answer.notices 增加 history_not_saved，明确该轮无法从持久历史恢复；不自动淘汰原历史。若首次归档失败后沿同一 conversationId 继续提问且存储恢复，标题取首次成功保存的问题；失败轮不自动补写，重复其 requestId 仍复用原来的未保存结果。
 

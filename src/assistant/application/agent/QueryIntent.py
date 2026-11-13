@@ -35,7 +35,8 @@ class Question:
 
 
 METHOD_ENTITY = r'(?:实验)?方法|\bmethods?\b'
-ENTITY = rf'{METHOD_ENTITY}|元件|实验(?:数据集)?|\bpart\b|\bexperiment\b'
+CONTEXT_ENTITY = r'(?:遗传|生物)背景|\bcontext\b'
+ENTITY = rf'{METHOD_ENTITY}|{CONTEXT_ENTITY}|元件|实验(?:数据集)?|\bpart\b|\bexperiment\b'
 QUOTED_NAME = re.compile(r'「([^」]+)」|『([^』]+)』|“([^”]+)”|"([^"\r\n]+)"')
 NUMBER_LABEL = r'(?:编号|\bID\b|\bno\.)\s*(?:为|\bis\b|[:=])?\s*'
 ID_END = r'(?![0-9A-Za-z_×+\-/]|\.[0-9])'
@@ -133,15 +134,17 @@ def _method_term(question: str, intent: DataIntent | None) -> str | None:
         return None
     term = next(value for value in match.groupdict().values() if value)
     quoted = QUOTED_NAME.fullmatch(term)
-    return _quoted_value(quoted) if quoted else term.strip(NAME_END)
+    return quoted_value(quoted) if quoted else term.strip(NAME_END)
 
 def entity_kind(text: str) -> EntityKind:
+    if re.fullmatch(CONTEXT_ENTITY, text, re.I):
+        return 'context'
     if re.fullmatch(METHOD_ENTITY, text, re.I):
         return 'method'
     return 'part' if text.casefold() in ('元件', 'part') else 'experiment'
 
 
-def _numbered_mentions(question: str) -> list[tuple[ObjectRef, re.Match[str]]]:
+def numbered_mentions(question: str) -> list[tuple[ObjectRef, re.Match[str]]]:
     text = QUOTED_NAME.sub(lambda match: ' ' * len(match[0]), question).translate(ID_WIDTH)
     mentions = []
     for pattern in (REVERSE_ID, FORWARD_ID):
@@ -180,7 +183,7 @@ def requested_intent(question: str) -> DataIntent | None:
     return None
 
 
-def _quoted_value(match: re.Match[str]) -> str:
+def quoted_value(match: re.Match[str]) -> str:
     return next(value for value in match.groups() if value is not None).strip()
 
 
@@ -205,7 +208,7 @@ def _name_targets(question: str, masked: str, intent: DataIntent | None) -> list
         if suffix:
             phrase = phrase[:suffix.start()].strip()
         quoted = QUOTED_NAME.fullmatch(phrase)
-        name = _quoted_value(quoted) if quoted else phrase
+        name = quoted_value(quoted) if quoted else phrase
         if name:
             return [NameRef(type=kind, name=name)]
         return []
@@ -214,7 +217,7 @@ def _name_targets(question: str, masked: str, intent: DataIntent | None) -> list
     for quoted in quotes:
         kind_match = re.search(rf'(?P<kind>{ENTITY})(?:\s*(?:的?名称为|名为|叫做?))?\s*$', question[:quoted.start()], re.I)
         kind = entity_kind(kind_match['kind']) if kind_match else None
-        if name := _quoted_value(quoted):
+        if name := quoted_value(quoted):
             targets.append(NameRef(type=kind, name=name))
 
     for match in TYPED_NAME.finditer(masked):
@@ -253,7 +256,7 @@ def _bare_name(question: str, target: NameRef) -> bool:
     if typed := TYPED_NAME.match(remainder):
         remainder = remainder[typed.end():]
     quoted = QUOTED_NAME.fullmatch(remainder)
-    name = _quoted_value(quoted) if quoted else remainder
+    name = quoted_value(quoted) if quoted else remainder
     return name.casefold() == target.name.casefold()
 
 
@@ -262,7 +265,7 @@ def analyze_question(question: str) -> Question:
     without_quotes = QUOTED_NAME.sub(lambda match: ' ' * len(match[0]), question)
     masked = without_quotes.strip(NAME_END)
     intent = requested_intent(question)
-    mentions = _numbered_mentions(question)
+    mentions = numbered_mentions(question)
     ids = {(obj.type, obj.id): obj for obj, _ in mentions}
     if MULTIPLE.search(masked) or len(ids) > 1:
         raise ValueError('请先选一个要查询的元件或实验。')
@@ -315,7 +318,7 @@ def analyze_question(question: str) -> Question:
 
 
 def literal_name_in(question: str, name: str) -> bool:
-    if any(_quoted_value(match).casefold() == name.casefold() for match in QUOTED_NAME.finditer(question)):
+    if any(quoted_value(match).casefold() == name.casefold() for match in QUOTED_NAME.finditer(question)):
         return True
     # Keep literal token boundaries, including punctuation used inside names.
     boundary = r'\w.+×/\-'

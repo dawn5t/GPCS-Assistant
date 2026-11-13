@@ -11,6 +11,8 @@ from assistant.application.Conversation import PendingChoice, Session, SessionOb
 from assistant.infrastructure.GPCSClient import CatalogMatch, GPCS
 from assistant.infrastructure.ModelClient import Model
 from assistant.application.agent.Planning import plan
+from assistant.application.agent.Discovery import analyze_experiment_search
+from assistant.application.query.Discovery import discover_experiments
 from assistant.application.agent.Summary import summarize
 from assistant.application.agent.QueryIntent import (
     ENTITY, OVERALL, QUOTED_NAME, DataIntent, NameRef, Question, analyze_question,
@@ -18,7 +20,7 @@ from assistant.application.agent.QueryIntent import (
 )
 from assistant.application.query.Methods import method_detail, method_search, experiment_method
 from assistant.application.query.Retrieval import (
-    empty_result, experiment, experiment_metadata, notice, part_experiments, part_overview,
+    empty_result, experiment, experiment_metadata, literal, notice, part_experiments, part_overview,
 )
 
 UNSUPPORTED = re.compile(
@@ -112,6 +114,10 @@ class Assistant:
             result.update(status='answer', summary=CHAT_REPLIES[dialogue][:self.config.chat_reply_chars])
             return result
         try:
+            discovery = analyze_experiment_search(question)
+            if discovery is not None:
+                await discover_experiments(gpcs, result, discovery)
+                return result
             hints = analyze_question(question)
         except ValidationError:
             result.update(status='clarification', summary='请提供 200 字符以内的名称，或带类型的对象编号。')
@@ -239,7 +245,7 @@ class Assistant:
             if candidate or 'name' in obj:
                 result.update(status='clarification', summary='匹配对象已有变化，请重新按名称或编号查询。')
             else:
-                label = {'part': '元件', 'experiment': '实验', 'sample': '样本', 'method': '方法'}[kind]
+                label = {'part': '元件', 'experiment': '实验', 'sample': '样本', 'method': '方法', 'context': '背景'}[kind]
                 result.update(status='empty', summary=f"当前范围内未找到{label} {obj['id']}。")
             return
 
@@ -254,6 +260,11 @@ class Assistant:
         kind = obj['type']
         if intent == 'experiment_method':
             await experiment_method(gpcs, result, obj.get('experimentId', obj['id']), expected_name=obj.get('name') if kind == 'experiment' else None)
+            return []
+        if kind == 'context':
+            context = await gpcs.context(obj['id'], expected_name=obj.get('name'))
+            result['sources'].append(dict(sourceId=f'context:{context.ID}', entityType='context', entityId=str(context.ID), label=context.name))
+            result.update(status='answer', summary=f'背景 {context.ID}：{literal(context.name)}；宿主：{literal(context.host)}')
             return []
         if kind == 'method':
             await method_detail(gpcs, result, obj['id'], expected_name=obj.get('name'))

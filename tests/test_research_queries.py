@@ -293,3 +293,206 @@ def test_method_preserves_metadata_and_complete_reference_with_safe_link():
         assert '](' + 'javascript:' not in summary
 
 
+
+
+def search_fixture(request):
+    assert request.method == 'GET'
+    path = request.url.path
+    if path == '/api/context/detail/9':
+        return httpx.Response(200, json={'ID':9,'name':'Yeast context','host':'Saccharomyces cerevisiae'})
+    if path == '/api/context/view':
+        term = request.url.params['filter']
+        rows = [{'ID': 9, 'name': 'Yeast context', 'type': 'plasmid', 'host': 'Saccharomyces cerevisiae'}]
+        return httpx.Response(200, json={'items': rows if term == 'host#Saccharomyces' else []})
+    if path == '/api/context/9/relationships':
+        return httpx.Response(200, json={
+            'entityType': 'context', 'entityID': '9', 'kind': 'records', 'indexVersion': 'stable', 'partial': False,
+            'items': [{'experimentID': 1, 'contextID': 9, 'recordID': 'yeast-a', 'methodID': 777}],
+            'pagination': {'page': 1, 'pageSize': int(request.url.params['pageSize']), 'total': 1, 'hasMore': False},
+        })
+    if path == '/api/experiment/view':
+        assert 'environmentFilter' not in request.url.params
+        return httpx.Response(200, json={
+            'items': [{'ID': 1, 'name': '实验样例 1'}, {'ID': 2, 'name': '实验样例 2'}],
+        })
+    if path in ('/api/experiment/detail/1', '/api/experiment/detail/2'):
+        identity = int(path.rsplit('/', 1)[-1])
+        record = {'ID': 'yeast-a', 'contextID': 9,
+                  'environment': [{'name': 'Medium', 'value': 'YPD' if identity == 1 else 'LB', 'unit': ''}]}
+        return httpx.Response(200, json={
+            'ID': identity, 'name': f'实验样例 {identity}', 'methodID': 3,
+            'globalEnvironment': [], 'records': [record],
+        })
+    return method_fixture(request)
+
+
+def test_host_search_verifies_the_live_record_and_uses_its_experiment_method():
+    with TestClient(create_app(configured(), gpcs_transport=httpx.MockTransport(search_fixture))) as client:
+        answer = ask(client, message='酵母宿主的实验实际用了哪些方法？', pageObject=None).json()
+        assert answer['status'] == 'answer'
+        assert {row['sourceId'] for row in answer['sources']} == {'context:9', 'experiment:1', 'method:3'}
+        assert '已登记的方法' in answer['summary']
+        assert answer['experimentSearch']['items'][0]['conditions'][0]['value'] == 'Saccharomyces cerevisiae'
+        assert '777' not in answer['summary']
+
+
+@pytest.mark.parametrize('message', ['找培养基是 YPD 的实验', '我想查找实验条件是酵母的所有实验'])
+def test_condition_search_uses_record_fields_and_clarifies_ambiguous_yeast(message):
+    with TestClient(create_app(configured(), gpcs_transport=httpx.MockTransport(search_fixture))) as client:
+        answer = ask(client, message=message, pageObject=None).json()
+        if '酵母' in message:
+            assert answer['status'] == 'clarification'
+            assert '宿主' in answer['summary'] and '培养基' in answer['summary']
+            assert answer['sources'] == []
+        else:
+            assert answer['status'] == 'answer'
+            assert [row['sourceId'] for row in answer['sources']] == ['experiment:1']
+            assert answer['experimentSearch']['items'][0]['conditions'][0]['value'] == 'YPD'
+            assert answer['experimentSearch']['coverage']['complete'] is True
+
+
+@pytest.mark.parametrize('mutation,expected_status', [('wrong_record',200),('name_only',502),('wrong_index',502),('denied_context',403)])
+def test_host_evidence_requires_live_context_and_exact_record(mutation, expected_status):
+    def upstream(request):
+        response = search_fixture(request)
+        if mutation == 'denied_context' and request.url.path == '/api/context/detail/9':
+            return httpx.Response(403)
+        if mutation == 'name_only' and request.url.path == '/api/context/view' and response.json()['items']:
+            data=response.json(); data['items'][0]['host']='Escherichia coli'; return httpx.Response(200,json=data)
+        if mutation == 'wrong_index' and request.url.path == '/api/context/9/relationships':
+            data=response.json(); data['items'][0]['contextID']=77; return httpx.Response(200,json=data)
+        if mutation == 'wrong_record' and request.url.path == '/api/experiment/detail/1':
+            data=response.json(); data['records'][0]['contextID']=77; return httpx.Response(200,json=data)
+        return response
+    with TestClient(create_app(configured(),gpcs_transport=httpx.MockTransport(upstream))) as client:
+        response=ask(client,message='酵母宿主的实验实际用了哪些方法？',pageObject=None)
+        assert response.status_code == expected_status
+        if expected_status == 200:
+            assert response.json()['experimentSearch']['items']==[]
+            assert response.json()['status']=='partial'
+        else:
+            assert 'sources' not in response.json()
+
+
+def test_two_host_experiments_share_one_registered_method_and_keep_both_sources():
+    def upstream(request):
+        response=search_fixture(request)
+        if request.url.path == '/api/context/9/relationships':
+            data=response.json(); data['items'].append({'experimentID':2,'contextID':9,'recordID':'yeast-a','methodID':888}); data['pagination']['total']=2
+            return httpx.Response(200,json=data)
+        return response
+    with TestClient(create_app(configured(),gpcs_transport=httpx.MockTransport(upstream))) as client:
+        answer=ask(client,message='酵母宿主的实验实际用了哪些方法？',pageObject=None).json()
+        assert [i['experimentId'] for i in answer['experimentSearch']['items']]==['1','2']
+        assert [i['methodId'] for i in answer['experimentSearch']['items']]==['3','3']
+        assert answer['summary'].count('/method/3')==1
+        assert '实验 1、2' in answer['summary']
+        assert {s['sourceId'] for s in answer['sources']}=={'context:9','experiment:1','experiment:2','method:3'}
+
+
+@pytest.mark.parametrize('message,match', [('找培养基是 YPD 的实验',False),('找整体条件培养基是 YPD 的实验',True),('找记录条件培养基是 LB 的实验',True)])
+def test_record_conditions_override_global_values(message,match):
+    def upstream(request):
+        if request.url.path=='/api/experiment/view':
+            return httpx.Response(200,json={'items':[{'ID':1,'name':'条件实验'}]})
+        if request.url.path=='/api/experiment/detail/1':
+            return httpx.Response(200,json={'ID':1,'name':'条件实验','globalEnvironment':[{'name':'Medium','value':'YPD','unit':''}],
+                                           'records':[{'ID':'r1','environment':[{'name':'Medium','value':'LB','unit':''}]}]})
+        return method_fixture(request)
+    with TestClient(create_app(configured(),gpcs_transport=httpx.MockTransport(upstream))) as client:
+        answer=ask(client,message=message,pageObject=None).json()
+        assert answer['status']==('answer' if match else 'empty')
+        assert answer['experimentSearch']['coverage']['complete'] is True
+        assert bool(answer['experimentSearch']['items']) == match
+
+
+def test_catalog_budget_does_not_claim_all_experiments():
+    def upstream(request):
+        if request.url.path=='/api/experiment/view':
+            return httpx.Response(200,json={'items':[{'ID':i,'name':f'experiment{i}'} for i in range(1,6)]})
+        if request.url.path.startswith('/api/experiment/detail/'):
+            identity=int(request.url.path.rsplit('/',1)[1])
+            return httpx.Response(200,json={'ID':identity,'name':f'experiment{identity}','records':[], 'globalEnvironment':[{'name':'Medium','value':'YPD'}]})
+        return method_fixture(request)
+    with TestClient(create_app(configured(discovery_http_limit=3),gpcs_transport=httpx.MockTransport(upstream))) as client:
+        answer=ask(client,message='找培养基是 YPD 的所有实验',pageObject=None).json()
+        assert answer['status']=='partial'
+        coverage=answer['experimentSearch']['coverage']
+        assert coverage=={'complete':False,'total':None,'verified':2,'hasMore':True,'nextCursor':None}
+
+
+def test_context_source_revocation_blocks_discovery_history_and_cache():
+    denied=False
+    def upstream(request):
+        if denied and request.url.path=='/api/context/detail/9': return httpx.Response(403)
+        return search_fixture(request)
+    with TestClient(create_app(configured(),gpcs_transport=httpx.MockTransport(upstream))) as client:
+        first=ask(client,message='酵母宿主的实验实际用了哪些方法？',pageObject=None).json()
+        denied=True
+        cached=ask(client,message='酵母宿主的实验实际用了哪些方法？',pageObject=None)
+        assert cached.status_code==403
+        history=client.get('/assistant/conversations/'+first['conversationId'],params={'scopeKey':'fixture-v1'})
+        assert history.status_code==403 and 'turns' not in history.json()
+
+
+def test_context_page_and_discovery_history_survive_restart(tmp_path):
+    config=configured(history_path=tmp_path/'discovery.sqlite3')
+    with TestClient(create_app(config,gpcs_transport=httpx.MockTransport(search_fixture))) as client:
+        context=ask(client,message='context 9',pageObject=None)
+        assert context.status_code==200 and context.json()['sources'][0]['sourceId']=='context:9'
+        answer=ask(client,requestId='discovery',message='酵母宿主的实验实际用了哪些方法？',pageObject={'type':'context','id':'9'}).json()
+        cookies=dict(client.cookies)
+    with TestClient(create_app(config,gpcs_transport=httpx.MockTransport(search_fixture))) as client:
+        client.cookies.update(cookies)
+        response=client.get('/assistant/conversations/'+answer['conversationId'],params={'scopeKey':'fixture-v1'})
+        assert response.status_code==200
+        assert response.json()['turns'][0]['answer']['experimentSearch']==answer['experimentSearch']
+        assert response.json()['resumable'] is False
+
+
+def test_empty_experiment_catalog_has_verified_empty_coverage():
+    def upstream(request):
+        if request.url.path=='/api/experiment/view': return httpx.Response(200,json={'items':[]})
+        return method_fixture(request)
+    with TestClient(create_app(configured(),gpcs_transport=httpx.MockTransport(upstream))) as client:
+        answer=ask(client,message='找培养基是 YPD 的实验',pageObject=None).json()
+        assert answer['status']=='empty'
+        assert answer['experimentSearch']['coverage']=={'complete':True,'total':0,'verified':0,'hasMore':False,'nextCursor':None}
+
+
+@pytest.mark.parametrize('message', ['找温度大于30的实验', '找培养时间是5的实验'])
+def test_numeric_conditions_require_the_recorded_unit(message):
+    with TestClient(create_app(configured(),gpcs_transport=httpx.MockTransport(search_fixture))) as client:
+        answer=ask(client,message=message,pageObject=None).json()
+        assert answer['status']=='clarification' and '单位' in answer['summary']
+        assert answer['sources']==[]
+
+
+@pytest.mark.parametrize('field', ['globalEnvironment', 'environment'])
+@pytest.mark.parametrize('value_kind', ['null', 'missing', 'empty'])
+def test_discovery_condition_lists_distinguish_null_missing_and_empty(field, value_kind):
+    def upstream(request):
+        if request.url.path == '/api/experiment/view':
+            return httpx.Response(200, json={'items': [{'ID': 1, 'name': 'Condition absence'}]})
+        if request.url.path == '/api/experiment/detail/1':
+            row = {'ID': 'row-1', 'environment': []}
+            experiment = {'ID': 1, 'name': 'Condition absence', 'globalEnvironment': [], 'records': [row]}
+            target = experiment if field == 'globalEnvironment' else row
+            if value_kind == 'missing':
+                target.pop(field)
+            elif value_kind == 'null':
+                target[field] = None
+            return httpx.Response(200, json=experiment)
+        return method_fixture(request)
+    with TestClient(create_app(configured(), gpcs_transport=httpx.MockTransport(upstream))) as client:
+        response = ask(client, message='找培养基是 YPD 的实验', pageObject=None)
+        if value_kind == 'null':
+            assert response.status_code == 502
+            assert response.json()['code'] == 'upstream_invalid'
+            assert 'experimentSearch' not in response.json()
+        else:
+            assert response.status_code == 200
+            answer = response.json()
+            assert answer['status'] == 'empty'
+            assert answer['experimentSearch']['coverage']['complete'] is True
+            assert answer['experimentSearch']['coverage']['total'] == 0
