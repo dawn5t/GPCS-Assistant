@@ -73,6 +73,27 @@ class UpstreamCondition(BaseModel):
 class UpstreamExperimentMetadata(CatalogItem):
     date: str | None = None
     globalEnvironment: list[UpstreamCondition] | None = None
+    methodID: int | str | None = None
+
+
+class UpstreamReference(BaseModel):
+    model_config = ConfigDict(strict=True)
+    type: str
+    ID: str
+    namespace: str = ''
+    database: str = ''
+    link: str | None = None
+
+class UpstreamMethodStep(BaseModel):
+    model_config = ConfigDict(strict=True)
+    name: str
+    description: str
+
+class UpstreamMethod(CatalogItem):
+    date: str | None = None
+    author: str | None = None
+    operations: list[UpstreamMethodStep]
+    references: list[UpstreamReference] = Field(default_factory=list)
 
 
 UpstreamModel = TypeVar('UpstreamModel', bound=BaseModel)
@@ -159,7 +180,7 @@ class GPCS:
         parse_upstream(CatalogPage, data, '只读访问探测返回无效。')
 
     async def search_name(self, kind: EntityKind, name: str) -> NameSearch:
-        path = {'part': 'part/view', 'experiment': 'experiment/view'}[kind]
+        path = {'part': 'part/view', 'experiment': 'experiment/view', 'method': 'method/view'}[kind]
         literal = _catalog_literal(name)
         key = literal.casefold()
         matches: dict[str, CatalogMatch] = {}
@@ -225,7 +246,7 @@ class GPCS:
             raise Failure(502,'upstream_invalid','GPCS 返回格式无效。') from None
 
     async def detail(self, kind, identity, *, target_detail=False, expected_name=None, sample_id=None):
-        if kind not in ('part','experiment') or not str(identity).isdigit() or int(identity)<1:
+        if kind not in ('part','experiment','method') or not str(identity).isdigit() or int(identity)<1:
             raise Failure(422,'invalid_request','对象编号无效。')
         data = await self.read(f'{kind}/detail/{identity}', target_detail=target_detail)
         if str(data.get('ID')) != str(identity) or not isinstance(data.get('name'),str):
@@ -237,6 +258,10 @@ class GPCS:
             if sample_id is not None and not any(row.get('sampleID') == sample_id for row in data['records']):
                 raise Failure(404, 'object_not_found', '该样本已无法核对。')
         return data
+
+    async def method(self, identity: str, *, expected_name: str | None = None) -> UpstreamMethod:
+        data = await self.detail('method', identity, target_detail=True, expected_name=expected_name)
+        return parse_upstream(UpstreamMethod, data, '实验方法字段格式无效。')
 
     async def part_overview(self, identity: str, *, expected_name: str | None) -> UpstreamPartOverview:
         data = await self.detail('part', identity, target_detail=True, expected_name=expected_name)

@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, JsonValue, model_validator
 
-EntityKind = Literal['part', 'experiment']
+EntityKind = Literal['part', 'experiment', 'method']
 
 
 class Capabilities(BaseModel):
@@ -13,7 +13,7 @@ class Capabilities(BaseModel):
     scopeLabel: str = "访问范围待核实"
     accessMode: Literal["shared", "authenticated"] | None = None
     readOnly: Literal[True] = True
-    recordTypes: list[Literal["part", "experiment", "measurement"]] = Field(
+    recordTypes: list[Literal["part", "experiment", "measurement", "method"]] = Field(
         default_factory=list
     )
     available: bool = False
@@ -21,7 +21,7 @@ class Capabilities(BaseModel):
 
 class ObjectRef(BaseModel):
     model_config = {'extra': 'forbid'}
-    type: Literal['part', 'experiment']
+    type: Literal['part', 'experiment', 'method']
     id: str = Field(pattern=r'^[1-9][0-9]*$', max_length=20)
 
 class Selection(BaseModel):
@@ -39,13 +39,13 @@ class Query(BaseModel):
 
 class Source(BaseModel):
     sourceId: str
-    entityType: Literal['part','experiment']
+    entityType: Literal['part','experiment','method']
     entityId: str
     label: str
 
 class Candidate(BaseModel):
     candidateId: str
-    type: Literal['part','experiment','sample']
+    type: Literal['part','experiment','method','sample']
     id: str
     name: str
     experimentId: str | None = None

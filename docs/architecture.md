@@ -13,6 +13,7 @@
 | application/agent/QueryIntent、Planning | 从文字分别识别查询任务、明确目标和指代；声明结构化计划并通过模型补充意图 |
 | infrastructure/GPCSClient | 固定地址的 GET、目录名称分页、详情身份及字段验证、授权与读取预算 |
 | application/query/Retrieval | 从已核对字段整理概览和条件。维护关联分页、记录身份与来源 |
+| application/query/Methods | 方法标题查找、步骤与引用展示，以及实验登记的方法；执行 method_search、experiment_method 和方法详情查询，保留范围与缺失提示 |
 | application/agent/Assistant、Summary | 目标优先级、候选续查、任务调度、模型降级；组织摘要证据并核验引用 |
 | infrastructure/ModelClient | OpenAI 兼容或 Ollama 协议，按传入 schema 校验结构化响应，管理调用次数和截止时间 |
 

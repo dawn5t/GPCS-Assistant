@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     name_search_pages: int = Field(default=2, ge=1, le=5)
     name_candidate_limit: int = Field(default=8, ge=1, le=20)
     overview_note_chars: int = Field(default=240, ge=1, le=1000)
+    method_text_chars: int = Field(default=10000, ge=100, le=30000)
     response_bytes: int = Field(default=5 * 1024 * 1024, ge=1)
     evidence_chars: int = Field(default=24000, ge=1)
     gpcs_timeout: float = Field(default=15, gt=0, allow_inf_nan=False)

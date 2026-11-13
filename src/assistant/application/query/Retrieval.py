@@ -48,7 +48,7 @@ def _experiment_source(result, identity: str, name: str) -> str:
     return source
 
 
-def _literal(value) -> str:
+def literal(value) -> str:
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
     return re.sub(r'([\\`*_{}\[\]()#+.!|<>-])', r'\\\1', ' '.join(text.splitlines()).replace('&', '&amp;'))
 
@@ -57,11 +57,11 @@ def experiment_metadata(result, metadata: UpstreamExperimentMetadata, record_cou
                         conditions: bool, text_limit: int) -> None:
     identity = str(metadata.ID)
     source = _experiment_source(result, identity, metadata.name)
-    title = f'## 实验 {_literal(metadata.name)}（实验 {identity}）'
+    title = f'## 实验 {literal(metadata.name)}（实验 {identity}）'
     if not conditions:
         lines = [title, f'- 测量记录数：{record_count}']
         if metadata.date:
-            lines.insert(1, f'- 实验日期：{_literal(metadata.date)}')
+            lines.insert(1, f'- 实验日期：{literal(metadata.date)}')
         result.update(status='answer', summary='\n\n'.join(lines))
         return
 
@@ -70,9 +70,9 @@ def experiment_metadata(result, metadata: UpstreamExperimentMetadata, record_cou
     used_chars = len(lines[0])
     shown = []
     for measure in environment or []:
-        value = '未记录' if measure.value is None else _literal(measure.value)
-        unit = f' {_literal(measure.unit)}' if measure.unit else ''
-        line = f'- {_literal(measure.name)}：{value}{unit}'
+        value = '未记录' if measure.value is None else literal(measure.value)
+        unit = f' {literal(measure.unit)}' if measure.unit else ''
+        line = f'- {literal(measure.name)}：{value}{unit}'
         used_chars += len(line) + 2
         if used_chars > text_limit:
             notice(result, 'condition_limit', '仅显示本轮能展示的整体条件，完整记录可在实验详情查看。')

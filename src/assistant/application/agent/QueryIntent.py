@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from assistant.contracts.Contracts import EntityKind, ObjectRef
 
 
-DataIntent = Literal['overview', 'part_experiments', 'measurements', 'experiment_conditions', 'find']
+DataIntent = Literal['overview', 'part_experiments', 'measurements', 'experiment_conditions', 'experiment_method', 'method_search', 'find']
 QueryIntent = Literal[DataIntent, 'clarification', 'unsupported', 'conversation']
 
 
@@ -34,7 +34,8 @@ class Question:
     choice_type: Literal['sample', 'experiment'] | None = None
 
 
-ENTITY = r'元件|实验(?:数据集)?|\bpart\b|\bexperiment\b'
+METHOD_ENTITY = r'(?:实验)?方法|\bmethods?\b'
+ENTITY = rf'{METHOD_ENTITY}|元件|实验(?:数据集)?|\bpart\b|\bexperiment\b'
 QUOTED_NAME = re.compile(r'「([^」]+)」|『([^』]+)』|“([^”]+)”|"([^"\r\n]+)"')
 NUMBER_LABEL = r'(?:编号|\bID\b|\bno\.)\s*(?:为|\bis\b|[:=])?\s*'
 ID_END = r'(?![0-9A-Za-z_×+\-/]|\.[0-9])'
@@ -50,7 +51,7 @@ REVERSE_ID = re.compile(
 ENGLISH_ID_TAIL = re.compile(
     r'\s*(?:[?!.,:;，。？！：；、）)*`]|$|'
     r'(?:please|overview|information|details?|measurements?|values?|readings?|used|associated|related|'
-    r'experiments?|where|which|in\s+which|global|overall|conditions?|and|or|was|is|typically)\b|'
+    r'experiments?|steps?|where|which|in\s+which|global|overall|conditions?|and|or|was|is|typically)\b|'
     r'主要|具体|通常|能否|怎么|属于|[的号在哪有用参与是测整全条信相和及或])', re.I,
 )
 ID_WIDTH = str.maketrans('０１２３４５６７８９＃：＝', '0123456789#:=')
@@ -58,8 +59,8 @@ TYPED_NAME = re.compile(rf'(?P<kind>{ENTITY})(?:\s*(?:的?名称为|名为|叫�
 FIND_NAME = re.compile(r'名称\s*(?:中)?包含|\bnames?\s+(?:contains?|containing|includes?)\b', re.I)
 TASK_TAIL = re.compile(
     r'\s*的?\s*(?:(?:主要|通常|具体)?(?:在哪|怎么用)|(?:有)?哪些[^，。？！?]{0,8}实验|在(?:什么|哪些)实验|(?:被\s*)?用(?:在|于|过)|参与|关联|相关(?:信息|实验)|'
-    r'测了什么|测量|数值|读数|(?:整体|全局)?条件|培养基|基本信息|信息|概览|简介|是什么|什么类型|序列长度|默认(?:显示)?强度)'
-    r'|\s+(?:overview|information|details?|measurements?|values?|readings?|conditions?|used|'
+    r'步骤|测了什么|测量|数值|读数|(?:整体|全局)?条件|培养基|基本信息|信息|概览|简介|是什么|什么类型|序列长度|默认(?:显示)?强度)'
+    r'|\s+(?:steps?|overview|information|details?|measurements?|values?|readings?|conditions?|used|'
     r'participated|associated|related|global|overall)\b', re.I,
 )
 MIXED_GREETING = re.compile(r'^\s*(?:(?:你好|您好)[，,！!。\s]+|(?:hi|hello|hey)[,!\s]+)', re.I)
@@ -98,7 +99,45 @@ QUERY_WORDS = frozenset({
 })
 
 
+METHOD_OF_EXPERIMENT = re.compile(
+    r'(?:用(?:了|的)?|采用(?:了|的)?|使用(?:了|的)?|登记(?:了|的)?|关联(?:了|的)?|的)\s*'
+    r'(?:什么|哪种|哪个|哪些)?\s*(?:实验)?方法|'
+    r'\b(?:which|what)\s+(?:experimental\s+)?method\s+(?:was\s+used|did)|'
+    r'\bmethod\s+(?:of|for|used\s+in)\s+(?:this\s+)?experiment\b', re.I,
+)
+
+EXPERIMENT_ENTITY = re.compile(r'实验(?!方法)|\bexperiment\b', re.I)
+
+METHOD_DISCOVERY = re.compile(
+    r'^(?:(?:请|帮我|我想)\s*)*(?:(?:知道|了解|查找|查询|查看|查|找|列出|看看|看)\s*)?'
+    r'(?P<term>.+?)\s*(?:的\s*(?:一些|相关的?|常用的?)?|有哪些|\s+)(?:实验)?方法(?:有哪些)?$',
+    re.I,
+)
+
+ENGLISH_METHOD_DISCOVERY = re.compile(
+    r'^(?:(?:show|find|list|search for)\s+)?(?:(?:experimental\s+)?methods?\s+(?:for|about|in)\s+'
+    r'(?P<topic>.+)|(?P<keyword>.+?)\s+(?:experimental\s+)?methods)$', re.I,
+)
+
+def _method_term(question: str, intent: DataIntent | None) -> str | None:
+    if intent == 'experiment_method':
+        return None
+    if intent == 'find':
+        found = FIND_NAME.search(question)
+        if found:
+            targets = _name_targets(question, QUOTED_NAME.sub(' ', question), intent)
+            if len(targets) == 1 and targets[0].type == 'method':
+                return targets[0].name
+    match = METHOD_DISCOVERY.fullmatch(question) or ENGLISH_METHOD_DISCOVERY.fullmatch(question)
+    if not match:
+        return None
+    term = next(value for value in match.groupdict().values() if value)
+    quoted = QUOTED_NAME.fullmatch(term)
+    return _quoted_value(quoted) if quoted else term.strip(NAME_END)
+
 def entity_kind(text: str) -> EntityKind:
+    if re.fullmatch(METHOD_ENTITY, text, re.I):
+        return 'method'
     return 'part' if text.casefold() in ('元件', 'part') else 'experiment'
 
 
@@ -121,6 +160,8 @@ def _numbered_mentions(question: str) -> list[tuple[ObjectRef, re.Match[str]]]:
 
 def requested_intent(question: str) -> DataIntent | None:
     text = QUOTED_NAME.sub(' ', question)
+    if METHOD_OF_EXPERIMENT.search(text) and (EXPERIMENT_ENTITY.search(text) or re.search(r'它|该实验|这个实验', text)):
+        return 'experiment_method'
     if FIND_NAME.search(text):
         return 'find'
     if re.search(r'实验条件|(?:整体|全局)条件|\b(?:overall|global)\s+conditions?\b', text, re.I):
@@ -177,6 +218,8 @@ def _name_targets(question: str, masked: str, intent: DataIntent | None) -> list
             targets.append(NameRef(type=kind, name=name))
 
     for match in TYPED_NAME.finditer(masked):
+        if intent == 'experiment_method' and entity_kind(match['kind']) != 'experiment':
+            continue
         if any(match.start() < quoted.start() < match.end() for quoted in quotes):
             continue
         if RELATION_LABEL.search(masked[:match.start()]):
@@ -236,6 +279,9 @@ def analyze_question(question: str) -> Question:
         return Question(intent or ('overview' if bare else None), next(iter(ids.values())))
     if SAMPLE_NUMBER.search(masked.translate(ID_WIDTH)):
         raise ValueError('请给出该样本或记录所属实验的名称或编号。')
+
+    if term := _method_term(question.strip(NAME_END), intent):
+        return Question('method_search', NameRef(type='method', name=term))
 
     # Explicit names can override conversational references in the same message.
     reference = ('page' if PAGE_REFERENCE.search(masked) else

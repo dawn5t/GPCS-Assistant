@@ -16,6 +16,7 @@ from assistant.application.agent.QueryIntent import (
     ENTITY, OVERALL, QUOTED_NAME, DataIntent, NameRef, Question, analyze_question,
     entity_kind, literal_name_in,
 )
+from assistant.application.query.Methods import method_detail, method_search, experiment_method
 from assistant.application.query.Retrieval import (
     empty_result, experiment, experiment_metadata, notice, part_experiments, part_overview,
 )
@@ -144,6 +145,9 @@ class Assistant:
         intent = intent or 'overview'
         if isinstance(target, NameRef):
             try:
+                if intent == 'method_search':
+                    await method_search(gpcs, result, target.name)
+                    return result
                 obj = await self._resolve_name(gpcs, result, session, question, intent, target)
             except Failure as exc:
                 if exc.code == 'invalid_search_name':
@@ -165,7 +169,7 @@ class Assistant:
         return result
 
     async def _resolve_name(self, gpcs, result, session, question, intent: DataIntent, target: NameRef) -> SessionObject | None:
-        kind = target.type or ('part' if intent == 'part_experiments' else None)
+        kind = target.type or {'part_experiments': 'part', 'experiment_method': 'experiment'}.get(intent)
         if kind == 'experiment' and intent == 'part_experiments':
             result.update(status='clarification', summary='你想查哪个元件用在了实验里？请发元件名称或编号。')
             return None
@@ -223,7 +227,7 @@ class Assistant:
 
     async def _retrieve(self, gpcs, model, result, session, page, obj, question, intent: DataIntent, *, candidate=False):
         kind = obj['type']
-        if intent == 'find' or (intent == 'part_experiments' and kind != 'part'):
+        if intent == 'find' or (intent == 'part_experiments' and kind != 'part') or (intent == 'experiment_method' and kind not in ('experiment', 'sample')):
             result.update(status='clarification', summary='请说明要查的元件或实验名称，以及想看哪些数据。')
             return
         try:
@@ -235,7 +239,7 @@ class Assistant:
             if candidate or 'name' in obj:
                 result.update(status='clarification', summary='匹配对象已有变化，请重新按名称或编号查询。')
             else:
-                label = {'part': '元件', 'experiment': '实验', 'sample': '样本'}[kind]
+                label = {'part': '元件', 'experiment': '实验', 'sample': '样本', 'method': '方法'}[kind]
                 result.update(status='empty', summary=f"当前范围内未找到{label} {obj['id']}。")
             return
 
@@ -248,6 +252,12 @@ class Assistant:
     async def _retrieve_evidence(self, gpcs, model, result, obj: SessionObject, question: str,
                                  intent: DataIntent) -> list[SessionObject]:
         kind = obj['type']
+        if intent == 'experiment_method':
+            await experiment_method(gpcs, result, obj.get('experimentId', obj['id']), expected_name=obj.get('name') if kind == 'experiment' else None)
+            return []
+        if kind == 'method':
+            await method_detail(gpcs, result, obj['id'], expected_name=obj.get('name'))
+            return []
         if kind == 'part' and intent == 'overview':
             part = await gpcs.part_overview(obj['id'], expected_name=obj.get('name'))
             part_overview(result, part, self.config.overview_note_chars)
