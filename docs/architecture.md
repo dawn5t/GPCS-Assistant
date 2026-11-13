@@ -51,3 +51,7 @@ History 直接使用标准库 sqlite3，不引入 ORM 或外部缓存。SQLite �
 原生实验查询支持明确宿主并集及最多三项组合条件，使用 API 批量证据逐页浏览；条件保留原始单位和各自的作用层级。Pagination 校验 generation、总数、顺序及累计数量，登记方法的读取覆盖独立记录。Conversation 中 PendingPage 保存最新随机续页令牌及原问题、筛选条件、上游游标、generation、累计数量和首轮 requestId（queryId），绑定活动会话的所有者及共享范围。过期、重启或撤权使令牌失效；续页版本变化要求重新查询，不静默降级。
 
 旧 API 首轮返回 404/503 时，仅适用的单项查询回退有界发现；组合查询不可用时明确报错。泛称宿主先有界查找并提示具体范围。旧接口发现最多10次GET、最多8个背景，核对详情及方法与发现共享每轮20次GET；回退返回部分覆盖，数量未知保持null。每页 Answer 独立归档并按来源重核权限；Web 仅按 queryId 合并展示与去重，不改写原始归档轮次。
+
+
+可见字段由agent/Fields识别明确元数据筛选、query/Fields读取和组织字段展示；Assistant只调度。GPCSClient负责目录/结构关系/原件响应校验，originals使用明确公共字段白名单。
+visibleFields仅持有当前分段的结构值或明确标记的文本/JSON原文片段，结构分段可按offset重建；已知record/property/sourceFile嵌套字段由infrastructure/VisibleData声明类型并剔除内部扩展，公开feature qualifiers开放字段保留；不增加持久缓存或哈希。新的calibration来源进入既有逐对象历史和缓存授权核验。

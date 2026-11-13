@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     overview_note_chars: int = Field(default=240, ge=1, le=1000)
     host_context_limit: int = Field(default=8, ge=1, le=20)
     discovery_http_limit: int = Field(default=10, ge=1, le=20)
+    visible_text_chars: int = Field(default=10000, ge=100, le=30000)
     method_text_chars: int = Field(default=10000, ge=100, le=30000)
     response_bytes: int = Field(default=5 * 1024 * 1024, ge=1)
     evidence_chars: int = Field(default=24000, ge=1)

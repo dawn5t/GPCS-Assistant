@@ -184,4 +184,19 @@ GET capabilities 失败响应的 requestId 可为 null；POST 的 requestId 使�
 
 以上初始数值均作为具名配置集中管理，实际配置随运行记录保存，后续调整保留原因与测量依据。
 
-每个上游响应最多 5 MiB，送入模型的证据 JSON 最多 24000 个字符，按完整记录裁剪并给出覆盖提示。元件整段序列和原始附件按需另行设计。服务日志保留请求编号、范围标识、状态、耗时和读取数量，凭据及完整实验内容不进入默认日志。
+每个上游响应最多 5 MiB，送入模型的证据 JSON 最多 24000 个字符，按完整记录裁剪并给出覆盖提示。元件长序列已支持按段读取；原件公共元数据与现有授权下载入口已接入，原附件内容解析和全文检索尚未实现。服务日志保留请求编号、范围标识、状态、耗时和读取数量，凭据及完整实验内容不进入默认日志。
+
+
+### 可见字段读取
+
+明确对象后可询问序列、标注、区段、备注、属性、引用、结构、作者、日期、分布、记录原值、原件或结构关联。
+`visibleFields` 保存 `entityType/entityId/fields/page/pageCount`；fields中的state区分present、missing和null，value保留API实际JSON值，包含0。
+显示字段按visible_text_chars分段，可用同一对象与字段加“第2段”读取；结构关系使用“第2页”。响应仅保存当前段值。长字符串representation=text-fragment；长结构为json-fragment，offset/totalCharacters注明原序列化字符范围，可顺序拼接后解析。常规字段representation=value保留原类型。
+
+元件字段来自part/detail，属性包含原测量与条件、校准及参考编号；原件通过part/{ID}/originals取白名单元数据，私有路径不返回。
+背景结构及引用来自context/detail，结构关联经relationships读取。实验原测量/分布以记录ID保留，可用“记录原值，记录ID=r1”定位。
+校准来源类型为calibration，由现有Web校准预览读取，不能拼接不存在的独立页面。方法长正文可用“步骤原文”分段。
+
+目录显式筛选语法如“查找功能为CDS的元件”、“查找作者包含Lab的方法”，支持现有目录的名称/编号/功能/序列/类型/宿主/日期/作者白名单。
+每页使用候选限额，逐项核对实际字段；部分页明确范围，不宣称全库完整。可指定“第2页”，页间变动需重新查询。
+方法步骤正文搜索如“查找步骤包含酵母的方法”优先调用method/search，可追加“第2页”。服务端从第一页沿游标读取到所需页，校验同一generation并复核每个方法详情及命中步骤；methodSearch含page/pageSize/total/hasMore/generation，409提示重查。旧API无此接口时仅第一页有界回读，未完成全部目录则partial。

@@ -18,6 +18,8 @@ from assistant.application.agent.QueryIntent import (
     ENTITY, OVERALL, QUOTED_NAME, DataIntent, NameRef, Question, analyze_question,
     entity_kind, literal_name_in,
 )
+from assistant.application.query.Fields import requested_fields, visible_fields, method_body_search, catalog_fields
+from assistant.application.agent.Fields import catalog_filter, method_body_term
 from assistant.application.query.Methods import method_detail, method_search, experiment_method
 from assistant.application.query.Retrieval import (
     empty_result, experiment, experiment_metadata, literal, notice, part_experiments, part_overview,
@@ -118,6 +120,14 @@ class Assistant:
             result.update(status='answer', summary=CHAT_REPLIES[dialogue][:self.config.chat_reply_chars])
             return result
         try:
+            metadata_filter = catalog_filter(question)
+            if metadata_filter:
+                await catalog_fields(gpcs, result, metadata_filter)
+                return result
+            body_term = method_body_term(question)
+            if body_term:
+                await method_body_search(gpcs, result, *body_term)
+                return result
             discovery = analyze_experiment_search(question)
             if discovery is not None:
                 await search_page(gpcs, result, discovery, session, body)
@@ -262,6 +272,10 @@ class Assistant:
     async def _retrieve_evidence(self, gpcs, model, result, obj: SessionObject, question: str,
                                  intent: DataIntent) -> list[SessionObject]:
         kind = obj['type']
+        fields = requested_fields(question, kind)
+        if fields:
+            await visible_fields(gpcs, result, obj, question, fields)
+            return []
         if intent == 'experiment_method':
             await experiment_method(gpcs, result, obj.get('experimentId', obj['id']), expected_name=obj.get('name') if kind == 'experiment' else None)
             return []

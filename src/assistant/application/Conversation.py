@@ -12,7 +12,7 @@ from uuid import uuid4
 from assistant.contracts.Failure import Failure
 
 class SessionObject(TypedDict):
-    type: Literal['part','experiment','method','context','sample']
+    type: Literal['part','experiment','method','context','calibration','sample']
     id: str
     name: NotRequired[str]
     experimentId: NotRequired[str]

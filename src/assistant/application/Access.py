@@ -5,7 +5,7 @@ from assistant.contracts.Failure import Failure
 def capabilities(config):
     if config.access_mode == 'shared' and config.scope_confirmed and config.scope_key and config.gpcs_url:
         return Capabilities(scopeKey=config.scope_key, scopeLabel=config.scope_label,
-                            accessMode='shared', recordTypes=['part','experiment','measurement','method','context'],
+                            accessMode='shared', recordTypes=['part','experiment','measurement','method','context','calibration'],
                             available=True, reasonCode=None)
     return Capabilities(accessMode=config.access_mode)
 

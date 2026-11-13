@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, JsonValue, model_validator
 
-EntityKind = Literal['part', 'experiment', 'method', 'context']
+EntityKind = Literal['part', 'experiment', 'method', 'context', 'calibration']
 
 
 class Capabilities(BaseModel):
@@ -13,7 +13,7 @@ class Capabilities(BaseModel):
     scopeLabel: str = "访问范围待核实"
     accessMode: Literal["shared", "authenticated"] | None = None
     readOnly: Literal[True] = True
-    recordTypes: list[Literal["part", "experiment", "measurement", "method", "context"]] = Field(
+    recordTypes: list[Literal["part", "experiment", "measurement", "method", "context", "calibration"]] = Field(
         default_factory=list
     )
     available: bool = False
@@ -21,7 +21,7 @@ class Capabilities(BaseModel):
 
 class ObjectRef(BaseModel):
     model_config = {'extra': 'forbid'}
-    type: Literal['part', 'experiment', 'method', 'context']
+    type: Literal['part', 'experiment', 'method', 'context', 'calibration']
     id: str = Field(pattern=r'^[1-9][0-9]*$', max_length=20)
 
 class Selection(BaseModel):
@@ -46,13 +46,13 @@ class Query(BaseModel):
 
 class Source(BaseModel):
     sourceId: str
-    entityType: Literal['part','experiment','method','context']
+    entityType: Literal['part','experiment','method','context','calibration']
     entityId: str
     label: str
 
 class Candidate(BaseModel):
     candidateId: str
-    type: Literal['part','experiment','method','context','sample']
+    type: Literal['part','experiment','method','context','calibration','sample']
     id: str
     name: str
     experimentId: str | None = None
@@ -170,6 +170,31 @@ class MethodCoverage(BaseModel):
     complete: bool
 
 
+class MethodSearchCoverage(BaseModel):
+    page: int
+    pageSize: int
+    total: int
+    hasMore: bool
+    generation: str
+
+
+class VisibleField(BaseModel):
+    name: str
+    value: JsonValue = None
+    state: Literal['present', 'missing', 'null']
+    representation: Literal['value', 'text-fragment', 'json-fragment'] = 'value'
+    offset: int | None = None
+    totalCharacters: int | None = None
+
+
+class VisibleFields(BaseModel):
+    entityType: EntityKind
+    entityId: str
+    fields: list[VisibleField]
+    page: int
+    pageCount: int
+
+
 class Answer(BaseModel):
     requestId: str
     conversationId: str
@@ -185,6 +210,8 @@ class Answer(BaseModel):
     partExperiments: PartExperimentsAnswer | None = None
     partOverview: PartOverview | None = None
     experimentSearch: ExperimentSearchResult | None = None
+    visibleFields: VisibleFields | None = None
+    methodSearch: MethodSearchCoverage | None = None
     presentation: Literal['text', 'measurements'] = 'text'
 
     @model_validator(mode='after')

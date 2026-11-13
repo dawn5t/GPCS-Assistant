@@ -11,6 +11,20 @@ from assistant.contracts.Failure import Failure
 from assistant.contracts.Contracts import EntityKind, StrengthSelectionOutcome, StrengthValue
 from assistant.Settings import Settings
 
+class OriginalFile(BaseModel):
+    model_config = ConfigDict(strict=True)
+    uploadID: str
+    filename: str
+    format: str
+    size: int = Field(ge=0)
+    sha256: str
+    uploadedAt: str | None = None
+
+
+class OriginalFiles(BaseModel):
+    items: list[OriginalFile]
+
+
 class UpstreamRecord(BaseModel):
     model_config = ConfigDict(strict=True)
     ID: str | None = None
@@ -189,6 +203,48 @@ class UpstreamRelationshipPage(BaseModel):
     items: list[UpstreamRelationship]
     pagination: UpstreamPagination
 
+class StructuralPart(BaseModel):
+    model_config = ConfigDict(strict=True)
+    partID: int | str
+    partName: str | None
+    missing: list[str]
+
+
+class StructuralContext(BaseModel):
+    model_config = ConfigDict(strict=True)
+    contextID: int | str
+    contextName: str
+    missing: list[str]
+
+
+class UpstreamStructuralPage(BaseModel):
+    entityType: EntityKind
+    entityID: int | str
+    kind: str
+    indexVersion: str
+    partial: bool
+    items: list[StructuralPart | StructuralContext]
+    pagination: UpstreamPagination
+
+
+class MethodSearchStep(UpstreamMethodStep):
+    index: int = Field(ge=1)
+
+
+class MethodSearchItem(BaseModel):
+    methodId: int | str
+    name: str
+    steps: list[MethodSearchStep]
+
+
+class MethodSearchPage(BaseModel):
+    items: list[MethodSearchItem]
+    total: int = Field(ge=0)
+    hasMore: bool
+    nextCursor: str | None
+    generation: str
+
+
 class GPCS:
     def __init__(self, config: Settings, transport: httpx.AsyncBaseTransport | None = None,
                  semaphore: asyncio.Semaphore | None = None, *, http_limit: int | None = None,
@@ -252,7 +308,7 @@ class GPCS:
         parse_upstream(CatalogPage, data, '只读访问探测返回无效。')
 
     async def search_name(self, kind: EntityKind, name: str) -> NameSearch:
-        path = {'part': 'part/view', 'experiment': 'experiment/view', 'method': 'method/view', 'context': 'context/view'}[kind]
+        path = {'part': 'part/view', 'experiment': 'experiment/view', 'method': 'method/view', 'context': 'context/view', 'calibration': 'calibration/view'}[kind]
         literal = _catalog_literal(name)
         key = literal.casefold()
         matches: dict[str, CatalogMatch] = {}
@@ -296,6 +352,8 @@ class GPCS:
                         raise Failure(409, 'search_changed', '实验数据已有变化，请从第一页重新查询。')
                     if response.status_code == 422 and path == 'experiment/search':
                         raise Failure(422, 'invalid_search', '实验筛选或续页条件无效，请重新提问。')
+                    if path == 'method/search' and response.status_code == 409:
+                        raise Failure(409, 'index_changed', '方法数据已有变化，请从第一页重新查询。')
                     if response.status_code == 404:
                         if target_detail:
                             raise Failure(404, 'object_not_found', '当前范围内未找到该对象。')
@@ -312,7 +370,8 @@ class GPCS:
                     if not isinstance(result,dict):
                         raise ValueError()
                     if path.endswith('/relationships'):
-                        UpstreamRelationshipPage.model_validate(result)
+                        schema = UpstreamStructuralPage if (params or {}).get('kind') in ('structural-parts', 'structural-contexts') else UpstreamRelationshipPage
+                        schema.model_validate(result)
                     return result
         except httpx.TimeoutException:
             raise Failure(504,'query_timeout','GPCS 请求超时。') from None
@@ -322,7 +381,7 @@ class GPCS:
             raise Failure(502,'upstream_invalid','GPCS 返回格式无效。') from None
 
     async def detail(self, kind, identity, *, target_detail=False, expected_name=None, sample_id=None):
-        if kind not in ('part','experiment','method','context') or not str(identity).isdigit() or int(identity)<1:
+        if kind not in ('part','experiment','method','context','calibration') or not str(identity).isdigit() or int(identity)<1:
             raise Failure(422,'invalid_request','对象编号无效。')
         data = await self.read(f'{kind}/detail/{identity}', target_detail=target_detail)
         if str(data.get('ID')) != str(identity) or not isinstance(data.get('name'),str):
@@ -345,6 +404,41 @@ class GPCS:
         if len(rows) > self.config.page_size or any(not re.fullmatch(r'[1-9][0-9]{0,19}', str(row.ID)) for row in rows):
             raise Failure(502, 'upstream_invalid', '实验目录身份无法核对。')
         return rows
+
+    async def catalog_page(self, kind: EntityKind, page: int, filter: str = '', *, page_size: int | None = None) -> list[CatalogItem]:
+        page_size = page_size or self.config.page_size
+        data = await self.read(f'{kind}/view', {'pageIndex': page, 'pageSize': page_size, 'filter': filter})
+        rows = parse_upstream(CatalogPage, data, '目录格式无效。').items
+        if len(rows) > page_size or any(not re.fullmatch(r'[1-9][0-9]{0,19}', str(row.ID)) for row in rows):
+            raise Failure(502, 'upstream_invalid', '目录编号或页长无效。')
+        return rows
+
+    async def structural_page(self, kind: EntityKind, identity: str, page: int) -> UpstreamStructuralPage:
+        relation = {'part': 'structural-contexts', 'context': 'structural-parts'}[kind]
+        data = await self.read(f'{kind}/{identity}/relationships', {'kind': relation, 'page': page, 'pageSize': self.config.page_size}, target_detail=True)
+        result = parse_upstream(UpstreamStructuralPage, data, '结构关系格式无效。')
+        if result.entityType != kind or str(result.entityID) != identity or result.kind != relation or result.pagination.page != page or result.pagination.pageSize != self.config.page_size:
+            raise Failure(502, 'upstream_invalid', '结构关系身份或页码无法核对。')
+        expected = StructuralContext if kind == 'part' else StructuralPart
+        for item in result.items:
+            identity_value = item.contextID if isinstance(item, StructuralContext) else item.partID
+            if not isinstance(item, expected) or not re.fullmatch(r'[1-9][0-9]{0,19}', str(identity_value)):
+                raise Failure(502, 'upstream_invalid', '结构关系条目无法核对。')
+        return result
+
+    async def method_search(self, term: str, cursor: str | None = None) -> MethodSearchPage:
+        params = {'text': term, 'pageSize': self.config.name_candidate_limit}
+        if cursor:
+            params['cursor'] = cursor
+        data = await self.read('method/search', params, target_detail=True)
+        page = parse_upstream(MethodSearchPage, data, '方法搜索返回格式无效。')
+        if any(not re.fullmatch(r'[1-9][0-9]{0,19}', str(item.methodId)) for item in page.items) or len(page.items) > self.config.name_candidate_limit or page.hasMore != bool(page.nextCursor) or not page.generation:
+            raise Failure(502, 'upstream_invalid', '方法搜索分页无法核对。')
+        return page
+
+    async def originals(self, identity: str) -> OriginalFiles:
+        data = await self.read(f'part/{identity}/originals', target_detail=True)
+        return parse_upstream(OriginalFiles, data, '原件元数据格式无效。')
 
     async def method(self, identity: str, *, expected_name: str | None = None) -> UpstreamMethod:
         data = await self.detail('method', identity, target_detail=True, expected_name=expected_name)

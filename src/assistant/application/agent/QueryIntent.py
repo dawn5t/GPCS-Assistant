@@ -36,7 +36,7 @@ class Question:
 
 METHOD_ENTITY = r'(?:实验)?方法|\bmethods?\b'
 CONTEXT_ENTITY = r'(?:遗传|生物)背景|\bcontext\b'
-ENTITY = rf'{METHOD_ENTITY}|{CONTEXT_ENTITY}|元件|实验(?:数据集)?|\bpart\b|\bexperiment\b'
+ENTITY = rf'校准|\bcalibration\b|{METHOD_ENTITY}|{CONTEXT_ENTITY}|元件|实验(?:数据集)?|\bpart\b|\bexperiment\b'
 QUOTED_NAME = re.compile(r'「([^」]+)」|『([^』]+)』|“([^”]+)”|"([^"\r\n]+)"')
 NUMBER_LABEL = r'(?:编号|\bID\b|\bno\.)\s*(?:为|\bis\b|[:=])?\s*'
 ID_END = r'(?![0-9A-Za-z_×+\-/]|\.[0-9])'
@@ -53,14 +53,14 @@ ENGLISH_ID_TAIL = re.compile(
     r'\s*(?:[?!.,:;，。？！：；、）)*`]|$|'
     r'(?:please|overview|information|details?|measurements?|values?|readings?|used|associated|related|'
     r'experiments?|steps?|where|which|in\s+which|global|overall|conditions?|and|or|was|is|typically)\b|'
-    r'主要|具体|通常|能否|怎么|属于|[的号在哪有用参与是测整全条信相和及或])', re.I,
+    r'主要|具体|通常|能否|怎么|属于|[的号在哪有用参与是测整全条信相和及或序标备属引作日结宿原])', re.I,
 )
 ID_WIDTH = str.maketrans('０１２３４５６７８９＃：＝', '0123456789#:=')
 TYPED_NAME = re.compile(rf'(?P<kind>{ENTITY})(?:\s*(?:的?名称为|名为|叫做?))?\s*', re.I)
 FIND_NAME = re.compile(r'名称\s*(?:中)?包含|\bnames?\s+(?:contains?|containing|includes?)\b', re.I)
 TASK_TAIL = re.compile(
     r'\s*的?\s*(?:(?:主要|通常|具体)?(?:在哪|怎么用)|(?:有)?哪些[^，。？！?]{0,8}实验|在(?:什么|哪些)实验|(?:被\s*)?用(?:在|于|过)|参与|关联|相关(?:信息|实验)|'
-    r'步骤|测了什么|测量|数值|读数|(?:整体|全局)?条件|培养基|基本信息|信息|概览|简介|是什么|什么类型|序列长度|默认(?:显示)?强度)'
+    r'步骤|测了什么|测量|数值|读数|(?:整体|全局)?条件|培养基|基本信息|信息|概览|简介|是什么|什么类型|序列长度|序列|标注|区段|备注|属性|引用|作者|日期|结构|宿主|起始位点|原件|默认(?:显示)?强度)'
     r'|\s+(?:steps?|overview|information|details?|measurements?|values?|readings?|conditions?|used|'
     r'participated|associated|related|global|overall)\b', re.I,
 )
@@ -137,6 +137,8 @@ def _method_term(question: str, intent: DataIntent | None) -> str | None:
     return quoted_value(quoted) if quoted else term.strip(NAME_END)
 
 def entity_kind(text: str) -> EntityKind:
+    if text.casefold() in ('校准', 'calibration'):
+        return 'calibration'
     if re.fullmatch(CONTEXT_ENTITY, text, re.I):
         return 'context'
     if re.fullmatch(METHOD_ENTITY, text, re.I):
