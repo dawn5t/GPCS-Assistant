@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from assistant.contracts.Contracts import EntityKind, ObjectRef
+from assistant.application.agent.Request import query_text
 
 
 DataIntent = Literal['overview', 'part_experiments', 'measurements', 'experiment_conditions', 'experiment_method', 'method_search', 'find']
@@ -103,7 +104,7 @@ QUERY_WORDS = frozenset({
 METHOD_OF_EXPERIMENT = re.compile(
     r'(?:用(?:了|的)?|采用(?:了|的)?|使用(?:了|的)?|登记(?:了|的)?|关联(?:了|的)?|的)\s*'
     r'(?:什么|哪种|哪个|哪些)?\s*(?:实验)?方法|'
-    r'\b(?:which|what)\s+(?:experimental\s+)?method\s+(?:was\s+used|did)|'
+    r'\b(?:which|what)\s+(?:experimental\s+)?method\s+(?:(?:was|is)\s+(?:used|registered)|did)|'
     r'\bmethod\s+(?:of|for|used\s+in)\s+(?:this\s+)?experiment\b', re.I,
 )
 
@@ -172,7 +173,7 @@ def requested_intent(question: str) -> DataIntent | None:
     if re.search(r'实验条件|(?:整体|全局)条件|\b(?:overall|global)\s+conditions?\b', text, re.I):
         return 'experiment_conditions'
     if re.search(r'(?:哪些|哪几个|哪几项|什么)[^，。？！?]{0,8}实验|在哪(?:个|些)?实验|关联(?:的)?实验|相关(?:的)?实验|'
-                 r'\bwhich\s+experiments?\b|\b(?:associated|related)\s+experiments?\b', text, re.I):
+                 r'\bwhich\s+experiments?\b|\b(?:associated|related)\s+experiments?\b|\bexperiments?\s+(?:associated|related)\b', text, re.I):
         return 'part_experiments'
     if re.search(r'的测量|测量值|测量数据|测了什么|数值|读数|\b(?:measurements?|values?|readings?)\b|\bwhat\s+was\s+measured\b|'
                  r'(?:测量|记录)[^，。？！?]{0,2}(?:条件|环境)|查看测量|看测量|测量(?:呢|吧)?[？?。!！]?$', text, re.I):
@@ -241,11 +242,17 @@ def _name_targets(question: str, masked: str, intent: DataIntent | None) -> list
     relation = RELATION_SUBJECT.match(question) if intent == 'part_experiments' else None
     if relation:
         name = _name_prefix(question[relation.end():])
+        if name.casefold() in ('the', 'a', 'an'):
+            return []
         return [NameRef(type='part', name=name)] if name else []
 
     prefix = LOOKUP_PREFIX.match(question)
     remainder = question[prefix.end():] if prefix else question
     name = _name_prefix(remainder)
+    if re.fullmatch(r'(?:which|what)\s+method\s+(?:(?:was|is)\s+)?(?:used|registered)?\s*(?:in|for)?\s*(?:the)?', remainder.strip(NAME_END), re.I):
+        return []
+    if re.fullmatch(r'which\s+experiments?\s+(?:are\s+)?(?:associated|related)\s+(?:with|to)\s+(?:the)?', remainder.strip(NAME_END), re.I):
+        return []
     if name and (prefix or (intent and name != remainder.strip(NAME_END))):
         return [NameRef(name=name)]
     if re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_+×.\-]*', name) and not ONLY_NUMBER.fullmatch(name):
@@ -263,7 +270,7 @@ def _bare_name(question: str, target: NameRef) -> bool:
 
 
 def analyze_question(question: str) -> Question:
-    question = MIXED_GREETING.sub('', question)
+    question = query_text(MIXED_GREETING.sub('', question))
     without_quotes = QUOTED_NAME.sub(lambda match: ' ' * len(match[0]), question)
     masked = without_quotes.strip(NAME_END)
     intent = requested_intent(question)
@@ -303,6 +310,16 @@ def analyze_question(question: str) -> Question:
                 name_text = name_text[:match.start()] + ' ' * len(match[0]) + name_text[match.end():]
     name_masked = QUOTED_NAME.sub(lambda match: ' ' * len(match[0]), name_text)
     choice_text = name_masked.strip(NAME_END)
+    # With the referenced object removed, these phrases contain only the task.
+    # Explicit typed names and quoted names still take the normal extraction path.
+    if reference and not QUOTED_NAME.search(name_text):
+        task = re.sub(r'^(?:please\s+)?(?:(?:tell me|show|list)\s+)?', '', choice_text, flags=re.I)
+        if re.fullmatch(
+            r'(?:which\s+)?experiments?\s+(?:(?:are|were)\s+)?(?:used|use|associated with|related to)\s*(?:the)?'
+            r'|(?:which|what)\s+(?:experimental\s+)?method\s+(?:was|is)\s+(?:used|registered)\s*(?:in|for)?\s*(?:the)?',
+            task, re.I,
+        ):
+            return Question(intent, reference=reference, reference_type=reference_type)
     if re.fullmatch(r'(?:的?有?(?:哪(?:个|些)|什么)样本|which samples?)', choice_text, re.I):
         return Question(intent, reference=reference or 'context', reference_type=reference_type, choice_type='sample')
     if re.fullmatch(r'(?:的?有?哪(?:个|些)实验|which experiments?)', choice_text, re.I):
