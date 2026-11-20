@@ -6,6 +6,8 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from assistant.contracts.Failure import Failure
+from assistant.application.Reply import QueryError, ReplyOptions, reply_options, text, error_message
+from assistant.application.agent.Request import query_text
 from assistant.contracts.Contracts import ObjectRef
 from assistant.application.Conversation import PendingChoice, Session, SessionObject
 from assistant.infrastructure.GPCSClient import CatalogMatch, GPCS
@@ -36,11 +38,7 @@ DIALOGUE = {
     '谢谢': 'thanks', '谢谢你': 'thanks', 'thanks': 'thanks', 'thank you': 'thanks',
     '你是谁': 'help', '你能做什么': 'help', 'what can you do': 'help',
 }
-CHAT_REPLIES = {
-    'greeting': '你好！你可以直接发 GPCS 元件或实验的名称、编号，查询概览、关联实验和测量数据。',
-    'thanks': '不客气！需要时可以继续询问 GPCS 中的元件、实验和测量数据。',
-    'help': '我是 GPCS 科研助手，可以按名称或编号检索元件、实验和测量数据，并整理已核实的查询结果。',
-}
+
 
 
 def _reference(hints: Question, page: SessionObject | None, session: Session) -> SessionObject | None:
@@ -66,8 +64,10 @@ def _reference(hints: Question, page: SessionObject | None, session: Session) ->
 
 def _offer(result, session: Session, question: str, intent: DataIntent, objects: list[SessionObject]) -> None:
     pending = PendingChoice(question, intent, {str(uuid4()): obj for obj in objects})
+    pending.reply = ReplyOptions(language=result['answerLanguage'], style=result['responseStyle'],
+                                 methodContent=reply_options(question).methodContent)
     session.pending = pending
-    result.update(status='clarification', summary='请选择要查询的对象。')
+    result.update(status='clarification', summary=text(result['answerLanguage'], 'choose'))
     for key, obj in pending.candidates.items():
         result['candidates'].append(dict(candidateId=key, type=obj['type'], id=obj['id'],
                                          name=obj.get('name', obj['id']), experimentId=obj.get('experimentId'),
@@ -92,7 +92,16 @@ class Assistant:
         self.gpcs_semaphore=asyncio.Semaphore(config.gpcs_concurrency)
 
     async def execute(self, body, cid, session: Session, *, gpcs=None):
+        options = reply_options(body.message, body.locale)
+        if body.selection and session.pending:
+            options = session.pending.reply
+        elif body.pageCursor and session.pending_page:
+            options = session.pending_page.reply
         result = empty_result(body, cid)
+        result.update(answerLanguage=options.language, responseStyle=options.style)
+        if options.clarification:
+            result.update(status='clarification', summary=text(options.language, options.clarification))
+            return result
         page: SessionObject | None = {'type': body.pageObject.type, 'id': body.pageObject.id} if body.pageObject else None
         gpcs = gpcs or GPCS(self.config, self.gpcs_transport, self.gpcs_semaphore)
         model = Model(self.config, self.model_transport, gpcs.deadline, request_id=body.requestId)
@@ -111,33 +120,34 @@ class Assistant:
 
         session.pending = None
         question = body.message
+        retrieval_question = query_text(question)
         # The protocol client also enforces the read-only boundary independently of wording.
         if UNSUPPORTED.search(QUOTED_NAME.sub(' ', question)):
-            result.update(status='unsupported', summary='当前支持 GPCS 只读查询，包括元件概览、关联实验、测量值和条件。')
+            result.update(status='unsupported', summary=text(result['answerLanguage'], 'readonly'))
             return result
-        dialogue = DIALOGUE.get(question.strip().casefold().rstrip('!?！？。.,，;；').strip())
+        dialogue = DIALOGUE.get(retrieval_question.strip().casefold().rstrip('!?！？。.,，;；').strip())
         if dialogue:
-            result.update(status='answer', summary=CHAT_REPLIES[dialogue][:self.config.chat_reply_chars])
+            result.update(status='answer', summary=text(options.language, dialogue)[:self.config.chat_reply_chars])
             return result
         try:
-            metadata_filter = catalog_filter(question)
+            metadata_filter = catalog_filter(retrieval_question)
             if metadata_filter:
                 await catalog_fields(gpcs, result, metadata_filter)
                 return result
-            body_term = method_body_term(question)
+            body_term = method_body_term(retrieval_question)
             if body_term:
                 await method_body_search(gpcs, result, *body_term)
                 return result
-            discovery = analyze_experiment_search(question)
+            discovery = analyze_experiment_search(retrieval_question)
             if discovery is not None:
                 await search_page(gpcs, result, discovery, session, body)
                 return result
             hints = analyze_question(question)
         except ValidationError:
-            result.update(status='clarification', summary='请提供 200 字符以内的名称，或带类型的对象编号。')
+            result.update(status='clarification', summary=text(result['answerLanguage'], 'name_limit'))
             return result
-        except ValueError as exc:
-            result.update(status='clarification', summary=str(exc))
+        except QueryError as exc:
+            result.update(status='clarification', summary=text(options.language, exc.code))
             return result
 
         target, intent = hints.target, hints.intent
@@ -148,7 +158,7 @@ class Assistant:
         if intent is None or (target is None and obj is None):
             proposal = await plan(model, question, obj)
             if proposal and proposal.intent == 'unsupported':
-                result.update(status='unsupported', summary='当前支持 GPCS 只读查询，包括元件概览、关联实验、测量值和条件。')
+                result.update(status='unsupported', summary=text(result['answerLanguage'], 'readonly'))
                 return result
             if proposal and proposal.intent not in ('clarification', 'conversation'):
                 proposed = proposal.target
@@ -171,9 +181,9 @@ class Assistant:
                 obj = await self._resolve_name(gpcs, result, session, question, intent, target)
             except Failure as exc:
                 if exc.code == 'invalid_search_name':
-                    result.update(status='clarification', summary=exc.message)
+                    result.update(status='clarification', summary=error_message(exc.code, exc.message, options.language))
                 elif exc.code == 'object_not_found':
-                    result.update(status='clarification', summary='匹配对象已有变化，请重新按名称或编号查询。')
+                    result.update(status='clarification', summary=text(result['answerLanguage'], 'match_changed'))
                 else:
                     raise
                 return result
@@ -182,7 +192,7 @@ class Assistant:
         elif isinstance(target, ObjectRef):
             obj = {'type': target.type, 'id': target.id}
         if obj is None:
-            result.update(status='clarification', summary='你想查哪个 GPCS 元件或实验？可以发名称或带类型的编号。')
+            result.update(status='clarification', summary=text(result['answerLanguage'], 'target'))
             return result
 
         await self._retrieve(gpcs, model, result, session, page, obj, question, intent)
@@ -191,7 +201,7 @@ class Assistant:
     async def _resolve_name(self, gpcs, result, session, question, intent: DataIntent, target: NameRef) -> SessionObject | None:
         kind = target.type or {'part_experiments': 'part', 'experiment_method': 'experiment'}.get(intent)
         if kind == 'experiment' and intent == 'part_experiments':
-            result.update(status='clarification', summary='你想查哪个元件用在了实验里？请发元件名称或编号。')
+            result.update(status='clarification', summary=text(result['answerLanguage'], 'part_target'))
             return None
         matches: list[CatalogMatch] = []
         complete = True
@@ -211,9 +221,9 @@ class Assistant:
         limit = self.config.name_candidate_limit
         partial = not complete or len(matches) > limit
         if partial:
-            notice(result, 'name_search_partial', '只显示本轮已核对的匹配。可输入完整名称或带类型的编号缩小范围。')
+            notice(result, 'name_search_partial', text(result['answerLanguage'], 'name_partial'))
         if not matches:
-            result.update(status='clarification' if partial else 'empty', summary='当前查找范围内未找到匹配名称。')
+            result.update(status='clarification' if partial else 'empty', summary=text(result['answerLanguage'], 'name_empty'))
             return None
         matches.sort(key=lambda match: (match.name.strip().casefold() != key, match.kind != 'part', int(match.id)))
         objects = [_catalog_object(match) for match in matches[:limit]]
@@ -225,7 +235,7 @@ class Assistant:
     async def _offer_related(self, gpcs, result, session, question, choice_type, obj):
         candidates = [item for item in session.related if item['type'] == choice_type] if obj and obj == session.current else []
         if not candidates:
-            result.update(status='clarification', summary='请先按名称或编号查询包含该样本或实验的记录。')
+            result.update(status='clarification', summary=text(result['answerLanguage'], 'related_first'))
             return
         try:
             if choice_type == 'sample':
@@ -240,7 +250,7 @@ class Assistant:
         except Failure as exc:
             if exc.code != 'object_not_found':
                 raise
-            result.update(status='clarification', summary='相关对象已有变化，请重新查询。')
+            result.update(status='clarification', summary=text(result['answerLanguage'], 'related_changed'))
             return
         intent = 'measurements' if choice_type == 'sample' else 'experiment_conditions'
         _offer(result, session, question, intent, candidates)
@@ -248,7 +258,7 @@ class Assistant:
     async def _retrieve(self, gpcs, model, result, session, page, obj, question, intent: DataIntent, *, candidate=False):
         kind = obj['type']
         if intent == 'find' or (intent == 'part_experiments' and kind != 'part') or (intent == 'experiment_method' and kind not in ('experiment', 'sample')):
-            result.update(status='clarification', summary='请说明要查的元件或实验名称，以及想看哪些数据。')
+            result.update(status='clarification', summary=text(result['answerLanguage'], 'query_target'))
             return
         try:
             related = await self._retrieve_evidence(gpcs, model, result, obj, question, intent)
@@ -257,10 +267,10 @@ class Assistant:
                 raise
             session.pending = None
             if candidate or 'name' in obj:
-                result.update(status='clarification', summary='匹配对象已有变化，请重新按名称或编号查询。')
+                result.update(status='clarification', summary=text(result['answerLanguage'], 'match_changed'))
             else:
                 label = {'part': '元件', 'experiment': '实验', 'sample': '样本', 'method': '方法', 'context': '背景'}[kind]
-                result.update(status='empty', summary=f"当前范围内未找到{label} {obj['id']}。")
+                result.update(status='empty', summary=text(result['answerLanguage'], 'object_empty', kind=kind if result['answerLanguage'] == 'en' else label, identity=obj['id']))
             return
 
         current: SessionObject = {'type': kind, 'id': obj['id']}
@@ -282,7 +292,7 @@ class Assistant:
         if kind == 'context':
             context = await gpcs.context(obj['id'], expected_name=obj.get('name'))
             result['sources'].append(dict(sourceId=f'context:{context.ID}', entityType='context', entityId=str(context.ID), label=context.name))
-            result.update(status='answer', summary=f'背景 {context.ID}：{literal(context.name)}；宿主：{literal(context.host)}')
+            result.update(status='answer', summary=text(result['answerLanguage'], 'context_overview', identity=context.ID, name=literal(context.name), host=literal(context.host)))
             return []
         if kind == 'method':
             await method_detail(gpcs, result, obj['id'], expected_name=obj.get('name'))
@@ -320,7 +330,7 @@ class Assistant:
             if result['summary'] and result['status'] != 'partial':
                 result['status'] = 'answer'
             elif not result['summary']:
-                notice(result, 'model_unavailable', '摘要不可用或引用未通过校验，请核对原始来源。')
+                notice(result, 'model_unavailable', text(result['answerLanguage'], 'model_unavailable'))
         if not associations_only:
             result.update(presentation='measurements', partExperiments=None)
         return related

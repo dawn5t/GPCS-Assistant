@@ -349,7 +349,7 @@ def test_write_and_external_source_requests_are_explicitly_unsupported(message):
         data=ask(client,message=message).json()
         assert data['status']=='unsupported'
         assert data['facts']==[]
-        assert '只读' in data['summary']
+        assert ('read-only' if data['answerLanguage'] == 'en' else '只读') in data['summary']
 
 @pytest.mark.parametrize('current_context,expected_status,expected_facts',[(4,'sources_only',1),(5,'partial',0)])
 def test_context_membership_is_verified_without_requiring_direct_part(current_context,expected_status,expected_facts):

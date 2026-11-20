@@ -200,3 +200,24 @@ GET capabilities 失败响应的 requestId 可为 null；POST 的 requestId 使�
 目录显式筛选语法如“查找功能为CDS的元件”、“查找作者包含Lab的方法”，支持现有目录的名称/编号/功能/序列/类型/宿主/日期/作者白名单。
 每页使用候选限额，逐项核对实际字段；部分页明确范围，不宣称全库完整。可指定“第2页”，页间变动需重新查询。
 方法步骤正文搜索如“查找步骤包含酵母的方法”优先调用method/search，可追加“第2页”。服务端从第一页沿游标读取到所需页，校验同一generation并复核每个方法详情及命中步骤；methodSearch含page/pageSize/total/hasMore/generation，409提示重查。旧API无此接口时仅第一页有界回读，未完成全部目录则partial。
+
+
+### Reply language and presentation
+
+`Query.locale` optionally accepts `zh` or `en`; omitted/null remains valid. An explicit
+Chinese/English reply instruction wins over locale, then a legacy request uses the
+question language, falling back to Chinese. Conflicting or unsupported language requests
+produce clarification. Invalid locale returns 422.
+
+Every new `Answer` records `answerLanguage` (`zh`/`en`) and `responseStyle`
+(`default`/`brief`/`ids_names`). Old saved answers without these fields read as `zh`
+and `default`; stored JSON and original source text are not rewritten. History JSON
+contains the actual values, so changing the UI locale does not change prior replies.
+Candidate selection and experiment continuation retain the original reply preferences.
+Retries must retain the entire request body: changing locale with the same request ID
+returns `request_conflict`.
+
+Capabilities and history GET/DELETE accept optional `locale=zh|en` for system errors.
+This argument never determines identity, permissions or scope. Query errors use the
+resolved reply language; archived answers keep their own language. Source names,
+scientific values, units and original method steps retain the source text.

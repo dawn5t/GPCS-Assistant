@@ -1,5 +1,6 @@
 """Identify the requested GPCS operation independently of its target."""
 
+from assistant.application.Reply import QueryError
 import re
 from dataclasses import dataclass
 from typing import Literal
@@ -53,8 +54,8 @@ REVERSE_ID = re.compile(
 ENGLISH_ID_TAIL = re.compile(
     r'\s*(?:[?!.,:;，。？！：；、）)*`]|$|'
     r'(?:please|overview|information|details?|measurements?|values?|readings?|used|associated|related|'
-    r'experiments?|steps?|where|which|in\s+which|global|overall|conditions?|and|or|was|is|typically)\b|'
-    r'主要|具体|通常|能否|怎么|属于|[的号在哪有用参与是测整全条信相和及或序标备属引作日结宿原])', re.I,
+    r'experiments?|steps?|note|author|date|references|operations|sequence|features|where|which|in\s+which|global|overall|conditions?|and|or|was|is|typically)\b|'
+    r'主要|具体|通常|能否|怎么|属于|[的号在哪有用使参与是测整全条信相和及或序标备属引作日结宿原])', re.I,
 )
 ID_WIDTH = str.maketrans('０１２３４５６７８９＃：＝', '0123456789#:=')
 TYPED_NAME = re.compile(rf'(?P<kind>{ENTITY})(?:\s*(?:的?名称为|名为|叫做?))?\s*', re.I)
@@ -158,7 +159,7 @@ def numbered_mentions(question: str) -> list[tuple[ObjectRef, re.Match[str]]]:
                 continue
             identity = match['id'].lstrip('0')
             if not identity or len(identity) > 20:
-                raise ValueError('编号必须是 1 至 20 位的正整数。')
+                raise QueryError('number_invalid')
             kind = entity_kind(match['kind'])
             mentions.append((ObjectRef(type=kind, id=identity), match))
     return mentions
@@ -277,20 +278,20 @@ def analyze_question(question: str) -> Question:
     mentions = numbered_mentions(question)
     ids = {(obj.type, obj.id): obj for obj, _ in mentions}
     if MULTIPLE.search(masked) or len(ids) > 1:
-        raise ValueError('请先选一个要查询的元件或实验。')
+        raise QueryError('one_target')
     remainder = LOOKUP_PREFIX.sub('', masked).translate(ID_WIDTH).strip(NAME_END)
     if ONLY_NUMBER.fullmatch(_name_prefix(remainder)):
-        raise ValueError('这是元件还是实验的编号？')
+        raise QueryError('number_type')
     if ids:
         for _, mention in mentions:
             if re.match(rf'\s*{JOINER}\s*\S', question[mention.end():], re.I) or re.search(rf'{JOINER}\s*$', question[:mention.start()], re.I):
-                raise ValueError('请先选一个要查询的元件或实验。')
+                raise QueryError('one_target')
         mention = max((match for _, match in mentions), key=lambda match: match.end() - match.start())
         outside = question[:mention.start()] + question[mention.end():]
         bare = not LOOKUP_PREFIX.sub('', outside.strip('*`_')).strip(NAME_END)
         return Question(intent or ('overview' if bare else None), next(iter(ids.values())))
     if SAMPLE_NUMBER.search(masked.translate(ID_WIDTH)):
-        raise ValueError('请给出该样本或记录所属实验的名称或编号。')
+        raise QueryError('sample_parent')
 
     if term := _method_term(question.strip(NAME_END), intent):
         return Question('method_search', NameRef(type='method', name=term))
@@ -330,7 +331,7 @@ def analyze_question(question: str) -> Question:
     names = list({(name.type, name.name.casefold()): name for name in names}.values())
     if len(names) > 1 or (names and re.search(rf'\s{JOINER}\s|、|[A-Za-z0-9](?:和|与|及|或)[A-Za-z0-9]', names[0].name, re.I)
                          and intent != 'find' and not QUOTED_NAME.search(question)):
-        raise ValueError('请先选一个要查询的元件或实验。')
+        raise QueryError('one_target')
     if names:
         return Question(intent or ('overview' if _bare_name(name_text, names[0]) else None), names[0])
     return Question(intent, reference=reference, reference_type=reference_type)

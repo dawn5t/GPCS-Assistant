@@ -1,4 +1,5 @@
 """Read explicitly requested public fields, preserving values and visible segments."""
+from assistant.application.Reply import text
 import json
 import operator
 import re
@@ -33,15 +34,15 @@ LABELS = {'ID': '编号', 'name': '名称', 'value': '值', 'unit': '单位', 't
           'children': '子结构', 'annotation': '说明', 'selectionOutcome': '选择结果'}
 
 
-def readable(value, depth=0):
+def readable(value, depth=0, language='zh'):
     if value is None:
-        return '未知（null）'
+        return text(language, 'unknown')
     if isinstance(value, dict):
-        return '\n'.join('  ' * depth + LABELS.get(key, key) + '：' + readable(item, depth + 1)
-                         for key, item in value.items()) or '无记录'
+        return '\n'.join('  ' * depth + (key if language == 'en' else LABELS.get(key, key)) + '：' + readable(item, depth + 1, language)
+                         for key, item in value.items()) or ('No records' if language == 'en' else '无记录')
     if isinstance(value, list):
-        return '\n'.join('  ' * depth + f'{index + 1}. ' + readable(item, depth + 1)
-                         for index, item in enumerate(value)) or '无记录'
+        return '\n'.join('  ' * depth + f'{index + 1}. ' + readable(item, depth + 1, language)
+                         for index, item in enumerate(value)) or ('No records' if language == 'en' else '无记录')
     return str(value)
 
 
@@ -64,11 +65,11 @@ async def visible_fields(gpcs, result, obj, question: str, names: list[str]) -> 
         elif 'sequence' in data:
             data['sequenceLength'] = None
     if 'relationships' in names:
-        match = re.search(r'第([1-9][0-9]*)页', question)
-        relationship = await gpcs.structural_page(obj['type'], obj['id'], int(match[1]) if match else 1)
+        match = re.search(r'第([1-9][0-9]*)页|\bpage\s+([1-9][0-9]*)', question, re.I)
+        relationship = await gpcs.structural_page(obj['type'], obj['id'], int(next(v for v in match.groups() if v)) if match else 1)
         data['relationships'] = relationship.model_dump()
         if relationship.partial or relationship.pagination.hasMore:
-            result['notices'].append(dict(code='relationship_fields_partial', text='关系列表尚未完整，可指定下一页继续查看。'))
+            result['notices'].append(dict(code='relationship_fields_partial', text=text(result['answerLanguage'], 'relationship_fields_partial')))
     if 'records' in names:
         match = re.search(r'记录\s*ID\s*[:=]\s*([A-Za-z0-9_.:-]+)', question, re.I)
         if match:
@@ -107,19 +108,19 @@ async def visible_fields(gpcs, result, obj, question: str, names: list[str]) -> 
     match = re.search(r'第\s*([1-9][0-9]*)\s*段|\bsegment\s+([1-9][0-9]*)', question, re.I)
     page = int(next(v for v in match.groups() if v)) if match else 1
     if page > pages:
-        result.update(status='clarification', summary=f'该字段共有 {pages} 段，请指定有效段数。')
+        result.update(status='clarification', summary=text(result['answerLanguage'], 'segment_invalid', count=pages))
         return
     shown = segments[page - 1] if segments else []
     lines = []
     for item in shown:
-        value = '未记录字段' if item.state == 'missing' else '未知（null）' if item.state == 'null' else readable(item.value)
-        label = FIELDS.get(obj['type'], {}).get(item.name, (item.name,))[0]
+        value = text(result['answerLanguage'], 'field_missing') if item.state == 'missing' else text(result['answerLanguage'], 'unknown') if item.state == 'null' else readable(item.value, language=result['answerLanguage'])
+        label = item.name if result['answerLanguage'] == 'en' else FIELDS.get(obj['type'], {}).get(item.name, (item.name,))[0]
         if item.representation != 'value':
-            label += f'（字符 {item.offset + 1}–{item.offset + len(item.value)} / {item.totalCharacters}）'
+            label += text(result['answerLanguage'], 'characters', start=item.offset + 1, end=item.offset + len(item.value), total=item.totalCharacters)
         lines.append(label + ':\n' + value)
     summary = f'## {literal(data["name"])}\n\n' + '\n'.join('> ' + literal(line) for line in '\n\n'.join(lines).splitlines())
     if pages > 1:
-        summary += f'\n\n第 {page}/{pages} 段。可询问同一对象及字段的“第 {min(page + 1, pages)} 段”。结构内容过长时按JSON原文分段。'
+        summary += text(result['answerLanguage'], 'segments', page=page, pages=pages, next_page=min(page + 1, pages))
     result.update(status='partial' if pages > 1 or any(n['code'] == 'relationship_fields_partial' for n in result['notices']) else 'answer', summary=summary,
                   visibleFields=VisibleFields(entityType=obj['type'], entityId=obj['id'], fields=shown,
                                              page=page, pageCount=pages).model_dump())
@@ -146,13 +147,13 @@ async def legacy_method_body_search(gpcs, result, term: str) -> None:
             lines.append(f'### {index}. {literal(step.name)}')
             if len(step.description) > gpcs.config.method_text_chars:
                 complete = False
-                lines.append('该命中步骤较长，请按方法编号查询“步骤原文”并指定段数。')
+                lines.append(text(result['answerLanguage'], 'long_step'))
             else:
                 lines.append(step.description)
     result.update(status='partial' if not complete else 'answer' if lines else 'empty',
-                  summary='\n\n'.join(lines) or '已检查的方法步骤中未找到匹配。')
+                  summary='\n\n'.join(lines) or text(result['answerLanguage'], 'steps_empty'))
     if not complete:
-        result['notices'].append(dict(code='method_body_partial', text='仅搜索本轮读取的方法正文，尚未覆盖全部方法。'))
+        result['notices'].append(dict(code='method_body_partial', text=text(result['answerLanguage'], 'method_body_partial')))
 
 
 async def catalog_fields(gpcs, result, search) -> None:
@@ -178,9 +179,9 @@ async def catalog_fields(gpcs, result, search) -> None:
         result['sources'].append(dict(sourceId=f'{search.kind}:{row.ID}',entityType=search.kind,entityId=str(row.ID),label=row.name))
         lines.append(f'- {literal(row.name)}（{row.ID}）：{literal(value)}')
     result.update(status='partial' if not complete else 'answer' if lines else 'empty',
-                  summary='\n'.join(lines) or '当前页没有可核实的匹配。')
+                  summary='\n'.join(lines) or text(result['answerLanguage'], 'field_empty'))
     if not complete:
-        result['notices'].append(dict(code='field_search_partial',text=f'当前仅显示第{search.page}页内已核对结果。可在相同问题后指定第{search.page + 1}页；数据变化时请重查。'))
+        result['notices'].append(dict(code='field_search_partial',text=text(result['answerLanguage'], 'field_page', page=search.page, next_page=search.page + 1)))
 
 
 async def method_body_search(gpcs, result, term: str, page_number: int = 1) -> None:
@@ -192,13 +193,13 @@ async def method_body_search(gpcs, result, term: str, page_number: int = 1) -> N
                 raise Failure(409, 'index_changed', '方法数据已有变化，请从第一页重新查询。')
             generation, cursor = page.generation, page.nextCursor
             if index < page_number and not cursor:
-                result.update(status='clarification', summary='已到最后一页，请指定有效页码。')
+                result.update(status='clarification', summary=text(result['answerLanguage'], 'last_page'))
                 return
     except Failure as exc:
         if exc.code != 'object_not_found':
             raise
         if page_number != 1:
-            result.update(status='clarification', summary='当前GPCS未提供方法正文翻页接口，请从第一页或明确方法编号查询。')
+            result.update(status='clarification', summary=text(result['answerLanguage'], 'method_paging_missing'))
             return
         await legacy_method_body_search(gpcs, result, term)
         return
@@ -212,14 +213,14 @@ async def method_body_search(gpcs, result, term: str, page_number: int = 1) -> N
         result['sources'].append(dict(sourceId='method:' + str(item.methodId),entityType='method',entityId=str(item.methodId),label=item.name))
         lines.append('## ' + literal(item.name))
         if not item.steps:
-            lines.append('关键词出现在方法标题中。')
+            lines.append(text(result['answerLanguage'], 'method_title_hit'))
         for step in item.steps:
             lines.append(f'### {step.index}. {literal(step.name)}')
             if len(step.description) > gpcs.config.method_text_chars:
                 partial = True
-                lines.append('命中步骤较长，可按方法编号查询步骤原文并指定段数。')
+                lines.append(text(result['answerLanguage'], 'long_step_short'))
             else:
                 lines.append(step.description)
     result.update(status='partial' if page.hasMore or partial else 'answer' if lines else 'empty',
-                  summary='\n\n'.join(lines) or '当前方法标题与正文中没有匹配。',
+                  summary='\n\n'.join(lines) or text(result['answerLanguage'], 'method_body_empty'),
                   methodSearch=dict(page=page_number,pageSize=gpcs.config.name_candidate_limit,total=page.total,hasMore=page.hasMore,generation=page.generation))

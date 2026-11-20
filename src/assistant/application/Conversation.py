@@ -8,6 +8,7 @@ from assistant.infrastructure.History import History
 from assistant.application.agent.QueryIntent import DataIntent
 from assistant.application.agent.Discovery import ExperimentSearch
 from assistant.Settings import Settings
+from assistant.application.Reply import Language, ReplyOptions, reply_options, text
 from uuid import uuid4
 from assistant.contracts.Failure import Failure
 
@@ -23,6 +24,7 @@ class PendingChoice:
     question: str
     intent: DataIntent
     candidates: dict[str, SessionObject]
+    reply: ReplyOptions = field(default_factory=ReplyOptions)
 
 @dataclass
 class PendingPage:
@@ -35,6 +37,7 @@ class PendingPage:
     total: int
     seen_count: int
     last_id: int
+    reply: ReplyOptions = field(default_factory=ReplyOptions)
 
 
 @dataclass
@@ -57,6 +60,15 @@ class Conversations:
         self.sessions: dict[str, Session] = {}
         self.initial: dict[tuple[str,str,str],str] = {}
         self.authorization_epoch: int = 0
+
+    def reply_language(self, owner: str | None, body: Query) -> Language:
+        session = self.sessions.get(body.conversationId) if body.conversationId else None
+        if session and session.owner == owner and session.scope == body.scopeKey:
+            if body.selection and session.pending and body.selection.candidateId in session.pending.candidates:
+                return session.pending.reply.language
+            if body.pageCursor and session.pending_page and body.pageCursor == session.pending_page.token:
+                return session.pending_page.reply.language
+        return reply_options(body.message, body.locale).language
 
     def revoke_all(self) -> None:
         # Every in-flight historical read must observe a concurrent revocation.
@@ -134,7 +146,7 @@ class Conversations:
                     self.history.append(owner, body, answer)
                 except Failure as exc:
                     answer.notices.append(Notice(code='history_not_saved',
-                        text='本轮回答未保存到历史，刷新或关闭后无法从持久历史恢复。' + exc.message))
+                        text=text(answer.answerLanguage, 'history_not_saved') + (text(answer.answerLanguage, 'history_full') if exc.code == 'history_full' else '')))
                 return answer
             except Failure as exc:
                 # The browser waiter can be cancelled while this shielded task continues.

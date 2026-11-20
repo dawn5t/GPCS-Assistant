@@ -1,4 +1,5 @@
 """Organize verified evidence and validate model summaries and citations."""
+from assistant.application.Reply import text
 import json
 import re
 
@@ -35,7 +36,7 @@ async def summarize(model, message, result, *, associations_only=False):
         evidence = {'sources': [source for source in result['sources'] if source['entityType'] == 'part' or source['entityId'] in verified_ids],
                     'verifiedAssociations': associations, 'coverage': result['coverage']}
         if len(json.dumps(evidence, ensure_ascii=False)) > model.config.evidence_chars:
-            notice(result, 'evidence_limit', '简短说明的输入超出预算，关联表仍保留全部已核实结果。')
+            notice(result, 'evidence_limit', text(result['answerLanguage'], 'association_limit'))
             return None
         instruction = (f'Explain only the supplied verified GPCS associations in concise Chinese. Return at most {model.config.summary_note_items} plain-text notes, '
                        f'at most {model.config.summary_note_chars} characters each. No headings, tables, URLs, scientific values or field inventories. '
@@ -55,7 +56,7 @@ async def summarize(model, message, result, *, associations_only=False):
     evidence={'sources':result['sources'],'facts':result['facts'],'experimentDetails':result['experimentDetails'],'coverage':result['coverage'],
               'targetPartIds':part_ids,'verifiedAssociations':associations}
     if len(json.dumps(evidence,ensure_ascii=False))>model.config.evidence_chars:
-        notice(result,'evidence_limit','模型输入超出预算，按完整记录裁剪；原始证据表保持可核对。')
+        notice(result,'evidence_limit',text(result['answerLanguage'], 'evidence_limit'))
         evidence['facts']=list(result['facts'])
         while evidence['facts'] and len(json.dumps(evidence,ensure_ascii=False))>model.config.evidence_chars:
             evidence['facts'].pop()

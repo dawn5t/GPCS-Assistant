@@ -1,4 +1,5 @@
 """Evidence assembled from verified record identities, never model values."""
+from assistant.application.Reply import text, error_message
 import json
 import re
 from collections import Counter
@@ -57,25 +58,25 @@ def experiment_metadata(result, metadata: UpstreamExperimentMetadata, record_cou
                         conditions: bool, text_limit: int) -> None:
     identity = str(metadata.ID)
     source = _experiment_source(result, identity, metadata.name)
-    title = f'## 实验 {literal(metadata.name)}（实验 {identity}）'
+    title = text(result['answerLanguage'], 'experiment_heading', name=literal(metadata.name), identity=identity)
     if not conditions:
-        lines = [title, f'- 测量记录数：{record_count}']
+        lines = [title, text(result['answerLanguage'], 'record_count', count=record_count)]
         if metadata.date:
-            lines.insert(1, f'- 实验日期：{literal(metadata.date)}')
+            lines.insert(1, text(result['answerLanguage'], 'experiment_date', date=literal(metadata.date)))
         result.update(status='answer', summary='\n\n'.join(lines))
         return
 
     environment = metadata.globalEnvironment
-    lines = [title + '的整体条件']
+    lines = [title + (' — global conditions' if result['answerLanguage'] == 'en' else '的整体条件')]
     used_chars = len(lines[0])
     shown = []
     for measure in environment or []:
-        value = '未记录' if measure.value is None else literal(measure.value)
+        value = text(result['answerLanguage'], 'not_recorded') if measure.value is None else literal(measure.value)
         unit = f' {literal(measure.unit)}' if measure.unit else ''
         line = f'- {literal(measure.name)}：{value}{unit}'
         used_chars += len(line) + 2
         if used_chars > text_limit:
-            notice(result, 'condition_limit', '仅显示本轮能展示的整体条件，完整记录可在实验详情查看。')
+            notice(result, 'condition_limit', text(result['answerLanguage'], 'condition_limit'))
             break
         lines.append(line)
         condition = dict(name=measure.name, value=measure.value, unit=measure.unit)
@@ -84,7 +85,7 @@ def experiment_metadata(result, metadata: UpstreamExperimentMetadata, record_cou
             condition['distribution'] = dict(values=distribution.values, densities=distribution.densities) if distribution else None
         shown.append(condition)
     if not environment:
-        lines.append('GPCS 暂无记录该实验的整体条件。')
+        lines.append(text(result['answerLanguage'], 'no_conditions'))
     result['experimentDetails'].append(dict(experimentId=identity, name=metadata.name,
                                            globalEnvironment=shown if environment is not None else None, sourceIds=[source]))
     result.update(status='partial' if len(shown) < len(environment or []) else 'answer', summary='\n\n'.join(lines))
@@ -99,16 +100,16 @@ def experiment(result, data, selected=None):
         raise Failure(502,'upstream_invalid','实验测量字段无效。')
     counts = Counter(r.get('ID') for r in records if isinstance(r.get('ID'),str) and r.get('ID'))
     if not records:
-        notice(result,'missing_measurements','实验未记录测量行。')
+        notice(result,'missing_measurements',text(result['answerLanguage'], 'missing_measurements'))
     for row in records:
         rid = row.get('ID')
         if not rid or counts[rid]!=1:
-            notice(result,'record_identity_missing','记录编号缺失或重复，仅显示实验来源。')
+            notice(result,'record_identity_missing',text(result['answerLanguage'], 'record_identity_missing'))
             continue
         if selected is not None and rid not in selected:
             continue
         if 'value' not in row:
-            notice(result,'missing_value','测量值字段缺失，未生成该行数值。')
+            notice(result,'missing_value',text(result['answerLanguage'], 'missing_value'))
             continue
         result['facts'].append(dict(sourceIds=[source],experimentId=identity,recordId=rid,sampleId=row.get('sampleID'),contextId=row.get('contextID'),partIds=row.get('partIDs',[]),relationshipKinds=sorted(selected[rid]) if selected is not None else [],measureName=row.get('name'),value=row['value'],unit=row.get('unit'),recordEnvironment=row.get('environment')))
     if selected is None:
@@ -172,7 +173,7 @@ async def part_experiments(gpcs, result, part):
         except Failure as exc:
             if exc.status in (401,403) or not coverage: raise
             result['status']='partial'
-            notice(result,exc.code,exc.message)
+            notice(result,exc.code,error_message(exc.code, exc.message, result['answerLanguage']))
             break
         details,selected_by_experiment={},{}
         mismatch=False
@@ -195,17 +196,17 @@ async def part_experiments(gpcs, result, part):
             except Failure as exc:
                 if exc.status in (401,403): raise
                 result['status']='partial'
-                notice(result,exc.code,exc.message)
+                notice(result,exc.code,error_message(exc.code, exc.message, result['answerLanguage']))
         if not inconsistent and not mismatch: break
         changed=True
         if attempt==1:
             result['status']='partial'
             notice(result,'index_changed' if inconsistent else 'record_identity_missing',
-                   '关系或记录在重读后仍无法一致核对，仅展示已验证的关联与实验来源。')
+                   text(result['answerLanguage'], 'inconsistent_records'))
     result['coverage'].update(coverage)
     if any(v['hasMore'] or v['indexPartial'] for v in coverage.values()) or len(groups)>gpcs.config.experiment_limit:
         result['status']='partial'
-        notice(result,'partial_coverage','仅展示本轮预算内已核实记录。')
+        notice(result,'partial_coverage',text(result['answerLanguage'], 'partial_coverage'))
     associations = []
     for eid,data in details.items():
         selected = selected_by_experiment.get(eid,{})
@@ -215,5 +216,5 @@ async def part_experiments(gpcs, result, part):
             associations.append(dict(experimentId=eid, relationshipKinds=kinds))
     result['partExperiments'] = dict(partId=str(part['ID']), experiments=associations)
     if not groups and result['status']!='partial': result['status']='empty'
-    if changed: notice(result,'relationship_reread','关系或记录发生变化，已在本轮预算内重新读取一次。')
-    notice(result,'snapshot_limit','关系页与实验详情没有跨接口事务快照；请回到来源核对。')
+    if changed: notice(result,'relationship_reread',text(result['answerLanguage'], 'relationship_reread'))
+    notice(result,'snapshot_limit',text(result['answerLanguage'], 'snapshot_limit'))

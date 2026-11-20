@@ -12,6 +12,8 @@ from assistant.application.Access import authorize, capabilities
 from assistant.contracts.Failure import Failure
 from assistant.infrastructure.GPCSClient import GPCS
 from assistant.application.Conversation import Session
+from assistant.application.Reply import reply_options, error_message
+from typing import Literal
 
 logger = logging.getLogger('uvicorn.error')
 
@@ -28,11 +30,16 @@ def register_routes(app, config, assistant, conversations, history, *, gpcs_tran
 
     @app.exception_handler(RequestValidationError)
     async def invalid(request, exc):
-        return JSONResponse(status_code=422, content={'requestId': str(uuid4()), 'code':'invalid_request','message':'请求字段无效。'})
+        raw = exc.body if isinstance(exc.body, dict) else {}
+        locale = raw.get('locale') if raw else request.query_params.get('locale')
+        language = reply_options(str(raw.get('message', '')), locale if locale in ('zh', 'en') else None).language
+        return JSONResponse(status_code=422, content={'requestId': str(uuid4()), 'code':'invalid_request','message':error_message('invalid_request', '请求字段无效。', language)})
 
     @app.get('/assistant/capabilities')
-    async def get_capabilities(request: Request):
+    async def get_capabilities(request: Request, locale: Literal['zh', 'en'] = 'zh'):
         state = capabilities(config)
+        if state.scopeKey is None and locale == 'en':
+            state.scopeLabel = 'Readable scope not confirmed'
         if state.available:
             try:
                 epoch = conversations.authorization_epoch
@@ -41,7 +48,7 @@ def register_routes(app, config, assistant, conversations, history, *, gpcs_tran
             except Failure as exc:
                 if exc.status in (401, 403):
                     conversations.revoke_all()
-                    return JSONResponse(status_code=exc.status, content={'requestId':None,'code':exc.code,'message':exc.message})
+                    return JSONResponse(status_code=exc.status, content={'requestId':None,'code':exc.code,'message':error_message(exc.code, exc.message, locale)})
                 state.available = False
                 state.recordTypes = []
                 state.reasonCode = 'gpcs_unavailable'
@@ -92,16 +99,16 @@ def register_routes(app, config, assistant, conversations, history, *, gpcs_tran
         await verify_answers(gpcs, [turn.answer for turn in turns],
                              [turn.pageObject for turn in turns if turn.pageObject])
 
-    def history_error(exc: Failure) -> JSONResponse:
+    def history_error(exc: Failure, locale: Literal['zh', 'en']) -> JSONResponse:
         if exc.status in (401, 403):
             conversations.revoke_all()
         return JSONResponse(status_code=exc.status, content={
-            'requestId': None, 'code': exc.code, 'message': exc.message,
+            'requestId': None, 'code': exc.code, 'message': error_message(exc.code, exc.message, locale),
         })
 
     @app.get('/assistant/conversations', response_model=ConversationList)
     async def get_conversations(request: Request, scopeKey: str = QueryParam(min_length=1, max_length=100),
-                                offset: int = QueryParam(default=0, ge=0, le=2**63 - 1)):
+                                offset: int = QueryParam(default=0, ge=0, le=2**63 - 1), locale: Literal['zh', 'en'] = 'zh'):
         try:
             owner = history_owner(request, scopeKey)
             epoch = conversations.authorization_epoch
@@ -112,11 +119,11 @@ def register_routes(app, config, assistant, conversations, history, *, gpcs_tran
                 item.resumable = conversations.resumable(owner, item.conversationId, scopeKey)
             return listing
         except Failure as exc:
-            return history_error(exc)
+            return history_error(exc, locale)
 
     @app.get('/assistant/conversations/{cid}', response_model=ConversationDetail)
     async def get_conversation(cid: str, request: Request, scopeKey: str = QueryParam(min_length=1, max_length=100),
-                               before: int | None = QueryParam(default=None, ge=1, le=2**63 - 1)):
+                               before: int | None = QueryParam(default=None, ge=1, le=2**63 - 1), locale: Literal['zh', 'en'] = 'zh'):
         try:
             owner = history_owner(request, scopeKey)
             epoch = conversations.authorization_epoch
@@ -126,19 +133,20 @@ def register_routes(app, config, assistant, conversations, history, *, gpcs_tran
             detail.resumable = conversations.resumable(owner, cid, scopeKey)
             return detail
         except Failure as exc:
-            return history_error(exc)
+            return history_error(exc, locale)
 
     @app.delete('/assistant/conversations/{cid}', response_model=DeletedConversation)
-    async def delete_conversation(cid: str, request: Request, scopeKey: str = QueryParam(min_length=1, max_length=100)):
+    async def delete_conversation(cid: str, request: Request, scopeKey: str = QueryParam(min_length=1, max_length=100), locale: Literal['zh', 'en'] = 'zh'):
         try:
             owner = history_owner(request, scopeKey)
             conversations.delete(owner, cid, scopeKey)
             return DeletedConversation(conversationId=cid)
         except Failure as exc:
-            return history_error(exc)
+            return history_error(exc, locale)
 
     @app.post('/assistant/query', response_model=Answer)
     async def query(body: Query, request: Request):
+        language = conversations.reply_language(request.cookies.get('gpcs_assistant_browser'), body)
         try:
             authorize(config, body.scopeKey)
             owner = request.cookies.get('gpcs_assistant_browser')
@@ -158,4 +166,4 @@ def register_routes(app, config, assistant, conversations, history, *, gpcs_tran
         except Failure as exc:
             if exc.status in (401,403):
                 conversations.revoke_all()
-            return JSONResponse(status_code=exc.status, content={'requestId':body.requestId,'code':exc.code,'message':exc.message})
+            return JSONResponse(status_code=exc.status, content={'requestId':body.requestId,'code':exc.code,'message':error_message(exc.code, exc.message, language)})

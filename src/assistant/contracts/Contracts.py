@@ -34,6 +34,7 @@ class Query(BaseModel):
     scopeKey: str = Field(min_length=1, max_length=100)
     conversationId: str | None = Field(default=None, max_length=100)
     message: str = Field(min_length=1, max_length=2000)
+    locale: Literal['zh', 'en'] | None = None
     pageObject: ObjectRef | None = None
     selection: Selection | None = None
     pageCursor: str | None = Field(default=None, min_length=1, max_length=100)
@@ -196,6 +197,8 @@ class VisibleFields(BaseModel):
 
 
 class Answer(BaseModel):
+    answerLanguage: Literal['zh', 'en'] = 'zh'
+    responseStyle: Literal['default', 'brief', 'ids_names'] = 'default'
     requestId: str
     conversationId: str
     scopeKey: str

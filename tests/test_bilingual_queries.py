@@ -55,3 +55,98 @@ def test_language_words_in_unquoted_part_names_are_preserved(name):
         answer = ask(client, message='show part ' + name, pageObject=None).json()
         assert answer['partOverview']['partId'] == '301'
         assert answer['sources'][0]['label'] == name
+
+
+@pytest.mark.parametrize('message,locale,expected', [
+    ('hello', 'en', 'en'), ('你好', 'en', 'en'), ('hello', 'zh', 'zh'),
+    ('hello. Please answer in Chinese.', 'en', 'zh'),
+    ('你好。请用英文回答。', 'zh', 'en'), ('hello', None, 'en'), ('你好', None, 'zh'),
+])
+def test_reply_language_is_persisted_and_explicit_request_wins(message, locale, expected):
+    with TestClient(create_app(configured(), gpcs_transport=httpx.MockTransport(catalog_fixture))) as client:
+        answer = ask(client, message=message, locale=locale, pageObject=None).json()
+        assert answer['status'] == 'answer'
+        assert answer['answerLanguage'] == expected
+        assert ('Hello' in answer['summary']) == (expected == 'en')
+        history = client.get('/assistant/conversations/' + answer['conversationId'], params={'scopeKey':'fixture-v1', 'locale':'zh'})
+        assert history.json()['turns'][0]['answer'] == answer
+
+
+def test_english_errors_and_locale_conflict_preserve_http_contract():
+    with TestClient(create_app(configured(), gpcs_transport=httpx.MockTransport(catalog_fixture))) as client:
+        invalid = ask(client, message='hello', locale='fr')
+        assert invalid.status_code == 422
+        scope = ask(client, message='hello', locale='en', scopeKey='wrong')
+        assert scope.status_code == 409
+        assert scope.json()['code'] == 'scope_changed'
+        assert 'scope' in scope.json()['message'].lower()
+        answer = ask(client, message='hello', locale='en', pageObject=None).json()
+        conflict = ask(client, message='hello', locale='zh', pageObject=None, conversationId=answer['conversationId'])
+        assert conflict.status_code == 409
+        assert conflict.json()['code'] == 'request_conflict'
+
+
+@pytest.mark.parametrize('message,expected', [
+    ('hello. Please answer in English and Chinese.', 'choose'),
+    ('hello. Please answer in French.', 'support'),
+])
+def test_language_clarification_is_honest(message, expected):
+    with TestClient(create_app(configured(), gpcs_transport=httpx.MockTransport(catalog_fixture))) as client:
+        answer = ask(client, message=message, locale='en', pageObject=None).json()
+        assert answer['status'] == 'clarification'
+        assert expected in answer['summary'].lower()
+        assert answer['sources'] == []
+
+
+def test_english_fields_and_method_source_text_are_preserved():
+    def fixture(request):
+        if request.url.path == '/api/part/detail/301':
+            return httpx.Response(200, json={'ID':301, 'name':'中文原名', 'note':'原始数据正文' * 50})
+        return method_fixture(request)
+    with TestClient(create_app(configured(visible_text_chars=100), gpcs_transport=httpx.MockTransport(fixture))) as client:
+        first = ask(client, message='part 301 note. Please answer in English.', pageObject=None, locale='zh').json()
+        assert first['answerLanguage'] == 'en'
+        assert first['visibleFields']['page'] == 1
+        assert 'Segment 1/' in first['summary']
+        next_page = ask(client, requestId='next', message='part 301 note. Please answer in English, segment 2', pageObject=None, locale='zh').json()
+        assert next_page['answerLanguage'] == 'en'
+        assert next_page['visibleFields']['page'] == 2
+        assert next_page['sources'][0]['label'] == '中文原名'
+        method = ask(client, requestId='method', message='method 3 steps', locale='en', pageObject=None).json()
+        assert '## Method' in method['summary']
+        assert '保留原始流式记录。' in method['summary']
+        assert method['sources'][0]['label'] == '酿酒酵母流式检测'
+
+
+@pytest.mark.parametrize('message,locale,language,status', [
+    ('hello, please answer in Chinese.', 'en', 'zh', 'answer'),
+    ('你好，请用英文回答。', 'zh', 'en', 'answer'),
+    ('hello, please answer briefly in French.', 'en', 'en', 'clarification'),
+    ('你好，请用日语回答。', 'zh', 'zh', 'clarification'),
+    ('你好，请用中文和英文回答。', 'zh', 'zh', 'clarification'),
+    ('hello. Please answer in both English and Chinese.', 'en', 'en', 'clarification'),
+])
+def test_reply_instruction_variants(message, locale, language, status):
+    with TestClient(create_app(configured(), gpcs_transport=httpx.MockTransport(catalog_fixture))) as client:
+        answer = ask(client, message=message, locale=locale, pageObject=None).json()
+        assert answer['answerLanguage'] == language
+        assert answer['status'] == status
+
+
+@pytest.mark.parametrize('message', ['实验1用了什么方法？请简短回答。', '实验1使用了哪个方法？请简短回答。'])
+def test_chinese_brief_method_query_keeps_explicit_experiment(message):
+    with TestClient(create_app(configured(), gpcs_transport=httpx.MockTransport(method_fixture))) as client:
+        answer = ask(client, message=message, pageObject=None).json()
+        assert answer['responseStyle'] == 'brief'
+        assert [s['sourceId'] for s in answer['sources']] == ['experiment:1', 'method:3']
+
+
+def test_validation_errors_use_non_query_locale_and_invalid_name_is_english():
+    with TestClient(create_app(configured(), gpcs_transport=httpx.MockTransport(catalog_fixture))) as client:
+        client.get('/assistant/capabilities')
+        response = client.get('/assistant/conversations', params={'scopeKey':'fixture-v1','locale':'en','offset':'invalid'})
+        assert response.status_code == 422
+        assert response.json()['message'] == 'The request fields are invalid.'
+        answer = ask(client, message='show part "bad#filter"', locale='en', pageObject=None).json()
+        assert answer['status'] == 'clarification'
+        assert 'typed object ID' in answer['summary']

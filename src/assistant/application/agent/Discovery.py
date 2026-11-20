@@ -1,4 +1,5 @@
 """Parse bounded experiment discovery separately from single-object intent."""
+from assistant.application.Reply import QueryError
 import re
 from dataclasses import dataclass, field
 from typing import Literal
@@ -75,7 +76,7 @@ def analyze_experiment_search(question: str) -> ExperimentSearch | None:
     has_host = host is not None or (known is not None and ('宿主' in masked or has_methods
                 or re.search(r'(?:酵母|yeast)\s*(?:的)?\s*(?:实验|experiments?)', masked, re.I)))
     if len(clauses) > 3:
-        raise ValueError('一次最多组合三项实验条件。')
+        raise QueryError('conditions_limit')
     hosts = []
     conditions = []
     if has_host:
@@ -87,15 +88,15 @@ def analyze_experiment_search(question: str) -> ExperimentSearch | None:
         operator = CONDITION_OP.get(match['op'].casefold(), match['op'])
         value = _search_value(match['value'])
         if any(mark in value for mark in ('并且', '并且', '同时', '且', ' 或 ', ' and ', ' or ')):
-            raise ValueError('请先给出一项要筛选的实验条件。')
+            raise QueryError('condition_required')
         numeric = NUMERIC_CONDITION.fullmatch(value)
         unit = numeric[2] if numeric and numeric[2] else None
         if numeric and unit is None and field.casefold() in ('temperature', 'time'):
-            raise ValueError('请给出该数值条件的记录单位，例如温度 30 C 或时间 5 h。')
+            raise QueryError('condition_unit')
         if unit:
             value = numeric[1]
         if operator in ('>=', '<=', '>', '<') and not numeric:
-            raise ValueError('数值条件需要给出具体数值和适用单位。')
+            raise QueryError('condition_value')
         clause_start = max(text.rfind('，', 0, match.start()), text.rfind(',', 0, match.start())) + 1
         clause = text[clause_start:match.end()]
         scope = 'experiment' if OVERALL.search(clause) else 'record' if '记录条件' in clause else 'effective'
@@ -103,7 +104,7 @@ def analyze_experiment_search(question: str) -> ExperimentSearch | None:
     if hosts or conditions:
         return ExperimentSearch(hosts=hosts, conditions=conditions, methods=has_methods)
     if re.search(r'实验条件\s*(?:是|为)|conditions?\s+(?:is|are)', masked, re.I):
-        raise ValueError('请说明要查的是宿主、菌株、培养基，还是其他具体实验条件。')
+        raise QueryError('condition_kind')
     return None
 
 def _search_value(value: str) -> str:
@@ -111,5 +112,5 @@ def _search_value(value: str) -> str:
     quoted = QUOTED_NAME.fullmatch(value)
     value = quoted_value(quoted) if quoted else value
     if not value or len(value) > 100:
-        raise ValueError('请给出 100 字以内的筛选值。')
+        raise QueryError('filter_length')
     return value

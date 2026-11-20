@@ -1,4 +1,5 @@
 """Discover experiments from bounded, independently verified GPCS records."""
+from assistant.application.Reply import text
 import operator
 from dataclasses import dataclass, field
 
@@ -167,7 +168,7 @@ async def _host_search(gpcs: GPCS, result, search: ExperimentSearch, state: Disc
             _source(result, 'experiment', identity, item.name)
         else:
             state.complete = False
-    notice(result, 'host_terms', '本次宿主匹配词：' + '、'.join(terms))
+    notice(result, 'host_terms', ('Host matching terms: ' if result['answerLanguage'] == 'en' else '本次宿主匹配词：') + ', '.join(terms))
 
 
 async def discover_experiments(gpcs: GPCS, result, search: ExperimentSearch) -> None:
@@ -187,23 +188,23 @@ async def discover_experiments(gpcs: GPCS, result, search: ExperimentSearch) -> 
         for item in state.items:
             if item.methodId is not None:
                 methods.setdefault(item.methodId, []).append(item.experimentId)
-        lines = ['实验已登记的方法：']
+        lines = [text(result['answerLanguage'], 'experiment_methods')]
         for identity, experiments in methods.items():
             try:
                 method = await gpcs.method(identity)
                 _source(result, 'method', identity, method.name)
-                lines.append(f'- [{literal(method.name)}](/method/{identity})：实验 ' + '、'.join(experiments))
+                lines.append(text(result['answerLanguage'], 'discovery_method', name=literal(method.name), identity=identity) + '、'.join(experiments))
             except Failure as exc:
                 if exc.status in (401, 403):
                     raise
                 state.complete = False
-                lines.append(f'- 实验 {"、".join(experiments)} 登记的方法详情暂不可用。')
+                lines.append(text(result['answerLanguage'], 'registered_unavailable', experiments='、'.join(experiments)))
     if not state.items:
-        lines.append('已核对范围内未找到匹配实验。')
+        lines.append(text(result['answerLanguage'], 'discovery_empty'))
     if not state.complete:
-        notice(result, 'experiment_search_partial', '仅展示本轮核对结果，可缩小范围或重新查询；当前不能确认完整数量。')
+        notice(result, 'experiment_search_partial', text(result['answerLanguage'], 'experiment_search_partial'))
     else:
-        notice(result, 'experiment_search_complete', '已核对本次目录范围内全部候选。')
+        notice(result, 'experiment_search_complete', text(result['answerLanguage'], 'experiment_search_complete'))
     result.update(status='partial' if not state.complete else 'answer' if state.items else 'empty',
                   summary='\n\n'.join(lines) or None, experimentSearch=ExperimentSearchResult(items=state.items,
                       coverage=ExperimentSearchCoverage(complete=state.complete, total=len(state.items) if state.complete else None,

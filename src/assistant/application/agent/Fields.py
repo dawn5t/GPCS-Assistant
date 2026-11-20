@@ -1,4 +1,5 @@
 """Recognize explicit public metadata filters and method text searches."""
+from assistant.application.Reply import QueryError
 import re
 from dataclasses import dataclass
 
@@ -32,12 +33,16 @@ def catalog_filter(question: str) -> CatalogFilter | None:
     if kind == 'experiment' and field == 'host':
         return None
     if field not in ALLOWED[kind] or re.search(r'[,=<>@#\x00-\x1f]', value):
-        raise ValueError('该字段或筛选值不适用于此类对象。')
+        raise QueryError('filter_invalid')
     if op in ('>', '<', '>=', '<=') and field != 'ID':
-        raise ValueError('此处数值范围筛选仅适用于编号。')
+        raise QueryError('filter_numeric')
     return CatalogFilter(kind, field, {'为': '=', '是': '=', '包含': '#'}.get(op, op), value, int(page or 1))
 
 
 def method_body_term(question: str) -> tuple[str, int] | None:
+    english = re.fullmatch(r'(?:find|search for|show)\s+methods?\s+(?:whose\s+)?(?:steps?|text|body)\s+contain(?:s|ing)?\s+(.+?)(?:,\s*page\s+([1-9][0-9]*))?[?.]?', question.strip(), re.I)
+    if english:
+        return english[1].strip('「」“”\"'), int(english[2] or 1)
+    question = re.sub(r',\s*page\s+([1-9][0-9]*)$', r'，第\1页', question, flags=re.I)
     match = re.fullmatch(r'(?:查找|查询|搜索)?(?:步骤|正文)包含(.+?)的(?:实验)?方法(?:[，,]?\s*第([1-9][0-9]*)页)?[？?]?', question.strip())
     return (match[1].strip('「」“”"'), int(match[2] or 1)) if match else None
