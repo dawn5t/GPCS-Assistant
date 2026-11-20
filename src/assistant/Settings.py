@@ -64,11 +64,11 @@ class Settings(BaseSettings):
     gpcs_concurrency: int = Field(default=3, ge=1)
     model_calls: int = Field(default=2, ge=1, le=2)
     chat_reply_chars: int = Field(default=500, ge=100, le=4000)
-    summary_note_items: int = Field(default=4, ge=1, le=20)
-    summary_note_chars: int = Field(default=160, ge=20, le=4000)
     tool_limit: int = Field(default=6, ge=1)
-
-
+    # Deprecated input compatibility for existing .env files; deterministic
+    # association replies no longer consume either generated-note limit.
+    summary_note_items: int = Field(default=4, ge=1, le=20, deprecated=True)
+    summary_note_chars: int = Field(default=160, ge=20, le=4000, deprecated=True)
 
     response_reserve_seconds: float = Field(default=0.25, gt=0, allow_inf_nan=False)
 

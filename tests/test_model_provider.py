@@ -114,20 +114,20 @@ def test_local_planning_and_summary_receive_distinct_budgets_through_query():
         if 'message' in payload:
             assert body['max_tokens'] == 200
             seen.append('plan')
-            content = {'intent': 'part_experiments', 'target': None}
+            content = {'intent': 'measurements', 'target': None}
         else:
             assert body['max_tokens'] == 500
             seen.append('summary')
-            content = {'notes': ['已核实关联。'], 'sourceIds': ['experiment:7']}
+            content = {'summary': '测量值为0。', 'sourceIds': ['experiment:7']}
         return httpx.Response(200, json={'choices': [{'finish_reason': 'stop', 'message': {'content': json.dumps(content)}}]})
 
     config = configured(model_provider='local', model_url='http://model/v1', model_name='fixture',
                         local_model_plan_tokens=200, local_model_summary_tokens=500)
     with TestClient(create_app(config, gpcs_transport=httpx.MockTransport(catalog_fixture),
                                model_transport=httpx.MockTransport(model))) as client:
-        answer = ask(client, message='请介绍元件编号32主要在哪些场景应用', pageObject=None).json()
-        assert answer['partExperiments']['partId'] == '32'
-        assert answer['summary'] == '- 已核实关联。'
+        answer = ask(client, message='请解释实验编号7的测定情况', pageObject=None).json()
+        assert answer['facts'][0]['value'] == 0
+        assert answer['summary'] == '测量值为0。'
         assert seen == ['plan', 'summary']
 
 

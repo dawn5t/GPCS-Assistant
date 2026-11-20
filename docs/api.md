@@ -13,7 +13,7 @@ GET /assistant/capabilities 的成功响应示例使用合成范围标识。
   "scopeLabel": "共享演示数据",
   "accessMode": "shared",
   "readOnly": true,
-  "recordTypes": ["part", "experiment", "measurement"],
+  "recordTypes": ["part", "experiment", "measurement", "method", "context", "calibration"],
   "available": true,
   "reasonCode": null
 }
@@ -21,7 +21,7 @@ GET /assistant/capabilities 的成功响应示例使用合成范围标识。
 
 scopeKey 为服务端给当前访问范围的非敏感标识，不能包含凭据。它用来检测客户端状态是否过期；每轮查询仍独立验证访问身份。accessMode 取 shared 或 authenticated。服务端尚未确定允许范围时 available 为 false，reasonCode 为 scope_unresolved；上游暂时不可达时为 gpcs_unavailable。此接口无需调用模型。
 
-authenticated 模式以认证入口验证的用户主体绑定会话；shared 模式的数据权限固定为获准共享的同一数据集，会话隔离另用服务端签发的随机浏览器 Cookie。Cookie 名为 gpcs_assistant_browser，capabilities 保留既有随机值并续期 Max-Age=31536000（一年），采用 HttpOnly、SameSite=Lax，正式 HTTPS 环境设置 Secure；它只隔离聊天状态。每个浏览器最多 5 个会话，不同浏览器不能凭 conversationId 读取对方对话。身份或授权版本变化时生成新的 scopeKey。共享模式下全服务最多 100 个活动会话，达到上限返回 429 service_busy，会话过期释放名额后可重试。100 为控制单进程总内存的初始上限，须测试到界限处和超限行为。
+authenticated 尚未接入可信身份适配，当前保持不可用；shared 模式的数据权限固定为获准共享的同一数据集，会话隔离另用服务端签发的随机浏览器 Cookie。Cookie 名为 gpcs_assistant_browser，capabilities 保留既有随机值并续期 Max-Age=31536000（一年），采用 HttpOnly、SameSite=Lax，正式 HTTPS 环境设置 Secure；它只隔离聊天状态。每个浏览器最多 5 个会话，不同浏览器不能凭 conversationId 读取对方对话。身份或授权版本变化时生成新的 scopeKey。共享模式下全服务最多 100 个活动会话，达到上限返回 429 service_busy，会话过期释放名额后可重试。100 为控制单进程总内存的初始上限，须测试到界限处和超限行为。
 
 ## 2. 会话与请求
 
@@ -36,31 +36,64 @@ POST /assistant/query 的请求示例使用合成编号。
   "conversationId": null,
   "message": "元件 RBS-A 在哪些实验里用过？",
   "pageObject": null,
-  "selection": null
+  "selection": null,
+  "locale": "zh"
 }
 ```
 
-message 为 1–2000 个字符。pageObject 可为 null。提供时类型为 part 或 experiment，编号为正整数文本。服务端返回 conversationId。选择候选时，selection 填本会话当前待选的 candidateId。服务复核其实体编号、名称和读取权限，再继续原问题。身份从可信请求上下文取得。
+message 为 1–2000 个字符。pageObject 可为 null。提供时类型为 part、experiment、method、context 或 calibration，编号为正整数文本。服务端返回 conversationId。选择候选时，selection 填本会话当前待选的 candidateId。服务复核其实体编号、名称和读取权限，再继续原问题。身份从可信请求上下文取得。
 
-selection 统一为 {"candidateId": "本轮服务生成的随机标识"}。candidates 的每一项含 candidateId、type、id、name，以及可空的 experimentId、recordId、sampleId。type 允许 part、experiment、sample。part/experiment 的 id 为对象编号；sample 的 id 为该实验内的样本原始标识，experimentId 必填。样本可对应多条测量，选择后读取该实验全部匹配 sampleId 的记录并保留每个 recordId。样本标识缺失时只允许选择实验；服务端保存候选映射，浏览器只回传 candidateId。
+selection 统一为 {"candidateId": "本轮服务生成的随机标识"}。candidates 的每一项含 candidateId、type、id、name，以及可空的 experimentId、recordId、sampleId。type 允许 part、experiment、method、context、calibration、sample。除 sample 外，id 为相应对象编号；sample 的 id 为该实验内的样本原始标识，experimentId 必填。样本可对应多条测量，选择后读取该实验全部匹配 sampleId 的记录并保留每个 recordId。样本标识缺失时只允许选择实验；服务端保存候选映射，浏览器只回传 candidateId。
 
 首页、目录和详情页都可按名称或带类型的编号查询。只提供对象时给出概览。可继续查询元件关联的实验、测量或实验整体条件。明确目标经详情验证后成为会话对象，优先于页面线索。明确说“当前页”时取页面对象。“刚才那个”和“条件呢”等追问使用类型相符的已核实会话对象。切换到新的匹配详情页后，“这个”可指向新页面。裸编号和没有可用对象的指代返回 clarification。明确目标的详情不存在时返回 empty。
 
-名称查询采用 GPCS 目录的不区分大小写包含匹配。读到过滤结果的短页或空页后，唯一精确命中优先。没有精确命中时，唯一包含匹配可直接回答。重名、未读完的搜索和显式“名称包含”查询返回经详情复核的候选。有限结果提供 name_search_partial。改名或消失的候选提示重查，查询重试返回 409 candidate_changed。两类实体按实际问题选择目录，类型不明时查询两类。
+名称查询采用 GPCS 目录的不区分大小写包含匹配。读到过滤结果的短页或空页后，唯一精确命中优先。没有精确命中时，唯一包含匹配可直接回答。重名、未读完的搜索和显式“名称包含”查询返回经详情复核的候选。有限结果提供 name_search_partial。改名或消失的候选提示重查，查询重试返回 409 candidate_changed。有明确类型时查询对应目录；名称未提供类型时，默认在 part 和 experiment 两类目录中查找。
 
-纯问候、感谢和助手能力咨询另走轻量对话出口；可识别常见中英文短句及句尾标点。返回 status=answer、summary为服务端定义的受控短回复，sources/facts为空，不读取当前元件详情，也不使用模型生成无依据的实验事实。保留当前追问对象并清理旧候选。带数据请求的混合句仍走检索；英文问题可识别，正文当前沿用中文。轻量回复仍受既有访问范围、会话、重试和归档约定约束。
+纯问候、感谢和助手能力咨询另走轻量对话出口；可识别常见中英文短句及句尾标点。返回 status=answer、summary为服务端定义的受控短回复，sources/facts为空，不读取当前元件详情，也不使用模型生成无依据的实验事实。保留当前追问对象并清理旧候选。带数据请求的混合句仍走检索；回答语言遵循本轮语言规则。轻量回复仍受既有访问范围、会话、重试和归档约定约束。
 
-等待选择时，活动会话保存候选、原问题和已判定的查询任务。选择后继续原任务。“名称包含”的候选选中后显示概览。选中、换题、过期或撤权时释放待选状态。
+等待选择时，活动会话保存候选、原问题、已判定的查询任务和本轮回答偏好。选择后继续原任务。“名称包含”的候选选中后显示概览。选中、换题、过期或撤权时释放待选状态。
 
 每个会话同时只处理一轮。requestId 的重复请求在同一身份、会话和相同请求内容下复用进行中任务或已完成响应；内容不同返回冲突。首次请求尚无 conversationId 时，以可信身份、scopeKey 和 requestId 定位该轮，避免网络重试新建重复会话。处理中的另一个 requestId 返回 turn_in_progress。缓存响应只在重新确认范围及授权有效后返回，已完成响应仅缓存最近 6 轮，随会话过期释放。已淘汰轮次的 requestId 以有界过期标记保留至会话结束，重复提交返回 409 request_expired；每会话最多接受 100 轮，达到上限返回 409 conversation_limit 并提示新建会话，用于同时约束标记集合大小。客户端取消等待后，可用同一个 requestId 查询该轮结果。已经收到明确失败结果后，用户再次尝试使用新的 requestId 发起新一轮。
 
+### 回答语言与展示偏好
+
+`locale` 可选 zh 或 en，省略或 null 时仍接受请求。语言优先级为明确的中英文回答要求、本轮 locale、旧调用方的问题主要语言，最后默认中文。识别到冲突或未支持的语言要求时返回 clarification；无效 locale 返回 422 invalid_request。界面的地区语言由前端归一化为 zh/en。
+
+新回答通过 `answerLanguage` 保存实际语言，`responseStyle` 保存 default、brief 或 ids_names。用户可要求简短回答，或只列实验编号和名称；这些偏好只影响展示，不改变检索目标、来源、权限及覆盖提示。数据库原名、步骤正文、数值和单位保持原记录，不按界面语言重写。
+
+发送前固定本轮语言和页面对象。候选选择、实验游标续页继承原问题的偏好；字段分段及 Methods 页码续问沿用原轮语言。网络重试须保留完整请求体，同一个 requestId 改变 locale 等内容返回 request_conflict。已保存回答与 Markdown 复制按该轮 answerLanguage 呈现，按钮等界面操作文字跟随当前界面语言。
+
 ### Methods 查询
 
-`pageObject`、来源及候选新增 `method` 类型，capabilities 的可读类型包含 method。支持任意页面按编号、完整名称查询方法，按标题关键词查找方法，以及读取指定实验登记的方法。方法标题查询最多展示 `name_candidate_limit` 个经详情复核的结果（默认8个），目录未查完或超过展示限制返回 partial；完整查完标题但无匹配返回 empty，不推断步骤正文也无匹配。
+`pageObject`、来源及候选支持 method 类型，capabilities 的可读类型包含 method。支持任意页面按编号、完整名称查询方法，按标题关键词查找方法，以及读取指定实验登记的方法。方法标题查询最多展示 `name_candidate_limit` 个经详情复核的结果（默认8个），目录未查完或超过展示限制返回 partial；完整查完标题但无匹配返回 empty，不推断步骤正文也无匹配。
+
+询问实验使用了哪个方法时，返回 `experimentMethod` 登记结果，包含实验和方法的核实来源；明确请求步骤时才返回方法正文，并令 experimentMethod 为 null。登记结果不依赖模型摘要，不因模型不可用而添加降级提示。
+
+`experimentMethod` 包含 experimentId、可空的 methodId/methodName 和 registrationState：
+
+| registrationState | 字段与来源要求 |
+|---|---|
+| verified | methodId、methodName 均有值；实验和方法须有对应来源，methodName 与方法来源的原名一致 |
+| unregistered | methodId、methodName 均为 null；保留已核实的实验来源 |
+| unavailable | 保留实验登记的 methodId，methodName 为 null；保留实验来源，不生成未核实的方法名称或详情链接 |
 
 方法详情保留操作顺序和正文 Markdown，包括段落、表格；元数据标题按文字转义。步骤正文受 `method_text_chars` 约束（默认10000字符），按完整步骤边界展示，无法容纳的步骤保留标题与详情提示，返回 partial。前端复用安全 Markdown 渲染及链接过滤。来源按经核实的 method 编号链接到 `/method/:ID`。
 
 实验登记 `methodID` 为空时返回 empty 并保留实验来源；已登记方法详情不存在、超时或暂不可用时返回 partial，保留已核实的实验来源。401/403 仍拒绝整轮证据并撤销相关内存状态。直接方法查询在无可核对来源时使用原有错误响应。method 来源和候选进入现有缓存、历史、标题与访问范围复核；重启后归档可读，活动会话过期，旧历史格式沿用现有默认值。
+
+### 可见字段读取
+
+明确对象后可询问序列、标注、区段、备注、属性、引用、结构、作者、日期、分布、记录原值、原件或结构关联。
+`visibleFields` 保存 `entityType/entityId/fields/page/pageCount`；fields中的state区分present、missing和null，value保留API实际JSON值，包含0。
+显示字段按visible_text_chars分段，可用同一对象与字段加“第2段”读取；结构关系使用“第2页”。英文续问对应 segment 2 和 page 2。响应仅保存当前段值。长字符串representation=text-fragment；长结构为json-fragment，offset/totalCharacters注明原序列化字符范围，可顺序拼接后解析。常规字段representation=value保留原类型。
+
+元件字段来自part/detail，属性包含原测量与条件、校准及参考编号；原件通过part/{ID}/originals取白名单元数据，私有路径不返回。
+背景结构及引用来自context/detail，结构关联经relationships读取。实验原测量/分布以记录ID保留，可用“记录原值，记录ID=r1”定位。
+校准来源类型为calibration，由现有Web校准预览读取，不能拼接不存在的独立页面。方法长正文可用“步骤原文”分段。
+
+目录显式筛选语法如“查找功能为CDS的元件”、“查找作者包含Lab的方法”，支持现有目录的名称/编号/功能/序列/类型/宿主/日期/作者白名单。
+每页使用候选限额，逐项核对实际字段；部分页明确范围，不宣称全库完整。可指定“第2页”，页间变动需重新查询。
+方法步骤正文搜索如“查找步骤包含酵母的方法”优先调用method/search，可追加“第2页”。服务端从第一页沿游标读取到所需页，校验同一generation并复核每个方法详情及命中步骤；methodSearch含page/pageSize/total/hasMore/generation，409提示重查。旧API无此接口时仅第一页有界回读，未完成全部目录则partial。
 
 ### 宿主与条件查询
 
@@ -78,7 +111,7 @@ selection 统一为 {"candidateId": "本轮服务生成的随机标识"}。candi
 
 ### 历史列表与详情
 
-首次 query 分配 conversationId，首个成功归档轮次创建历史记录，不需要单独 POST 会话。保存原问题、发送时 pageObject、requestId、完整已验证 Answer、所属 Cookie/scopeKey 和 UTC 创建/更新时间。标题只从用户首条成功保存的问题去除格式并截取 80 个字符，不从模型推导实体名称。所有成功保存的轮次独立于 6 轮 RAM 缓存保存；每会话仍最多接受 100 轮。归档失败或容量满不会丢弃实时答案，Answer.notices 增加 history_not_saved，明确该轮无法从持久历史恢复；不自动淘汰原历史。若首次归档失败后沿同一 conversationId 继续提问且存储恢复，标题取首次成功保存的问题；失败轮不自动补写，重复其 requestId 仍复用原来的未保存结果。
+首次 query 分配 conversationId，首个成功归档轮次创建历史记录，不需要单独 POST 会话。保存原问题、发送时 pageObject、requestId、请求语言及完整已验证 Answer、所属 Cookie/scopeKey 和 UTC 创建/更新时间。标题只从用户首条成功保存的问题去除格式并截取 80 个字符，不从模型推导实体名称。所有成功保存的轮次独立于 6 轮 RAM 缓存保存；每会话仍最多接受 100 轮。归档失败或容量满不会丢弃实时答案，Answer.notices 增加 history_not_saved，明确该轮无法从持久历史恢复；不自动淘汰原历史。若首次归档失败后沿同一 conversationId 继续提问且存储恢复，标题取首次成功保存的问题；失败轮不自动补写，重复其 requestId 仍复用原来的未保存结果。
 
 `GET /assistant/conversations?scopeKey=demo-scope-v1&offset=0` 返回本 Cookie、本范围的列表。offset 为 0 至 2^63-1 的整数，默认为 0，每页最多 20 个，按 updatedAt 倒序排列。同页每个会话首轮的来源、候选和页面对象须经当前 GPCS 详情权限复核，才能返回首条成功保存的问题标题。
 
@@ -110,6 +143,8 @@ selection 统一为 {"candidateId": "本轮服务生成的随机标识"}。candi
 
 读取前对本页所有轮次的 sources/candidates 与 pageObject 去重，逐个调用 GPCS.detail 核实权限；为保护标题，也复核首轮实体，即使该页为空。目录探测 200 不能证明实体详情可读。任何 401/403 整页不返回标题、turns 或 facts，并清空当前共享范围内存；另一并发请求在复核期间发现撤权时，迟到历史同样返回 forbidden，缓存重试返回 conversation_expired，不附旧证据。超预算或上游失败同样整页失败。读取使用当前权限，但返回当时保存的 Answer，不以当前数值、名称或条件覆盖历史，不调用模型。
 
+旧历史缺少 answerLanguage、responseStyle 或 experimentMethod 时，读取分别使用 zh、default 和 null，不回写原 JSON。升级与回退须按[运行部署](deployment.md#查询版本升级与回退)配套保留历史副本；旧版程序不保证能读取新增请求字段。
+
 resumable 只反映当前进程 RAM 中该会话是否仍有效；闲置达到 30 分钟、被容量回收或服务重启后为 false。读取不延长闲置时间、不重建 RAM。有效会话可继续用原 conversationId 追问，页面及样本选择规则不变；只读历史可复制问题开始新会话，不恢复长期模型记忆。Cookie 丢失后无法定位原浏览器历史，Cookie 也不能授予 GPCS 数据权限。
 
 `DELETE /assistant/conversations/{conversationId}?scopeKey=demo-scope-v1` 返回 `{conversationId, deleted:true}`。只删除本 Cookie、本范围的归档及对应 RAM，不访问 GPCS 或模型，因此上游暂时不可达时也能清理本地。正在处理的会话返回 409 turn_in_progress，删除后旧 conversationId 不能继续查询，迟到结果不能重建已删除会话。没有对应归档或属于其他 Cookie 均为 404 conversation_not_found；范围变化为 409 scope_changed。配置尚未授权时仍拒绝删除。
@@ -124,6 +159,8 @@ resumable 只反映当前进程 RAM 中该会话是否仍有效；闲置达到 3
 |---|---|
 | requestId、conversationId、scopeKey | 字符串，分别对应请求、会话和本次验证的范围 |
 | status | answer、clarification、empty、partial、unsupported、sources_only |
+| answerLanguage | zh 或 en，实际回答语言；旧历史缺省为 zh |
+| responseStyle | default、brief 或 ids_names，展示偏好；旧历史缺省为 default |
 | summary | Markdown 字符串或 null。摘要无法可靠生成时为 null |
 | candidates | 数组，元素按上文候选结构返回；澄清用，其余为空 |
 | sources | 数组，元素含 sourceId、entityType、entityId、label。前端根据 entityType/id 生成本地命名路由 |
@@ -133,6 +170,10 @@ resumable 只反映当前进程 RAM 中该会话是否仍有效；闲置达到 3
 | notices | 数组，元素含 code、text，说明字段缺失、限制或部分失败 |
 | partExperiments | 对象或 null；仅列元件关联实验时提供，结构与验证规则见下文。旧JSON缺少时默认为null |
 | partOverview | 对象或 null。元件概览含 partId、functionality、sequenceLength、noteExcerpt 和 strength。旧历史缺字段时默认为 null |
+| experimentMethod | 对象或 null；实验所用方法的登记结果，结构与来源要求见 Methods 查询。旧历史缺省为 null |
+| experimentSearch | 对象或 null；宿主与条件查询的实验列表、方法登记及分页覆盖，见相应查询章节 |
+| visibleFields | 对象或 null；当前可读字段或片段、页码及表示方式，见可见字段读取 |
+| methodSearch | 对象或 null；方法正文搜索的 page、pageSize、total、hasMore 和 generation |
 | presentation | text或measurements，默认为text；只有明确数据回答才能启用无摘要时的事实表回退，旧JSON不从facts猜测意图 |
 
 每条 fact 包含 sourceIds、experimentId、recordId、sampleId、contextId、partIds、relationshipKinds、measureName、value、unit、recordEnvironment。value 保留上游实际类型及精度，空值与 0 分开处理。recordId 缺失或无法唯一匹配时，输出 experimentDetails、实验来源和缺失提示，不生成该行的数值 fact。全局条件集中在 experimentDetails，按 experimentId 关联，首版不做单位换算或自动合并实验条件。
@@ -143,17 +184,17 @@ partOverview.partId 对应已验证的 part 来源，名称从该来源取得。
 
 实验概览给出编号、名称、已记录日期和测量记录数。整体条件从 globalEnvironment 提取，保留原值、单位和已有分布，附实验来源。查询记录测量时使用独立的测量回答。
 
-网页据此生成“元件关联的实验”和“说明”两节，表格为编号、名称、关联方式、测量数据；名称来自sources，链接由前端命名路由生成，“查看测量”使用实验详情的 `#experiment-records`。LLM仅为该表组织短说明，输出受条数、长度与来源白名单约束；超限或引用错误则放弃说明，已验证的表格仍可用。summary在此场景保存转义后的说明条目，完整facts/条件/coverage/notices继续保存于Answer，界面不固定追加原始明细。
+关联实验回答生成“元件关联的实验”和“说明”两节。默认表格包含编号、名称、关联方式及测量链接；ids_names 仅显示编号和名称两列。名称来自 sources，链接由前端命名路由生成，“查看测量”定位到实验详情的 `#experiment-records`。说明由服务端按已核实关系生成，不调用自由模型摘要；只列编号与名称时不追加摘要。完整 facts、条件、coverage 和 notices 仍保存在 Answer，必要覆盖及历史保存提示保持可见。
 
-专门询问测量使用数据摘要路径，返回presentation=measurements；无可靠摘要时，网页用已验证facts回退展示实验、记录、样本、测量、数值与原单位。模型自由文本引用合规仍不能证明科学结论正确，实测样例必须人工核对结论。覆盖有限或读取变化的必要提示以简短说明保留，history_not_saved始终可见。旧历史使用原summary、来源和必要提示，即使summary缺失且有facts，也不自动推断为测量问题；不重新调用模型或改写历史。原summary本身的内容保持当时版本。
+专门询问测量使用数据摘要路径，返回presentation=measurements；无可靠摘要时，网页用已验证facts回退展示实验、记录、样本、测量、数值与原单位。模型摘要采用本轮语言，要求保留原数值精度、单位、零值和未知值，且不得从名称或日期推断实验设计。未执行元件关联查询时，不把空的内部关联元数据作为实验“没有关联”的证据。来源校验和提示约束不能证明自由文本的科学正确性，真实模型结果仍须核对原始来源。覆盖有限或读取变化的必要提示以简短说明保留，history_not_saved始终可见。旧历史使用原summary、来源和必要提示，即使summary缺失且有facts，也不自动推断为测量问题；不重新调用模型或改写历史。原summary本身的内容保持当时版本。
 
-状态优先顺序为权限失败的 HTTP 错误、其余无法取得证据的 HTTP 错误、clarification、unsupported、partial、empty、sources_only、answer。partial 与模型失败同时发生时保留 partial、summary=null，并加入 model_unavailable 提示。实验本身已核实但没有测量行时，返回来源和 missing_measurements 提示，使用 answer 或 sources_only；empty 仅表示本次查询无匹配对象或关联。直读实验时 coverage 的 direct/context 均为 null，并额外返回 records={loaded,total,hasMore}；关系检索时 records 为 null，direct/context 按关系条目数量统计，去重后的测量数由 facts 长度表达。
+状态优先顺序为权限失败的 HTTP 错误、其余无法取得证据的 HTTP 错误、clarification、unsupported、partial、empty、sources_only、answer。需要模型摘要的路径中，partial 与模型失败同时发生时保留 partial、summary=null，并加入 model_unavailable 提示。实验本身已核实但没有测量行时，返回来源和 missing_measurements 提示，使用 answer 或 sources_only；empty 表示本次查询没有匹配对象、关联或登记方法，不代表数据库其他范围没有记录。直读实验时 coverage 的 direct/context 均为 null，并额外返回 records={loaded,total,hasMore}；关系检索时 records 为 null，direct/context 按关系条目数量统计，去重后的测量数由 facts 长度表达。
 
 GET capabilities 失败响应的 requestId 可为 null；POST 的 requestId 使用客户端请求值，格式不合法时由服务生成。首次 query 必须校验 capabilities 是否 available，false 时返回 503 scope_unresolved 或 gpcs_unavailable。
 
 ## 4. 错误和预算
 
-错误响应为 {"requestId": "…", "code": "…", "message": "…"}，不带旧来源。
+错误响应为 {"requestId": "…", "code": "…", "message": "…"}，不带旧来源。code 和 HTTP 状态不随语言变化；查询错误使用本轮回答语言。capabilities 与历史 GET/DELETE 可带 locale=zh/en，仅控制系统提示，不参与身份、权限或 scopeKey 推导。参数校验失败时优先使用仍可读取的合法语言参数，否则采用缺省语言。历史正文始终保留各自 answerLanguage。
 
 | HTTP 状态 | code 与处理 |
 |---|---|
@@ -185,39 +226,3 @@ GET capabilities 失败响应的 requestId 可为 null；POST 的 requestId 使�
 以上初始数值均作为具名配置集中管理，实际配置随运行记录保存，后续调整保留原因与测量依据。
 
 每个上游响应最多 5 MiB，送入模型的证据 JSON 最多 24000 个字符，按完整记录裁剪并给出覆盖提示。元件长序列已支持按段读取；原件公共元数据与现有授权下载入口已接入，原附件内容解析和全文检索尚未实现。服务日志保留请求编号、范围标识、状态、耗时和读取数量，凭据及完整实验内容不进入默认日志。
-
-
-### 可见字段读取
-
-明确对象后可询问序列、标注、区段、备注、属性、引用、结构、作者、日期、分布、记录原值、原件或结构关联。
-`visibleFields` 保存 `entityType/entityId/fields/page/pageCount`；fields中的state区分present、missing和null，value保留API实际JSON值，包含0。
-显示字段按visible_text_chars分段，可用同一对象与字段加“第2段”读取；结构关系使用“第2页”。响应仅保存当前段值。长字符串representation=text-fragment；长结构为json-fragment，offset/totalCharacters注明原序列化字符范围，可顺序拼接后解析。常规字段representation=value保留原类型。
-
-元件字段来自part/detail，属性包含原测量与条件、校准及参考编号；原件通过part/{ID}/originals取白名单元数据，私有路径不返回。
-背景结构及引用来自context/detail，结构关联经relationships读取。实验原测量/分布以记录ID保留，可用“记录原值，记录ID=r1”定位。
-校准来源类型为calibration，由现有Web校准预览读取，不能拼接不存在的独立页面。方法长正文可用“步骤原文”分段。
-
-目录显式筛选语法如“查找功能为CDS的元件”、“查找作者包含Lab的方法”，支持现有目录的名称/编号/功能/序列/类型/宿主/日期/作者白名单。
-每页使用候选限额，逐项核对实际字段；部分页明确范围，不宣称全库完整。可指定“第2页”，页间变动需重新查询。
-方法步骤正文搜索如“查找步骤包含酵母的方法”优先调用method/search，可追加“第2页”。服务端从第一页沿游标读取到所需页，校验同一generation并复核每个方法详情及命中步骤；methodSearch含page/pageSize/total/hasMore/generation，409提示重查。旧API无此接口时仅第一页有界回读，未完成全部目录则partial。
-
-
-### Reply language and presentation
-
-`Query.locale` optionally accepts `zh` or `en`; omitted/null remains valid. An explicit
-Chinese/English reply instruction wins over locale, then a legacy request uses the
-question language, falling back to Chinese. Conflicting or unsupported language requests
-produce clarification. Invalid locale returns 422.
-
-Every new `Answer` records `answerLanguage` (`zh`/`en`) and `responseStyle`
-(`default`/`brief`/`ids_names`). Old saved answers without these fields read as `zh`
-and `default`; stored JSON and original source text are not rewritten. History JSON
-contains the actual values, so changing the UI locale does not change prior replies.
-Candidate selection and experiment continuation retain the original reply preferences.
-Retries must retain the entire request body: changing locale with the same request ID
-returns `request_conflict`.
-
-Capabilities and history GET/DELETE accept optional `locale=zh|en` for system errors.
-This argument never determines identity, permissions or scope. Query errors use the
-resolved reply language; archived answers keep their own language. Source names,
-scientific values, units and original method steps retain the source text.

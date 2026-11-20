@@ -43,22 +43,16 @@ def test_part_table_includes_only_verified_associations_and_merges_relationship_
         assert answer['facts'][0]['value'] == 0
 
 
-def test_part_summary_uses_compact_notes_without_measurement_or_condition_dump():
-    def model(request):
-        payload = json.loads(request.content)
-        data = json.loads(payload['messages'][-1]['content'])
-        evidence = data['evidence']
-        assert 'facts' not in evidence
-        assert 'experimentDetails' not in evidence
-        assert evidence['verifiedAssociations'][0]['experimentId'] == '7'
-        content = {'notes': ['当前列出已核实的关联。'], 'sourceIds': ['experiment:7']}
-        return httpx.Response(200, json={'choices': [{'message': {'content': json.dumps(content)}}]})
-
+def test_part_summary_uses_only_verified_relationship_descriptions():
     config = configured(model_url='http://model/v1', model_name='fixture')
+    def model(request):
+        return httpx.Response(503)
     with TestClient(create_app(config, gpcs_transport=httpx.MockTransport(relationships), model_transport=httpx.MockTransport(model))) as client:
-        response = ask(client, message='Which experiments used this part?', pageObject={'type': 'part', 'id': '12'})
-        assert response.status_code == 200
-        assert response.json()['summary'] == '- 当前列出已核实的关联。'
+        result = ask(client, message='Which experiments used this part?', pageObject={'type':'part','id':'12'}).json()
+        assert 'Direct associations' in result['summary']
+        assert 'Context associations' in result['summary']
+        assert 'temperature' not in result['summary']
+        assert 'model_unavailable' not in {notice['code'] for notice in result['notices']}
 
 
 def test_verified_relationship_survives_a_missing_measurement_value():
@@ -159,9 +153,11 @@ def test_invalid_notes_never_remove_the_verified_table(content):
     config = configured(model_url='http://model/v1', model_name='fixture')
     with TestClient(create_app(config, gpcs_transport=httpx.MockTransport(relationships), model_transport=httpx.MockTransport(model))) as client:
         result = ask(client, message='part 12 associated experiments', pageObject=None).json()
-        assert result['summary'] is None
+        assert 'Direct associations' in result['summary']
+        assert 'Unsupported reference' not in result['summary']
+        assert 'https://unverified.example' not in result['summary']
         assert result['partExperiments']['experiments'][0]['experimentId'] == '7'
-        assert 'model_unavailable' in {notice['code'] for notice in result['notices']}
+        assert 'model_unavailable' not in {notice['code'] for notice in result['notices']}
 
 
 def test_old_answers_and_new_association_history_remain_readable_after_restart():

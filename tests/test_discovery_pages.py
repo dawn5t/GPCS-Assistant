@@ -21,6 +21,20 @@ def fixture(request):
     return httpx.Response(404)
 
 
+@pytest.mark.parametrize('entity', ['experiment', 'experiments'])
+def test_english_host_search_retains_language_when_continued(entity):
+    with TestClient(create_app(configured(), gpcs_transport=httpx.MockTransport(fixture))) as client:
+        first = ask(client, message=f'Find {entity}, host is Saccharomyces cerevisiae. Please answer in English.',
+                    locale='zh', pageObject=None).json()
+        assert first['experimentSearch'] is not None
+        assert first['answerLanguage'] == 'en'
+        token = first['experimentSearch']['coverage']['nextCursor']
+        next_page = ask(client, requestId='english-next', conversationId=first['conversationId'],
+                        message='下一页', locale='zh', pageObject=None, pageCursor=token).json()
+        assert next_page['answerLanguage'] == 'en'
+        assert next_page['experimentSearch']['items'][0]['experimentId'] == '2'
+
+
 def test_native_search_pages_keep_query_identity_and_retry():
     with TestClient(create_app(configured(),gpcs_transport=httpx.MockTransport(fixture))) as client:
         first=ask(client,message='找培养基是 YPD 的实验',pageObject=None).json()

@@ -64,16 +64,27 @@ async def method_search(gpcs: GPCS, result, keyword: str) -> None:
     result.update(status='partial' if partial else 'answer' if search.matches else 'empty', summary='\n\n'.join(lines))
 
 
-async def experiment_method(gpcs: GPCS, result, identity: str, *, expected_name: str | None = None) -> None:
+async def experiment_method(gpcs: GPCS, result, identity: str, *, expected_name: str | None = None, steps: bool = False) -> None:
     experiment, _ = await gpcs.experiment_metadata(identity, expected_name=expected_name)
     result['sources'].append(dict(sourceId=f'experiment:{experiment.ID}', entityType='experiment', entityId=str(experiment.ID), label=experiment.name))
     if experiment.methodID in (None, 0, '0', ''):
         result.update(status='empty', summary=text(result['answerLanguage'], 'method_unregistered'))
+        if not steps:
+            result['experimentMethod'] = dict(experimentId=str(experiment.ID), methodId=None, methodName=None, registrationState='unregistered')
         return
     try:
-        await method_detail(gpcs, result, str(experiment.methodID))
+        if steps:
+            await method_detail(gpcs, result, str(experiment.methodID))
+        else:
+            method = await gpcs.method(str(experiment.methodID))
+            result['sources'].append(dict(sourceId=f'method:{method.ID}', entityType='method', entityId=str(method.ID), label=method.name))
+            result['experimentMethod'] = dict(experimentId=str(experiment.ID), methodId=str(method.ID), methodName=method.name, registrationState='verified')
+            result.update(status='answer', summary=text(result['answerLanguage'], 'registered_method_brief',
+                experiment=experiment.ID, method=method.ID, name=literal(method.name)))
     except Failure as exc:
         if exc.status in (401, 403):
             raise
         result.update(status='partial', summary=text(result['answerLanguage'], 'method_unavailable'))
+        if not steps:
+            result['experimentMethod'] = dict(experimentId=str(experiment.ID), methodId=str(experiment.methodID), methodName=None, registrationState='unavailable')
         notice(result, 'method_unavailable', text(result['answerLanguage'], 'method_retry'))

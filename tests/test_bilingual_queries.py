@@ -1,9 +1,12 @@
+import json
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from assistant.App import create_app
-from test_query import ask, configured
+from test_query import ask, configured, fixture as measurement_fixture
 from test_global_query import catalog_fixture
 from test_research_queries import method_fixture
 
@@ -150,3 +153,83 @@ def test_validation_errors_use_non_query_locale_and_invalid_name_is_english():
         answer = ask(client, message='show part "bad#filter"', locale='en', pageObject=None).json()
         assert answer['status'] == 'clarification'
         assert 'typed object ID' in answer['summary']
+
+
+
+def test_registered_method_is_brief_but_explicit_steps_keep_original_text():
+    with TestClient(create_app(configured(), gpcs_transport=httpx.MockTransport(method_fixture))) as client:
+        answer = ask(client, message='Which method was used in the current experiment? Please answer briefly in English and include the source link.', pageObject={'type':'experiment','id':'1'}).json()
+        assert answer['experimentMethod'] == {'experimentId':'1', 'methodId':'3', 'methodName':'酿酒酵母流式检测', 'registrationState':'verified'}
+        assert '保留原始流式记录。' not in answer['summary']
+        steps = ask(client, requestId='steps', message='实验1的方法步骤是什么？', pageObject=None).json()
+        assert steps['experimentMethod'] is None
+        assert '保留原始流式记录。' in steps['summary']
+        missing = ask(client, requestId='missing', message='实验2的方法是什么？', pageObject=None).json()
+        assert missing['experimentMethod']['registrationState'] == 'unregistered'
+        assert missing['experimentMethod']['methodId'] is None
+
+
+def test_associations_ignore_unsupported_scientific_inference_from_model():
+    def model(request):
+        return httpx.Response(200, json={'choices':[{'message':{'content':'{"notes":["These dates establish a time series and replicates."],"sourceIds":["experiment:7"]}'}}]})
+    with TestClient(create_app(configured(model_url='http://model/v1', model_name='fixture'), gpcs_transport=httpx.MockTransport(catalog_fixture), model_transport=httpx.MockTransport(model))) as client:
+        answer = ask(client, message='Which experiments used part BCD8? List only experiment IDs and names. Please answer in English.', pageObject=None).json()
+        assert answer['status'] == 'answer'
+        assert answer['responseStyle'] == 'ids_names'
+        assert answer['summary'] is None
+        assert answer['partExperiments']['experiments'][0]['experimentId'] == '7'
+        assert 'model_unavailable' not in {n['code'] for n in answer['notices']}
+
+
+@pytest.mark.parametrize('locale,language,summary', [('en','English','The recorded signal is 0.'), ('zh','Chinese','记录的信号值为0。')])
+def test_measurement_model_uses_reply_language_and_preserves_evidence(locale, language, summary):
+    def model(request):
+        payload = json.loads(request.content)
+        assert 'Write the reply in ' + language in payload['messages'][0]['content']
+        assert 'Do not infer time series' in payload['messages'][0]['content']
+        assert 'Do not round' in payload['messages'][0]['content']
+        evidence = json.loads(payload['messages'][-1]['content'])['evidence']
+        assert 'verifiedAssociations' not in evidence
+        assert 'targetPartIds' not in evidence
+        assert [row['value'] for row in evidence['facts']] == [0, None]
+        assert [row['unit'] for row in evidence['facts']] == ['', None]
+        return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps({'summary':summary,'sourceIds':['experiment:7']})}}]})
+    with TestClient(create_app(configured(model_url='http://model/v1',model_name='fixture'), gpcs_transport=httpx.MockTransport(measurement_fixture),model_transport=httpx.MockTransport(model))) as client:
+        answer = ask(client, message='Show measurements for experiment 7.',locale=locale,pageObject=None).json()
+        assert answer['summary'] == summary
+        assert answer['answerLanguage'] == locale
+        assert [row['value'] for row in answer['facts']] == [0, None]
+
+
+@pytest.mark.parametrize('status', [401, 403, 404, 503])
+def test_method_registration_failure_never_invents_a_verified_method(status):
+    def fixture(request):
+        if request.url.path == '/api/method/detail/3':
+            return httpx.Response(status)
+        return method_fixture(request)
+    with TestClient(create_app(configured(),gpcs_transport=httpx.MockTransport(fixture))) as client:
+        response = ask(client,message='Which method was used in experiment 1?',locale='en',pageObject=None)
+        if status in (401,403):
+            assert response.status_code == status
+            assert 'experimentMethod' not in response.json()
+            assert 'sources' not in response.json()
+        else:
+            answer = response.json()
+            assert answer['status'] == 'partial'
+            assert answer['experimentMethod'] == {'experimentId':'1','methodId':'3','methodName':None,'registrationState':'unavailable'}
+            assert [source['sourceId'] for source in answer['sources']] == ['experiment:1']
+
+
+
+def test_legacy_association_note_environment_still_starts_but_unknown_keys_fail(tmp_path):
+    legacy = tmp_path / 'legacy.env'
+    legacy.write_text('GPCS_ASSISTANT_SUMMARY_NOTE_ITEMS=1\nGPCS_ASSISTANT_SUMMARY_NOTE_CHARS=20\n', encoding='utf-8')
+    config = configured(_env_file=legacy)
+    with TestClient(create_app(config, gpcs_transport=httpx.MockTransport(catalog_fixture))) as client:
+        answer = ask(client, message='Which experiments used part BCD8?', pageObject=None).json()
+        assert answer['status'] == 'answer'
+        assert answer['partExperiments']['experiments'][0]['experimentId'] == '7'
+        assert 'Direct associations' in answer['summary']
+    legacy.write_text('GPCS_ASSISTANT_UNKNOWN_SETTING=1\n', encoding='utf-8')
+    with pytest.raises(ValidationError):
+        configured(_env_file=legacy)

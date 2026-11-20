@@ -36,7 +36,7 @@ def reply_options(message: str, locale: Language | None = None) -> ReplyOptions:
     clarification = 'language_unsupported' if unsupported else 'language_conflict' if len(languages) > 1 else None
     language = next(iter(languages)) if len(languages) == 1 and not clarification else fallback
     style = 'ids_names' if re.search(r'IDs?\s+and\s+names?|只列.*(?:编号|名称)', instructions, re.I) else 'brief' if re.search(r'briefly|concisely|简短|简要', instructions, re.I) else 'default'
-    content = 'steps' if re.search(r'\bsteps?\b|操作步骤|具体步骤|步骤原文', masked, re.I) else 'registration'
+    content = 'steps' if re.search(r'\bsteps?\b|步骤', masked, re.I) else 'registration'
     return ReplyOptions(language, style, content, clarification)
 
 
@@ -102,7 +102,6 @@ MESSAGES: dict[str, tuple[str, str]] = {
     'field_missing': ('未记录字段', 'Field not recorded'),
     'unknown': ('未知（null）', 'Unknown (null)'),
     'evidence_limit': ('模型输入超出预算，按完整记录裁剪；原始证据表保持可核对。', 'Model input was limited to complete records; the original evidence remains available.'),
-    'association_limit': ('简短说明的输入超出预算，关联表仍保留全部已核实结果。', 'The notes exceeded the input limit; the association table retains all verified results.'),
     'number_invalid': ('编号必须是 1 至 20 位的正整数。', 'An ID must be a positive integer of 1 to 20 digits.'),
     'one_target': ('请先选一个要查询的元件或实验。', 'Choose one part or experiment to query first.'),
     'number_type': ('这是元件还是实验的编号？', 'Is this a part ID or an experiment ID?'),
@@ -133,6 +132,10 @@ MESSAGES: dict[str, tuple[str, str]] = {
     'context_overview': ('背景 {identity}：{name}；宿主：{host}', 'Context {identity}: {name}; host: {host}'),
     'object_empty': ('当前范围内未找到{kind} {identity}。', 'No {kind} {identity} was found in the current scope.'),
     'context_label': ('背景 {identity}', 'Context {identity}'),
+    'registered_method_brief': ('实验 [{experiment}](/experiment/{experiment}) 登记的方法：[{name}](/method/{method})（方法 {method}）。', 'Experiment [{experiment}](/experiment/{experiment}) registers [{name}](/method/{method}) (method {method}).'),
+    'direct_association': ('直接关联来自已核实的测量记录。', 'Direct associations come from verified measurement records.'),
+    'context_association': ('经背景关联来自已核实的遗传背景关系，无需元件出现在测量行的元件列表中。', 'Context associations come from verified genetic-context relationships; the part need not appear in the measurement row’s part list.'),
+
 }
 
 

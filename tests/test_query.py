@@ -442,12 +442,12 @@ def test_summary_receives_verified_context_association_and_deterministic_samplin
         assert association['partId']=='12'
         assert association['experimentId']=='7'
         assert association['relationshipKinds']==['context-records']
-        content=json.dumps({'notes':['元件12经遗传背景关联实验7。'],'sourceIds':['experiment:7']})
+        content=json.dumps({'summary':'元件12经遗传背景关联实验7。','sourceIds':['experiment:7']})
         return httpx.Response(200,json={'choices':[{'message':{'content':content}}]} if protocol=='openai' else {'message':{'content':content}})
     with TestClient(create_app(configured(model_url='http://model/v1',model_name='fixture',model_protocol=protocol),gpcs_transport=httpx.MockTransport(upstream),model_transport=httpx.MockTransport(model))) as client:
-        result=ask(client,message='元件12用于哪些实验',pageObject={'type':'part','id':'12'}).json()
+        result=ask(client,message='元件12的测量值',pageObject={'type':'part','id':'12'}).json()
         assert result['status']=='answer'
-        assert result['summary']=='- 元件12经遗传背景关联实验7。'
+        assert result['summary']=='元件12经遗传背景关联实验7。'
 
 def test_cached_candidates_recheck_object_visibility():
     revoked=[False]

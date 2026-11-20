@@ -287,7 +287,8 @@ class Assistant:
             await visible_fields(gpcs, result, obj, question, fields)
             return []
         if intent == 'experiment_method':
-            await experiment_method(gpcs, result, obj.get('experimentId', obj['id']), expected_name=obj.get('name') if kind == 'experiment' else None)
+            await experiment_method(gpcs, result, obj.get('experimentId', obj['id']), expected_name=obj.get('name') if kind == 'experiment' else None,
+                                    steps=reply_options(question).methodContent == 'steps')
             return []
         if kind == 'context':
             context = await gpcs.context(obj['id'], expected_name=obj.get('name'))
@@ -325,8 +326,15 @@ class Assistant:
             samples = dict.fromkeys(fact['sampleId'] for fact in result['facts'] if fact['sampleId'])
             related = [{'type': 'sample', 'id': sample, 'name': sample,
                         'experimentId': str(data['ID']), 'sampleId': sample} for sample in samples]
-        if result['status'] != 'empty':
-            result['summary'] = await summarize(model, question, result, associations_only=associations_only)
+        if associations_only:
+            kinds = {kind for row in result['partExperiments']['experiments'] for kind in row['relationshipKinds']}
+            notes = [text(result['answerLanguage'], key) for kind, key in
+                     [('direct-records', 'direct_association'), ('context-records', 'context_association')] if kind in kinds]
+            result['summary'] = '\n'.join('- ' + note for note in notes) if result['responseStyle'] != 'ids_names' and notes else None
+            if result['status'] not in ('empty', 'partial'):
+                result['status'] = 'answer'
+        elif result['status'] != 'empty':
+            result['summary'] = await summarize(model, question, result)
             if result['summary'] and result['status'] != 'partial':
                 result['status'] = 'answer'
             elif not result['summary']:

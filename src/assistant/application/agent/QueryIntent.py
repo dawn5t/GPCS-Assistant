@@ -109,7 +109,7 @@ METHOD_OF_EXPERIMENT = re.compile(
     r'\bmethod\s+(?:of|for|used\s+in)\s+(?:this\s+)?experiment\b', re.I,
 )
 
-EXPERIMENT_ENTITY = re.compile(r'实验(?!方法)|\bexperiment\b', re.I)
+EXPERIMENT_ENTITY = re.compile(r'实验(?!方法)|\bexperiments?\b', re.I)
 
 METHOD_DISCOVERY = re.compile(
     r'^(?:(?:请|帮我|我想)\s*)*(?:(?:知道|了解|查找|查询|查看|查|找|列出|看看|看)\s*)?'

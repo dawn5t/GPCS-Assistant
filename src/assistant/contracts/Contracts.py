@@ -196,6 +196,23 @@ class VisibleFields(BaseModel):
     pageCount: int
 
 
+class ExperimentMethod(BaseModel):
+    experimentId: str = Field(pattern=r'^[1-9][0-9]*$', max_length=20)
+    methodId: str | None = Field(default=None, pattern=r'^[1-9][0-9]*$', max_length=20)
+    methodName: str | None = None
+    registrationState: Literal['verified', 'unregistered', 'unavailable']
+
+    @model_validator(mode='after')
+    def verify_registration(self):
+        if self.registrationState == 'verified' and (self.methodId is None or self.methodName is None):
+            raise ValueError('Verified registration requires a method ID and name.')
+        if self.registrationState == 'unregistered' and (self.methodId is not None or self.methodName is not None):
+            raise ValueError('Unregistered methods cannot contain a method ID or name.')
+        if self.registrationState == 'unavailable' and (self.methodId is None or self.methodName is not None):
+            raise ValueError('Unavailable registration requires an ID and no unverified name.')
+        return self
+
+
 class Answer(BaseModel):
     answerLanguage: Literal['zh', 'en'] = 'zh'
     responseStyle: Literal['default', 'brief', 'ids_names'] = 'default'
@@ -215,10 +232,20 @@ class Answer(BaseModel):
     experimentSearch: ExperimentSearchResult | None = None
     visibleFields: VisibleFields | None = None
     methodSearch: MethodSearchCoverage | None = None
+    experimentMethod: ExperimentMethod | None = None
     presentation: Literal['text', 'measurements'] = 'text'
 
     @model_validator(mode='after')
     def verify_part_sources(self):
+        if self.experimentMethod is not None:
+            registration = self.experimentMethod
+            sources = {(source.entityType, source.entityId, source.sourceId): source for source in self.sources}
+            if ('experiment', registration.experimentId, 'experiment:' + registration.experimentId) not in sources:
+                raise ValueError('Method registration requires a verified experiment source.')
+            if registration.registrationState == 'verified':
+                source = sources.get(('method', registration.methodId, 'method:' + registration.methodId))
+                if source is None or source.label != registration.methodName:
+                    raise ValueError('Verified method requires its matching source and original name.')
         if self.experimentSearch is not None:
             identities = {(s.entityType, s.entityId) for s in self.sources}
             seen = set()

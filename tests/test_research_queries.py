@@ -54,7 +54,8 @@ def test_yeast_method_discovery_returns_catalog_sources_without_claiming_recorde
 def test_experiment_method_uses_only_registered_method_and_survives_history_read():
     with TestClient(create_app(configured(), gpcs_transport=httpx.MockTransport(method_fixture))) as client:
         answer = ask(client, message='实验1用了什么方法？', pageObject=None).json()
-        assert '保留原始流式记录。' in answer['summary']
+        assert answer['experimentMethod']['registrationState'] == 'verified'
+        assert '保留原始流式记录。' not in answer['summary']
         assert [source['sourceId'] for source in answer['sources']] == ['experiment:1', 'method:3']
         history = client.get('/assistant/conversations/' + answer['conversationId'], params={'scopeKey': 'fixture-v1'})
         assert history.status_code == 200
@@ -324,6 +325,18 @@ def search_fixture(request):
             'globalEnvironment': [], 'records': [record],
         })
     return method_fixture(request)
+
+
+@pytest.mark.parametrize('entity', ['experiment', 'experiments'])
+def test_english_yeast_search_keeps_its_limited_host_scope(entity):
+    with TestClient(create_app(configured(), gpcs_transport=httpx.MockTransport(search_fixture))) as client:
+        response = ask(client, message=f'Find yeast {entity}. Please answer in English.', pageObject=None)
+        assert response.status_code == 200
+        answer = response.json()
+        assert answer['status'] == 'partial'
+        assert answer['answerLanguage'] == 'en'
+        assert answer['experimentSearch']['items'][0]['experimentId'] == '1'
+        assert 'host_scope' in {notice['code'] for notice in answer['notices']}
 
 
 def test_host_search_verifies_the_live_record_and_uses_its_experiment_method():

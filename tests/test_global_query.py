@@ -295,8 +295,7 @@ def test_model_can_supply_an_intent_without_replacing_a_typed_target():
         if 'message' in data:
             content = {'intent': 'part_experiments', 'target': {'type': 'part', 'id': '1211'}}
         else:
-            assert data['evidence']['verifiedAssociations'][0]['partId'] == '32'
-            content = {'notes': ['有已核实的关联实验。'], 'sourceIds': ['experiment:7']}
+            content = {'notes': ['Unverified design assertion'], 'sourceIds': ['experiment:7']}
         return httpx.Response(200, json={'choices': [{'message': {'content': json.dumps(content)}}]})
 
     config = configured(model_url='http://model/v1', model_name='fixture')
@@ -304,7 +303,7 @@ def test_model_can_supply_an_intent_without_replacing_a_typed_target():
                                model_transport=httpx.MockTransport(model))) as client:
         answer = ask(client, message='请介绍元件编号32主要在哪些场景应用', pageObject=None).json()
         assert answer['partExperiments']['partId'] == '32'
-        assert answer['summary'] == '- 有已核实的关联实验。'
+        assert answer['summary'] == '- 直接关联来自已核实的测量记录。'
 
 
 def test_archived_overview_and_pre_overview_answers_roundtrip(tmp_path):
