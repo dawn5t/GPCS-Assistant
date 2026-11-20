@@ -289,7 +289,11 @@ def analyze_question(question: str) -> Question:
         mention = max((match for _, match in mentions), key=lambda match: match.end() - match.start())
         outside = question[:mention.start()] + question[mention.end():]
         bare = not LOOKUP_PREFIX.sub('', outside.strip('*`_')).strip(NAME_END)
-        return Question(intent or ('overview' if bare else None), next(iter(ids.values())))
+        target = next(iter(ids.values()))
+        if (intent is None and target.type in ('method', 'experiment')
+                and re.search(METHOD_ENTITY, masked, re.I) and re.search(r'步骤|\bsteps?\b', masked, re.I)):
+            intent = 'experiment_method' if target.type == 'experiment' else 'overview'
+        return Question(intent or ('overview' if bare else None), target)
     if SAMPLE_NUMBER.search(masked.translate(ID_WIDTH)):
         raise QueryError('sample_parent')
 

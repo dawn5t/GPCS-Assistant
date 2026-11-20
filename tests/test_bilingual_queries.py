@@ -201,6 +201,27 @@ def test_measurement_model_uses_reply_language_and_preserves_evidence(locale, la
         assert [row['value'] for row in answer['facts']] == [0, None]
 
 
+@pytest.mark.parametrize('message', [
+    'method 3 steps',
+    'Show method 3 steps. Please answer in English.',
+    'Show the method steps for experiment 1. Please answer in English.',
+])
+def test_explicit_method_steps_are_not_changed_by_model_suggestions(message):
+    def model(request):
+        proposal = {'intent': 'find', 'target': {'type': 'method', 'id': '3'}}
+        return httpx.Response(200, json={'choices': [{'message': {'content': json.dumps(proposal)}}]})
+    config = configured(model_url='http://model/v1', model_name='fixture')
+    with TestClient(create_app(config, gpcs_transport=httpx.MockTransport(method_fixture),
+                               model_transport=httpx.MockTransport(model))) as client:
+        response = ask(client, message=message, locale='en', pageObject={'type': 'part', 'id': '32'})
+        assert response.status_code == 200
+        answer = response.json()
+        assert answer['status'] == 'answer'
+        assert answer['experimentMethod'] is None
+        assert '保留原始流式记录。' in answer['summary']
+        assert answer['answerLanguage'] == 'en'
+
+
 @pytest.mark.parametrize('status', [401, 403, 404, 503])
 def test_method_registration_failure_never_invents_a_verified_method(status):
     def fixture(request):
