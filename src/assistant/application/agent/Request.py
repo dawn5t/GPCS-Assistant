@@ -16,14 +16,3 @@ OUTPUT_INSTRUCTION = re.compile(
     r")(?=$|[.!?。！？;；,，])",
     re.I,
 )
-
-
-def query_text(message: str) -> str:
-    continuation = re.search(r'[,，]\s*(?:(?:page|segment)\s+[1-9][0-9]*|第\s*[1-9][0-9]*\s*[页段])\s*[.!?。！？]*$', message, re.I)
-    suffix = message[continuation.start():] if continuation else ''
-    message = message[:continuation.start()] if continuation else message
-    masked = QUOTES.sub(lambda m: ' ' * len(m[0]), message)
-    result = message
-    for match in reversed(list(OUTPUT_INSTRUCTION.finditer(masked))):
-        result = result[:match.start()] + result[match.end():]
-    return result.strip(' \t\r\n.!?。！？;；,，') + suffix

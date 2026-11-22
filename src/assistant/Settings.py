@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     gpcs_timeout: float = Field(default=15, gt=0, allow_inf_nan=False)
     model_timeout: float = Field(default=60, gt=0, allow_inf_nan=False)
     session_ttl: float = Field(default=1800, gt=0, allow_inf_nan=False)
+    continuation_state_bytes: int = Field(default=1024 * 1024, ge=1)
     owner_sessions: int = Field(default=5, ge=1)
     service_sessions: int = Field(default=100, ge=1)
     history_limit: int = Field(default=6, ge=1)

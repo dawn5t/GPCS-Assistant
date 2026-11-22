@@ -3,7 +3,7 @@ from uuid import uuid4
 from assistant.application.Reply import reply_options, text
 
 from assistant.application.Conversation import PendingPage, Session
-from assistant.application.agent.Discovery import ExperimentSearch
+from assistant.application.Query import ExperimentSearch
 from assistant.application.query.Discovery import discover_experiments
 from assistant.application.query.Retrieval import notice
 from assistant.contracts.Contracts import ExperimentSearchItem, ExperimentMatchCondition, ExperimentSearchResult, ExperimentSearchCoverage, MethodCoverage
@@ -11,7 +11,6 @@ from assistant.contracts.Failure import Failure
 from assistant.infrastructure.GPCSClient import GPCS
 
 OPERATORS = {'=':'eq','#':'contains','>':'gt','>=':'gte','<':'lt','<=':'lte'}
-EXACT_HOSTS = {'酿酒酵母':'Saccharomyces cerevisiae','大肠杆菌':'Escherichia coli'}
 
 
 async def search_page(gpcs: GPCS, result, search: ExperimentSearch | None, session: Session, body) -> None:
@@ -24,7 +23,7 @@ async def search_page(gpcs: GPCS, result, search: ExperimentSearch | None, sessi
         session.pending_page = None
     if search is None:
         raise Failure(422, 'invalid_search', '缺少查询条件。')
-    if any(host.casefold() in ('酵母','yeast') for host in search.hosts):
+    if search.host_groups:
         if search.conditions or len(search.hosts) > 1:
             result.update(status='clarification',summary=text(result['answerLanguage'], 'host_specific'))
             return
@@ -34,19 +33,19 @@ async def search_page(gpcs: GPCS, result, search: ExperimentSearch | None, sessi
         result['experimentSearch'].update(queryId=body.requestId, methodsRequested=search.methods)
         notice(result,'host_scope',text(result['answerLanguage'], 'host_scope'))
         return
-    hosts = [EXACT_HOSTS.get(host,host) for host in search.hosts]
+    hosts = list(search.hosts)
     conditions = [dict(field=c.field,op=OPERATORS[c.operator],value=c.value,unit=c.unit,scope=c.scope) for c in search.conditions]
     try:
         page = await gpcs.experiment_search(hosts, conditions, cursor=previous.cursor if previous else None)
     except Failure as exc:
-        if exc.status in (404,503) and previous is None:
-            if len(search.conditions)>1 or (search.hosts and search.conditions) or len(search.hosts)>1:
-                raise Failure(503,'search_unavailable','当前服务尚不支持此组合检索，请稍后重试。') from None
+        if exc.status in (404,503) and previous is None and not search.hosts and len(search.conditions)==1:
+            # This legacy scan evaluates the same single predicate and scope on details.
+            # Its bounded catalog coverage is always partial; exact host queries never use it.
             await discover_experiments(gpcs,result,search)
             result['status']='partial'
             result['experimentSearch']['coverage'].update(complete=False,total=None)
             result['experimentSearch'].update(queryId=body.requestId,methodsRequested=search.methods)
-            notice(result,'search_unavailable',text(result['answerLanguage'], 'search_unavailable'))
+            notice(result,'search_unavailable',text(result['answerLanguage'],'search_unavailable'))
             return
         if exc.status == 409:
             session.pending_page=None
@@ -98,3 +97,41 @@ async def search_page(gpcs: GPCS, result, search: ExperimentSearch | None, sessi
             methodsCoverage=MethodCoverage(requested=len(requested),verified=verified,complete=verified==len(requested))).model_dump())
     if page.total==0:
         result.update(status='empty',summary=text(result['answerLanguage'], 'experiment_empty'))
+
+
+async def search_pages(gpcs, result, search, session, body, *, plan):
+    """Read additional result pages within the same request's transport budget."""
+    search = session.pending_page.search if search is None and session.pending_page else search
+    await search_page(gpcs,result,search,session,body)
+    if session.pending_page:
+        session.pending_page.plan=plan
+    if plan.action.resultRange!='all' or result.get('experimentSearch') is None:
+        return
+    merged=result['experimentSearch']['items'][:]
+    sources={s['sourceId']:s for s in result['sources']}
+    notices={n['code']:n for n in result['notices']}
+    while session.pending_page and gpcs.calls+2<gpcs.http_limit:
+        cursor=session.pending_page.token
+        next_body=body.model_copy(update={'pageCursor':cursor})
+        page_result=dict(result, sources=[], notices=[], experimentSearch=None)
+        try:
+            await search_page(gpcs,page_result,None,session,next_body)
+        except Failure as exc:
+            if exc.status in (401,403,409) or exc.code not in ('query_timeout','tool_budget','gpcs_unavailable'):
+                raise
+            break
+        if session.pending_page:
+            session.pending_page.plan=plan
+        merged.extend(page_result['experimentSearch']['items'])
+        sources.update((s['sourceId'],s) for s in page_result['sources'])
+        notices.update((n['code'],n) for n in page_result['notices'])
+        result.update(page_result)
+    result['experimentSearch']['items']=merged
+    result['experimentSearch']['coverage']['verified']=len(merged)
+    result['sources']=list(sources.values())
+    result['notices']=list(notices.values())
+    requested={item['methodId'] for item in merged if item['methodId'] is not None} if search.methods else set()
+    verified={source['entityId'] for source in sources.values() if source['entityType']=='method'} & requested
+    result['experimentSearch']['methodsCoverage']=dict(requested=len(requested),verified=len(verified),complete=requested==verified)
+    if requested!=verified:
+        result['status']='partial'

@@ -99,10 +99,13 @@ class Notice(BaseModel):
 class ExperimentAssociation(BaseModel):
     experimentId: str = Field(pattern=r'^[1-9][0-9]*$', max_length=20)
     relationshipKinds: list[Literal['direct-records', 'context-records']] = Field(min_length=1, max_length=2)
+    methodId: str | None = None
 
 class PartExperimentsAnswer(BaseModel):
     partId: str = Field(pattern=r'^[1-9][0-9]*$', max_length=20)
     experiments: list[ExperimentAssociation]
+    queryId: str | None = None
+    coverage: 'ExperimentSearchCoverage | None' = None
 
 StrengthSelectionOutcome = Literal['display-default', 'first-valid-default', 'no-valid-measurements',
                                    'default-unavailable', 'default-ambiguous']
@@ -177,6 +180,8 @@ class MethodSearchCoverage(BaseModel):
     total: int
     hasMore: bool
     generation: str
+    queryId: str | None = None
+    nextCursor: str | None = None
 
 
 class VisibleField(BaseModel):
@@ -194,6 +199,8 @@ class VisibleFields(BaseModel):
     fields: list[VisibleField]
     page: int
     pageCount: int
+    queryId: str | None = None
+    nextCursor: str | None = None
 
 
 class ExperimentMethod(BaseModel):
@@ -213,9 +220,62 @@ class ExperimentMethod(BaseModel):
         return self
 
 
+class ColumnIssue(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    entityType: EntityKind
+    entityId: str
+    recordId: str | None = None
+    column: str
+    state: Literal['missing', 'null', 'empty', 'unread', 'unavailable']
+
+
+class AnswerDisplay(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    format: Literal['default', 'table', 'brief'] = 'default'
+    columns: list[str] = Field(default_factory=list)
+    unavailableColumns: list[str] = Field(default_factory=list)
+    columnIssues: list[ColumnIssue] = Field(default_factory=list)
+
+    @model_validator(mode='after')
+    def verify_cells(self):
+        if len(self.columns) != len(set(self.columns)):
+            raise ValueError('Display columns must be unique.')
+        seen = set()
+        for issue in self.columnIssues:
+            key = (issue.entityType, issue.entityId, issue.recordId, issue.column)
+            if issue.column not in self.columns or key in seen:
+                raise ValueError('Cell issues require a requested column and a unique cell.')
+            seen.add(key)
+        return self
+
+
+class AppliedHost(BaseModel):
+    value: str
+    match: Literal['exact', 'group'] = 'exact'
+
+
+class AppliedCondition(BaseModel):
+    field: str
+    op: Literal['eq', 'contains', 'gt', 'gte', 'lt', 'lte']
+    value: StrengthValue | str
+    unit: str | None = None
+    scope: Literal['record', 'experiment', 'effective']
+
+
+class AppliedQuery(BaseModel):
+    hosts: list[AppliedHost] = Field(default_factory=list)
+    conditions: list[AppliedCondition] = Field(default_factory=list)
+    combination: Literal['and'] = 'and'
+    sameRecord: bool = True
+    resultKind: Literal['experiments', 'records'] = 'experiments'
+    relationshipKinds: list[Literal['direct-records', 'context-records']] = Field(default_factory=list)
+
+
 class Answer(BaseModel):
     answerLanguage: Literal['zh', 'en'] = 'zh'
     responseStyle: Literal['default', 'brief', 'ids_names'] = 'default'
+    display: AnswerDisplay | None = None
+    appliedQuery: AppliedQuery | None = None
     requestId: str
     conversationId: str
     scopeKey: str

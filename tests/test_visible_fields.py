@@ -152,7 +152,9 @@ def test_native_method_body_pages_follow_generation_cursor_and_keep_original_ste
         return upstream(request)
     with TestClient(create_app(configured(),gpcs_transport=httpx.MockTransport(handler))) as client:
         result=ask(client,message=question,pageObject=None).json()
-        assert result['methodSearch']=={'page':2,'pageSize':8,'total':2,'hasMore':False,'generation':'g1'}
+        assert {key: result['methodSearch'][key] for key in ('page','pageSize','total','hasMore','generation')}=={'page':2,'pageSize':8,'total':2,'hasMore':False,'generation':'g1'}
+        assert result['methodSearch']['queryId']
+        assert result['methodSearch']['nextCursor'] is None
         assert result['sources'][0]['sourceId']=='method:4'
         assert '酵母原始步骤' in result['summary']
 

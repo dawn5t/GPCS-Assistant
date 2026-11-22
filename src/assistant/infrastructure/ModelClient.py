@@ -5,6 +5,7 @@ import logging
 from time import perf_counter
 
 import httpx
+from pydantic import ValidationError
 
 logger = logging.getLogger('uvicorn.error')
 
@@ -14,8 +15,12 @@ class Model:
         self.calls=0
         self.deadline=deadline or perf_counter()+config.turn_timeout_seconds
         self.request_id = request_id
+        self.last_failure = None
+        self.validation_errors: list[str] = []
 
-    async def structured(self, instruction, payload, schema, *, max_output_tokens: int | None = None):
+    async def structured(self, instruction, payload, schema, *, max_output_tokens: int | None = None, timeout_seconds: float | None = None):
+        self.last_failure = None
+        self.validation_errors: list[str] = []
         if not self.config.model_url or not self.config.model_name or self.calls>=self.config.model_calls:
             return None
         self.calls+=1
@@ -44,7 +49,7 @@ class Model:
         if credential:
             headers['Authorization']='Bearer '+credential.get_secret_value()
         try:
-            remaining = min(self.config.model_timeout, self.deadline-perf_counter()-min(self.config.response_reserve_seconds,self.config.turn_timeout_seconds/2))
+            remaining = min(timeout_seconds if timeout_seconds is not None else self.config.model_timeout, self.config.model_timeout, self.deadline-perf_counter()-min(self.config.response_reserve_seconds,self.config.turn_timeout_seconds/2))
             if remaining <= 0:
                 failure = 'deadline'
                 return None
@@ -78,10 +83,18 @@ class Model:
                     return None
                 text = data['message']['content']
             return schema.model_validate_json(text)
+        except ValidationError as exc:
+            failure = 'ValidationError'
+            # Repair needs the constraint explanation, but never the rejected
+            # input object or exception context alongside it.
+            self.validation_errors = ['.'.join(str(part) for part in entry['loc']) + ': ' + entry['msg']
+                                      for entry in exc.errors(include_input=False, include_context=False, include_url=False)]
+            return None
         except (TimeoutError,httpx.HTTPError,ValueError,KeyError,IndexError,TypeError,AttributeError) as exc:
             failure = type(exc).__name__
             return None
         finally:
+            self.last_failure = failure
             logger.info('model_completed request_id=%s provider=%s model=%s status=%s error=%s duration_ms=%.3f input_tokens=%s output_tokens=%s',
                         self.request_id, self.config.model_provider or 'legacy',
                         response_model if isinstance(response_model, str) else None, status, failure,

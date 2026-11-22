@@ -201,9 +201,8 @@ def test_evidence_over_budget_retains_sources_and_reports_limit():
         assert any(n['code']=='evidence_limit' for n in data['notices'])
 
 def test_sample_candidates_keep_all_matching_records():
-    replies=iter([{'intent':'experiment_details','id':'7'},{'summary':'原始测量。','sourceIds':['experiment:7']},{'intent':'clarification'}])
     def model(req):
-        return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps(next(replies,{'summary':'原始测量。','sourceIds':['experiment:7']}))}}]})
+        return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps({'summary':'原始测量。','sourceIds':['experiment:7']})}}]})
     def upstream(req):
         if req.url.path == '/api/part/view' and 'filter' not in req.url.params:
             return httpx.Response(200,json={'items':[]})
@@ -318,7 +317,7 @@ def test_absolute_model_deadline_preserves_collected_evidence():
     async def model(req):
         await asyncio.sleep(0.3)
         return httpx.Response(200,json={})
-    config=configured(turn_timeout_seconds=0.15,model_timeout=1,model_url='http://model/v1',model_name='fixture')
+    config=configured(turn_timeout_seconds=0.15,gpcs_timeout=0.03,response_reserve_seconds=0.01,model_timeout=1,model_url='http://model/v1',model_name='fixture')
     with TestClient(create_app(config,gpcs_transport=httpx.MockTransport(fixture),model_transport=httpx.MockTransport(model))) as client:
         response=ask(client,message='实验7的测量值')
         assert response.status_code==200
@@ -326,8 +325,22 @@ def test_absolute_model_deadline_preserves_collected_evidence():
         assert len(response.json()['facts'])==2
 
 def test_sample_followup_keeps_selected_scope_when_model_names_same_experiment():
-    replies=iter([{'intent':'experiment_details','id':'7'},{'summary':'原始测量。','sourceIds':['experiment:7']},{'intent':'clarification'}, {'summary':'样本A。','sourceIds':['experiment:7']},{'intent':'experiment_details','id':'7'},{'summary':'样本A。','sourceIds':['experiment:7']}])
-    def model(req): return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps(next(replies))}}]})
+    repairs=[]
+    def model(req):
+        payload=json.loads(json.loads(req.content)['messages'][-1]['content'])
+        content={'summary':'原始测量。','sourceIds':['experiment:7']}
+        if 'message' in payload:
+            action={'tool':'measurements','target':{'mode':'reference','type':'experiment','reference':'page'}}
+            if payload['message']=='哪个样本？':
+                action.update(target={'mode':'reference','type':'experiment','reference':'previous'},chooseRelated='sample')
+            elif payload['message']=='它的条件呢':
+                if 'validationErrors' not in payload:
+                    action['target']={'mode':'id','type':'experiment','id':'7'}
+                else:
+                    repairs.extend(payload['validationErrors'])
+                    action['target']={'mode':'reference','type':'sample','reference':'previous'}
+            content={'action':action}
+        return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps(content)}}]})
     with TestClient(create_app(configured(model_url='http://model/v1',model_name='fixture'),gpcs_transport=httpx.MockTransport(fixture),model_transport=httpx.MockTransport(model))) as client:
         one=ask(client).json()
         two=ask(client,requestId='r2',conversationId=one['conversationId'],message='哪个样本？').json()
@@ -336,6 +349,7 @@ def test_sample_followup_keeps_selected_scope_when_model_names_same_experiment()
         assert [f['sampleId'] for f in three['facts']]==['A']
         followup=ask(client,requestId='r4',conversationId=one['conversationId'],message='它的条件呢').json()
         assert [f['sampleId'] for f in followup['facts']]==['A']
+        assert repairs  # A model-named experiment cannot silently broaden the selected sample.
 
 
 @pytest.mark.parametrize('message',[
@@ -381,11 +395,12 @@ def test_partial_retrieval_deadline_keeps_completed_experiment():
             await asyncio.sleep(0.3)
             return httpx.Response(200,json={'ID':8,'name':'late','records':[]})
         return fixture(req)
-    with TestClient(create_app(configured(turn_timeout_seconds=.15),gpcs_transport=httpx.MockTransport(upstream))) as client:
+    with TestClient(create_app(configured(turn_timeout_seconds=.15,gpcs_timeout=.04,response_reserve_seconds=.01),gpcs_transport=httpx.MockTransport(upstream))) as client:
         response=ask(client,message='元件12用于哪些实验',pageObject={'type':'part','id':'12'})
         assert response.status_code==200, response.json()
         assert response.json()['status']=='partial'
-        assert [f['recordId'] for f in response.json()['facts']]==['r-zero']
+        assert [item['experimentId'] for item in response.json()['partExperiments']['experiments']]==['7']
+        assert response.json()['facts']==[]
 
 
 @pytest.mark.parametrize('bad_pagination',[None,[],42])

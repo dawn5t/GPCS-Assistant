@@ -48,8 +48,10 @@ async def method_detail(gpcs: GPCS, result, identity: str, *, expected_name: str
     result.update(status='partial' if partial else 'answer', summary='\n\n'.join(lines))
 
 
-async def method_search(gpcs: GPCS, result, keyword: str) -> None:
+async def method_search(gpcs: GPCS, result, keyword: str, *, exact: bool = False) -> None:
     search = await gpcs.search_name('method', keyword)
+    if exact:
+        search.matches[:] = [item for item in search.matches if item.name.strip().casefold()==keyword.strip().casefold()]
     partial = not search.complete or len(search.matches) > gpcs.config.name_candidate_limit
     lines = [text(result['answerLanguage'], 'method_title_heading')]
     for match in search.matches[:gpcs.config.name_candidate_limit]:
@@ -71,6 +73,18 @@ async def experiment_method(gpcs: GPCS, result, identity: str, *, expected_name:
         result.update(status='empty', summary=text(result['answerLanguage'], 'method_unregistered'))
         if not steps:
             result['experimentMethod'] = dict(experimentId=str(experiment.ID), methodId=None, methodName=None, registrationState='unregistered')
+            display=result.get('display')
+            if display is not None:
+                if not display['columns']:
+                    display['columns']=['methodId','name','source']
+                state=('missing' if 'methodID' not in experiment.model_fields_set else
+                       'null' if experiment.methodID is None else 'empty' if experiment.methodID=='' else None)
+                if state and 'methodId' in display['columns']:
+                    display['columnIssues'].append(dict(entityType='experiment',entityId=str(experiment.ID),column='methodId',state=state))
+            if experiment.methodID in (0,'0'):
+                notice(result,'method_zero_sentinel',
+                       'The saved method ID is 0, which denotes an unregistered method in the GPCS legacy format.' if result['answerLanguage']=='en' else
+                       '原始方法编号为 0，按 GPCS 旧版约定表示尚未登记方法。')
         return
     try:
         if steps:

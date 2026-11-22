@@ -1,36 +1,39 @@
 """Read-only query orchestration with validated model proposals."""
 import asyncio
+import json
+from dataclasses import asdict
 import re
 from uuid import uuid4
 
-from pydantic import ValidationError
 
 from assistant.contracts.Failure import Failure
 from assistant.application.Reply import QueryError, ReplyOptions, reply_options, text, error_message
-from assistant.application.agent.Request import query_text
 from assistant.contracts.Contracts import ObjectRef
 from assistant.application.Conversation import PendingChoice, Session, SessionObject
 from assistant.infrastructure.GPCSClient import CatalogMatch, GPCS
 from assistant.infrastructure.ModelClient import Model
 from assistant.application.agent.Planning import plan
-from assistant.application.agent.Discovery import analyze_experiment_search
-from assistant.application.query.Pagination import search_page
+from assistant.application.Query import ObjectAction, SearchAction, MethodAction, CatalogAction, DialogueAction, Target
+from assistant.application.agent.Validation import resolve_reference
+from assistant.application.Conversation import PendingQuery
+from assistant.application.Query import ExperimentSearch, SearchCondition, DataIntent, NameRef
+from assistant.application.query.Associations import association_page
+from assistant.application.query.Measurements import record_measurements
+from assistant.application.query.Pagination import search_pages
 from assistant.application.agent.Summary import summarize
 from assistant.application.agent.QueryIntent import (
-    ENTITY, OVERALL, QUOTED_NAME, DataIntent, NameRef, Question, analyze_question,
-    entity_kind, literal_name_in,
+    OVERALL,
 )
-from assistant.application.query.Fields import requested_fields, visible_fields, method_body_search, catalog_fields
-from assistant.application.agent.Fields import catalog_filter, method_body_term
+from assistant.application.query.Fields import visible_fields, method_body_search, catalog_fields
 from assistant.application.query.Methods import method_detail, method_search, experiment_method
 from assistant.application.query.Retrieval import (
     empty_result, experiment, experiment_metadata, literal, notice, part_experiments, part_overview,
 )
 
-UNSUPPORTED = re.compile(
-    r'修改|删除|上传|保存|写入|新增|调用其他\s*API|外部\s*API|https?://|'
-    r'\b(?:write|update|delete|upload|save|insert|modify|create|remove|PubMed|UniProt|NCBI)\b', re.I,
-)
+SUPPORTED_COLUMNS = {'part_experiments':{'experimentId','name','relationshipKinds','methodId','source'},
+                     'experiment_search':{'experimentId','name','matchingRecords','matchingConditions','methodId','source'},
+                     'record_measurements':{'recordId','measurementName','value','unit','source'}}
+
 DIALOGUE = {
     '你好': 'greeting', '您好': 'greeting', '你好呀': 'greeting',
     '早上好': 'greeting', '晚上好': 'greeting', 'hi': 'greeting',
@@ -39,27 +42,6 @@ DIALOGUE = {
     '你是谁': 'help', '你能做什么': 'help', 'what can you do': 'help',
 }
 
-
-
-def _reference(hints: Question, page: SessionObject | None, session: Session) -> SessionObject | None:
-    def compatible(obj: SessionObject | None) -> bool:
-        if not obj:
-            return False
-        kind = 'experiment' if obj['type'] == 'sample' else obj['type']
-        expected = hints.reference_type or ('part' if hints.intent == 'part_experiments' else None)
-        return expected is None or kind == expected
-
-    if hints.reference == 'page':
-        return page if compatible(page) else None
-    if hints.reference == 'previous':
-        return session.current if compatible(session.current) else None
-    if hints.reference in ('context', 'demonstrative'):
-        if hints.reference == 'demonstrative' and page != session.page and compatible(page):
-            return page
-        if compatible(session.current):
-            return session.current
-        return page if compatible(page) else None
-    return None
 
 
 def _offer(result, session: Session, question: str, intent: DataIntent, objects: list[SessionObject]) -> None:
@@ -93,112 +75,189 @@ class Assistant:
 
     async def execute(self, body, cid, session: Session, *, gpcs=None):
         options = reply_options(body.message, body.locale)
-        if body.selection and session.pending:
-            options = session.pending.reply
-        elif body.pageCursor and session.pending_page:
-            options = session.pending_page.reply
-        result = empty_result(body, cid)
-        result.update(answerLanguage=options.language, responseStyle=options.style)
+        result = empty_result(body,cid)
+        result.update(answerLanguage=options.language,responseStyle=options.style)
         if options.clarification:
-            result.update(status='clarification', summary=text(options.language, options.clarification))
+            result.update(status='clarification',summary=text(options.language,options.clarification))
             return result
-        page: SessionObject | None = {'type': body.pageObject.type, 'id': body.pageObject.id} if body.pageObject else None
-        gpcs = gpcs or GPCS(self.config, self.gpcs_transport, self.gpcs_semaphore)
-        model = Model(self.config, self.model_transport, gpcs.deadline, request_id=body.requestId)
-
-        if body.pageCursor:
-            await search_page(gpcs, result, None, session, body)
-            return result
-
-        if body.selection:
-            pending = session.pending
-            obj = pending.candidates.get(body.selection.candidateId) if pending else None
-            if obj is None:
-                raise Failure(422, 'invalid_request', '候选不属于本会话当前的选择。')
-            await self._retrieve(gpcs, model, result, session, page, obj, pending.question, pending.intent, candidate=True)
-            return result
-
-        session.pending = None
+        page = {'type':body.pageObject.type,'id':body.pageObject.id} if body.pageObject else None
+        gpcs = gpcs or GPCS(self.config,self.gpcs_transport,self.gpcs_semaphore)
+        model = Model(self.config,self.model_transport,gpcs.deadline,request_id=body.requestId)
+        pending = session.pending_page
         question = body.message
-        retrieval_question = query_text(question)
-        # The protocol client also enforces the read-only boundary independently of wording.
-        if UNSUPPORTED.search(QUOTED_NAME.sub(' ', question)):
-            result.update(status='unsupported', summary=text(result['answerLanguage'], 'readonly'))
+        if body.pageCursor:
+            if pending is None or pending.token != body.pageCursor:
+                raise Failure(409,'page_expired','续查已失效，请重新提问。')
+            options=pending.reply
+            result.update(answerLanguage=options.language,responseStyle=options.style)
+            if isinstance(pending,PendingQuery):
+                proposal=pending.plan
+            else:
+                await search_pages(gpcs,result,None,session,body,plan=pending.plan)
+                if pending.plan:
+                    result['display']=dict(format=pending.plan.presentation.format,columns=pending.plan.presentation.columns,unavailableColumns=[c for c in pending.plan.presentation.columns if c not in SUPPORTED_COLUMNS['experiment_search']],columnIssues=[])
+                    action=pending.plan.action
+                    result['appliedQuery']=dict(hosts=[h.model_dump() for h in action.hosts],conditions=[c.model_dump() for c in action.conditions],combination='and',sameRecord=True,resultKind='experiments',relationshipKinds=[])
+                    if session.pending_page: session.pending_page.plan=pending.plan
+                self._limit_continuation(session,result)
+                return result
+        elif body.selection:
+            choice=session.pending
+            obj=choice.candidates.get(body.selection.candidateId) if choice else None
+            if obj is None or choice.plan is None:
+                raise Failure(422,'invalid_request','候选不属于当前查询。')
+            proposal=choice.plan.model_copy(deep=True)
+            selected_obj=obj
+            question=choice.question
+            proposal.action.chooseRelated=None
+            options=choice.reply
+            result.update(answerLanguage=options.language,responseStyle=options.style)
+        else:
+            session.pending=None
+            session.pending_page=None
+            dialogue=DIALOGUE.get(body.message.strip().casefold().rstrip('!?！？。.,，;；').strip())
+            if dialogue:
+                result.update(status='answer',summary=text(options.language,dialogue)[:self.config.chat_reply_chars])
+                return result
+            proposal=await plan(model,body.message,page,session.current,language=options.language)
+            if proposal is None:
+                result.update(status='clarification',summary=('无法可靠理解完整查询，请补充对象和筛选条件后重试。' if options.language=='zh' else 'Could not reliably interpret the complete query. Please specify the object and filters and retry.'))
+                return result
+        action=proposal.action
+        columns=proposal.presentation.columns
+        result['display']=dict(format=proposal.presentation.format,columns=columns,
+            unavailableColumns=[c for c in columns if c not in SUPPORTED_COLUMNS.get(action.tool,set(columns))],columnIssues=[])
+        if isinstance(action,DialogueAction):
+            result.update(status='unsupported' if action.tool=='unsupported' else 'clarification' if action.tool=='clarification' else 'answer',
+                          summary=text(options.language,'readonly' if action.tool=='unsupported' else 'target' if action.tool=='clarification' else action.reason if action.reason in ('greeting','thanks','help') else 'help'))
+            if action.tool=='clarification' and action.reason:
+                result['summary']=literal(action.reason[:self.config.chat_reply_chars])
             return result
-        dialogue = DIALOGUE.get(retrieval_question.strip().casefold().rstrip('!?！？。.,，;；').strip())
-        if dialogue:
-            result.update(status='answer', summary=text(options.language, dialogue)[:self.config.chat_reply_chars])
+        if isinstance(action,SearchAction):
+            result['appliedQuery']=dict(hosts=[h.model_dump() for h in action.hosts],conditions=[c.model_dump() for c in action.conditions],
+                combination='and',sameRecord=True,resultKind='experiments',relationshipKinds=[])
+            operators={'eq':'=','contains':'#','gt':'>','gte':'>=','lt':'<','lte':'<='}
+            search=ExperimentSearch(hosts=[h.value for h in action.hosts],conditions=[SearchCondition(c.field,operators[c.op],c.value,c.scope,c.unit) for c in action.conditions],methods=action.includeMethods,host_groups=any(h.match=='group' for h in action.hosts))
+            await search_pages(gpcs,result,search,session,body,plan=proposal)
+            if session.pending_page:
+                session.pending_page.plan=proposal
+                session.pending_page.reply=options
+            self._limit_continuation(session,result)
+            return result
+        if isinstance(action,CatalogAction):
+            await catalog_fields(gpcs,result,action)
+            return result
+        if isinstance(action,MethodAction):
+            if action.searchIn=='body':
+                await method_body_search(gpcs,result,action.term,action.page,expected_generation=pending.generation if body.pageCursor else None)
+                query_id=pending.query_id if body.pageCursor else body.requestId
+                if result.get('methodSearch') is not None:
+                    result['methodSearch'].update(queryId=query_id,nextCursor=None)
+                if result.get('methodSearch',{}).get('hasMore'):
+                    following=proposal.model_copy(deep=True)
+                    following.action.page+=1
+                    token=str(uuid4())
+                    query_id=pending.query_id if body.pageCursor else body.requestId
+                    session.pending_page=PendingQuery(token,following,options,'method_search',query_id=query_id,generation=result['methodSearch']['generation'])
+                    result['methodSearch'].update(queryId=query_id,nextCursor=token)
+                else:
+                    session.pending_page=None
+            else:
+                await method_search(gpcs,result,action.term,exact=action.match=='exact')
+            self._limit_continuation(session,result)
+            return result
+        target=action.target
+        obj=selected_obj if body.selection else resolve_reference(target,page,session)
+        if target.mode=='name' and not body.selection:
+            intent={'part_experiments':'part_experiments','experiment_method':'experiment_method','measurements':'measurements'}.get(action.tool,'overview')
+            if target.match=='contains': intent='find'
+            try:
+                obj=await self._resolve_name(gpcs,result,session,question,intent,NameRef(type=target.type,name=target.value),match=target.match)
+            except Failure as exc:
+                if exc.code not in ('invalid_search_name','object_not_found'): raise
+                result.update(status='clarification',summary=error_message(exc.code,exc.message,options.language) if exc.code=='invalid_search_name' else text(options.language,'match_changed'))
+                return result
+            if session.pending:
+                session.pending.plan=proposal
+            if obj is None: return result
+        if obj is None:
+            result.update(status='clarification',summary=text(options.language,'target'))
+            return result
+        if action.chooseRelated:
+            await self._offer_related(gpcs,result,session,body.message,action.chooseRelated,obj)
+            if session.pending: session.pending.plan=proposal
             return result
         try:
-            metadata_filter = catalog_filter(retrieval_question)
-            if metadata_filter:
-                await catalog_fields(gpcs, result, metadata_filter)
-                return result
-            body_term = method_body_term(retrieval_question)
-            if body_term:
-                await method_body_search(gpcs, result, *body_term)
-                return result
-            discovery = analyze_experiment_search(retrieval_question)
-            if discovery is not None:
-                await search_page(gpcs, result, discovery, session, body)
-                return result
-            hints = analyze_question(question)
-        except ValidationError:
-            result.update(status='clarification', summary=text(result['answerLanguage'], 'name_limit'))
-            return result
-        except QueryError as exc:
-            result.update(status='clarification', summary=text(options.language, exc.code))
-            return result
-
-        target, intent = hints.target, hints.intent
-        obj = _reference(hints, page, session)
-        if hints.choice_type:
-            await self._offer_related(gpcs, result, session, question, hints.choice_type, obj)
-            return result
-        if intent is None or (target is None and obj is None):
-            proposal = await plan(model, question, obj)
-            if proposal and proposal.intent == 'unsupported':
-                result.update(status='unsupported', summary=text(result['answerLanguage'], 'readonly'))
-                return result
-            if proposal and proposal.intent not in ('clarification', 'conversation'):
-                proposed = proposal.target
-                if target is None:
-                    # Typed numbers are accepted only by the deterministic parser above.
-                    if isinstance(proposed, NameRef) and literal_name_in(question, proposed.name):
-                        kinds = {entity_kind(word) for word in re.findall(ENTITY, QUOTED_NAME.sub(' ', question), re.I)}
-                        kind = next(iter(kinds)) if len(kinds) == 1 else None
-                        target = NameRef(type=kind, name=proposed.name)
-                    if proposed is not None and target is None:
-                        obj = None
-                intent = intent or proposal.intent
-
-        intent = intent or 'overview'
-        if isinstance(target, NameRef):
-            try:
-                if intent == 'method_search':
-                    await method_search(gpcs, result, target.name)
-                    return result
-                obj = await self._resolve_name(gpcs, result, session, question, intent, target)
-            except Failure as exc:
-                if exc.code == 'invalid_search_name':
-                    result.update(status='clarification', summary=error_message(exc.code, exc.message, options.language))
-                elif exc.code == 'object_not_found':
-                    result.update(status='clarification', summary=text(result['answerLanguage'], 'match_changed'))
+            if action.tool=='part_experiments':
+                part=await gpcs.detail('part',obj['id'],target_detail=True,expected_name=obj.get('name'))
+                state=await association_page(gpcs,result,part,query_id=body.requestId if not body.pageCursor else pending.state.query_id,
+                    relationship_kinds=action.relationshipKinds,all_results=action.resultRange=='all',
+                    state=pending.state if body.pageCursor else None)
+                if state:
+                    continued=proposal.model_copy(deep=True)
+                    continued.action.target=Target(mode='id',type='part',id=obj['id'])
+                    session.pending_page=PendingQuery(state.token,continued,options,'part_experiments',state)
                 else:
-                    raise
-                return result
-            if obj is None:
-                return result
-        elif isinstance(target, ObjectRef):
-            obj = {'type': target.type, 'id': target.id}
-        if obj is None:
-            result.update(status='clarification', summary=text(result['answerLanguage'], 'target'))
-            return result
+                    session.pending_page=None
+                result['appliedQuery']=dict(hosts=[],conditions=[],combination='and',sameRecord=True,resultKind='experiments',relationshipKinds=action.relationshipKinds)
+                kinds={kind for row in result['partExperiments']['experiments'] for kind in row['relationshipKinds']}
+                if options.style!='ids_names':
+                    result['summary']='\n'.join('- '+text(options.language,key) for kind,key in [('direct-records','direct_association'),('context-records','context_association')] if kind in kinds) or None
+                session.related=[{'type':'experiment','id':item['experimentId'],'name':item['name']} for item in result['experimentDetails']]
 
-        await self._retrieve(gpcs, model, result, session, page, obj, question, intent)
+            elif action.tool=='record_measurements':
+                await record_measurements(gpcs,result,obj,action.recordId)
+            elif action.tool=='experiment_method':
+                await experiment_method(gpcs,result,obj['id'],expected_name=obj.get('name'),steps=action.content=='steps')
+            elif action.tool=='object_details' and action.fields:
+                await visible_fields(gpcs,result,obj,'',action.fields,segment=action.segment,expected_signature=pending.generation if body.pageCursor else None,record_id=action.recordId)
+                signature=result.pop('_continuationGeneration',None)
+                fields=result.get('visibleFields')
+                query_id=pending.query_id if body.pageCursor else body.requestId
+                if fields: fields.update(queryId=query_id,nextCursor=None)
+                if fields and fields['page']<fields['pageCount']:
+                    following=proposal.model_copy(deep=True)
+                    following.action.segment+=1
+                    following.action.target=Target(mode='id',type=obj['type'],id=obj['id'])
+                    token=str(uuid4())
+                    query_id=pending.query_id if body.pageCursor else body.requestId
+                    session.pending_page=PendingQuery(token,following,options,'fields',query_id=query_id,generation=signature)
+                    fields.update(queryId=query_id,nextCursor=token)
+                else:
+                    session.pending_page=None
+            else:
+                await self._retrieve(gpcs,model,result,session,page,obj,question,'measurements' if action.tool=='measurements' else 'overview')
+        except Failure as exc:
+            if exc.code!='object_not_found': raise
+            session.pending=None
+            result.update(status='clarification' if body.selection else 'empty',summary=text(options.language,'match_changed') if body.selection else text(options.language,'object_empty',kind=obj['type'],identity=obj['id']))
+            return result
+        session.pending=None
+        session.current,session.page=obj,page
+        self._limit_continuation(session,result)
         return result
 
-    async def _resolve_name(self, gpcs, result, session, question, intent: DataIntent, target: NameRef) -> SessionObject | None:
+    def _limit_continuation(self,session,result):
+        pending=session.pending_page
+        if pending is None or pending.plan is None:
+            return
+        size=len(pending.plan.model_dump_json().encode())+len(pending.token.encode())+len((pending.generation or '').encode())
+        if isinstance(pending,PendingQuery):
+            if pending.state is not None:
+                size+=len(json.dumps(asdict(pending.state),ensure_ascii=False).encode())
+        else:
+            size+=len(json.dumps(asdict(pending.search),ensure_ascii=False).encode())+len(pending.cursor.encode())
+        if size<=self.config.continuation_state_bytes:
+            return
+        session.pending_page=None
+        if result.get('experimentSearch'): result['experimentSearch']['coverage']['nextCursor']=None
+        if result.get('partExperiments') and result['partExperiments'].get('coverage'): result['partExperiments']['coverage']['nextCursor']=None
+        for field in ('visibleFields','methodSearch'):
+            if result.get(field): result[field]['nextCursor']=None
+        result['status']='partial'
+        notice(result,'continuation_limit','查询范围过大，请缩小范围后重新提问。' if result['answerLanguage']=='zh' else 'The continuation is too large. Please narrow the query.')
+
+    async def _resolve_name(self, gpcs, result, session, question, intent: DataIntent, target: NameRef, *, match: str = 'exact') -> SessionObject | None:
         kind = target.type or {'part_experiments': 'part', 'experiment_method': 'experiment'}.get(intent)
         if kind == 'experiment' and intent == 'part_experiments':
             result.update(status='clarification', summary=text(result['answerLanguage'], 'part_target'))
@@ -213,7 +272,9 @@ class Assistant:
 
         key = target.name.strip().casefold()
         exact = [match for match in matches if match.name.strip().casefold() == key]
-        if exact and complete and intent != 'find':
+        if match=='exact':
+            matches = exact
+        elif exact and complete and intent != 'find':
             matches = exact
         if len(matches) == 1 and complete and intent != 'find':
             return _catalog_object(matches[0])
@@ -282,10 +343,6 @@ class Assistant:
     async def _retrieve_evidence(self, gpcs, model, result, obj: SessionObject, question: str,
                                  intent: DataIntent) -> list[SessionObject]:
         kind = obj['type']
-        fields = requested_fields(question, kind)
-        if fields:
-            await visible_fields(gpcs, result, obj, question, fields)
-            return []
         if intent == 'experiment_method':
             await experiment_method(gpcs, result, obj.get('experimentId', obj['id']), expected_name=obj.get('name') if kind == 'experiment' else None,
                                     steps=reply_options(question).methodContent == 'steps')

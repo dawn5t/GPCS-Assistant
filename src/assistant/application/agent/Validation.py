@@ -1,0 +1,160 @@
+"""Check proposed parameters before performing any GPCS operation."""
+import re
+from decimal import Decimal, InvalidOperation
+from assistant.application.Query import ObjectAction, SearchAction, MethodAction, CatalogAction, DialogueAction, QueryPlan
+from assistant.application.agent.QueryIntent import numbered_mentions
+from assistant.application.Query import CATALOG_FIELDS
+from assistant.application.query.Fields import FIELDS
+
+SPECIES_ALIASES: dict[str, tuple[str, ...]] = {
+    'Saccharomyces cerevisiae': ('酿酒酵母',),
+    'Escherichia coli': ('大肠杆菌',),
+}
+
+
+def normalize_hosts(plan: QueryPlan, message: str) -> None:
+    """Canonicalize verified species names on this request-owned plan only."""
+    if not isinstance(plan.action, SearchAction) or re.search(r'标签|label', message, re.I):
+        return
+    for host in plan.action.hosts:
+        if host.match != 'exact':
+            continue
+        for canonical, aliases in SPECIES_ALIASES.items():
+            if host.value in aliases:
+                host.value = canonical
+                break
+
+
+def literal_entity_name(message, name):
+    quoted=re.findall(r'“([^”]+)”|「([^」]+)」|"([^"\n]+)"',message)
+    for group in quoted:
+        value=next(item for item in group if item)
+        if name in value:
+            return name==value
+    query_words={'about','called','check','conditions','details','experiment','find','information',
+                 'measurements','named','overview','part','show','use','used','values','method','please'}
+    for match in re.finditer(re.escape(name),message):
+        if (match.start() and re.match(r'[A-Za-z0-9_+./-]',message[match.start()-1])) or (match.end()<len(message) and re.match(r'[A-Za-z0-9_+./-]',message[match.end()])):
+            continue
+        before=re.search(r'([A-Za-z0-9_+./-]+)[ \t]+$',message[:match.start()])
+        after=re.match(r'[ \t]+([A-Za-z0-9_+./-]+)',message[match.end():])
+        if all(not word or word[1].casefold() in query_words for word in (before,after)):
+            return True
+    return False
+
+
+def requirement_error(requirement, plan):
+    path=requirement.path
+    if path.startswith(('target','hosts','conditions','resultRange')):
+        path='action.'+path
+    if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*|\[[0-9]+\])*',path):
+        return f'Requirement path {path} must identify exactly one parameter.'
+    allowed={'target':('action.target','action.tool','action.resultKind','action.term','action.searchIn','action.match','action.fields','action.content','action.recordId'),'filter':('action.hosts','action.conditions','action.recordId','action.sameRecord','action.combination','action.term','action.searchIn','action.match','action.field','action.value','action.operator','action.fields','action.content'),
+             'range':('action.resultRange','action.resultKind','action.page'),'presentation':('presentation','action.fields')}
+    if not any(path==prefix or path.startswith(prefix+'.') or path.startswith(prefix+'[') for prefix in allowed[requirement.role]):
+        return f'Requirement role {requirement.role} disagrees with single parameter path {path}.'
+    node=plan.model_dump()
+    try:
+        for part in re.findall(r'[A-Za-z_][A-Za-z0-9_]*|[0-9]+',path):
+            node=node[int(part)] if isinstance(node,list) else node[part]
+    except (KeyError,IndexError,TypeError,ValueError):
+        return f'Requirement path {path} does not identify a planned parameter.'
+    if node is None or node==[]:
+        return f'Requirement path {path} maps to an empty parameter. Populate this parameter with the requested value; preserve the valid tool and target.'
+    if requirement.role=='filter':
+        values=[node] if not isinstance(node,(dict,list)) and path.endswith('.value') else [node.get('value')] if isinstance(node,dict) and 'value' in node else []
+        for value in values:
+            if value is not None and not supports_value(value,requirement.quote) and not (path.startswith('action.hosts') and any(alias in requirement.quote for alias in SPECIES_ALIASES.get(value,()))):
+                return 'Filter requirement quote does not support its planned value.'
+    return None
+
+
+def supports_value(value, quote):
+    if isinstance(value,(int,float)):
+        for token in re.findall(r'(?<![\d.])[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?(?![\d.])',quote):
+            try:
+                if Decimal(token)==Decimal(str(value)): return True
+            except InvalidOperation:
+                continue
+        return False
+    return str(value).casefold() in quote.casefold()
+
+
+def filter_evidence(plan, path, value, unit=None, aliases=()):
+    requirements=[]
+    for item in plan.requirements:
+        mapped=item.path if item.path.startswith('action.') else 'action.'+item.path
+        if item.role=='filter' and (mapped==path or mapped.startswith(path+'.') or mapped==path.rsplit('[',1)[0]):
+            requirements.append(item)
+    for item in requirements:
+        if not supports_value(value,item.quote) and not any(alias in item.quote for alias in aliases): continue
+        if unit is not None and not supports_value(unit,item.quote):
+            aliases={'C':('摄氏度','°C'),'h':('小时',),'min':('分钟',)}
+            if not any(word in item.quote for word in aliases.get(unit,())): continue
+        return True
+    return False
+
+
+def validate_plan(plan: QueryPlan, message: str) -> list[str]:
+    errors=[]
+    if plan.unresolvedRequirements and not isinstance(plan.action,DialogueAction):
+        errors.append('Unresolved requirements: ' + '; '.join(plan.unresolvedRequirements))
+    for requirement in plan.requirements:
+        if not requirement.quote or requirement.quote not in message:
+            errors.append('Requirement quote must occur verbatim in the question.')
+        if not isinstance(plan.action,DialogueAction):
+            if error := requirement_error(requirement,plan): errors.append(error)
+    action=plan.action
+    if isinstance(action,ObjectAction):
+        target=action.target
+        if target.mode=='id':
+            if not target.id or not target.id.isdigit() or int(target.id)<1:
+                errors.append('Target ID must be positive.')
+            mentions=numbered_mentions(message)
+            if not any(item.id==target.id and item.type==target.type for item, _ in mentions):
+                errors.append('Explicit typed ID must be present in question; page references use reference mode.')
+        elif target.mode=='name':
+            if not target.value or not literal_entity_name(message,target.value) or re.search(r'请列|附来源|列成表|please list',target.value,re.I):
+                errors.append('Target name must be a literal entity name, not output instructions.')
+        elif target.reference is None:
+            errors.append('Reference mode requires a reference.')
+        if action.tool=='part_experiments' and target.type!='part': errors.append('Part required.')
+        if action.tool in ('record_measurements','experiment_method') and target.type!='experiment': errors.append('Experiment required.')
+        if action.tool=='record_measurements' and (not action.recordId or action.recordId not in message): errors.append('Copy the full record ID verbatim.')
+        allowed_fields = ('recordId','measurementName','value','unit','source') if action.tool=='record_measurements' else ('ID','name',*FIELDS.get(target.type,{}))
+        if action.fields and any(name not in allowed_fields for name in action.fields): errors.append('Unsupported object field. Valid fields for '+target.type+': '+', '.join(allowed_fields)+'.')
+        mentions=numbered_mentions(message)
+        if mentions and target.mode=='reference': errors.append('Use the explicit typed object identifier rather than a page reference.')
+        if action.tool=='record_measurements' and target.mode!='id' and target.mode!='reference': errors.append('Record lookup requires an identified experiment.')
+    if isinstance(action,SearchAction):
+        if not action.hosts and not action.conditions: errors.append('At least one filter is required.')
+        if action.combination!='and' or not action.sameRecord or action.resultKind!='experiments': errors.append('Only AND on the same record returning experiments is supported.')
+        for index,host in enumerate(action.hosts):
+            aliases=() if re.search(r'标签|label',message,re.I) else SPECIES_ALIASES.get(host.value,())
+            if not filter_evidence(plan,f'action.hosts[{index}]',host.value,aliases=aliases): errors.append(f'action.hosts[{index}] requires a filter requirement quoting its exact value.')
+            if host.match=='exact' and host.value not in message and not any(alias in message for alias in aliases): errors.append('Host label lacks question evidence.')
+        if any(host.match=='group' and host.value.casefold() not in ('酵母','yeast') for host in action.hosts): errors.append('Unknown host group.')
+        for index,condition in enumerate(action.conditions):
+            if not filter_evidence(plan,f'action.conditions[{index}]',condition.value,condition.unit): errors.append(f'action.conditions[{index}] requires a filter requirement quoting its value and unit.')
+            if condition.op not in ('eq','contains') and not isinstance(condition.value,(float,int)): errors.append('Numeric comparison requires a numeric value.')
+            if condition.field.casefold() in ('temperature','time') and isinstance(condition.value,(float,int)) and not condition.unit: errors.append('Specify the unit of a numeric time or temperature filter.')
+            if isinstance(condition.value,str) and condition.value not in message: errors.append('Condition value lacks question evidence.')
+        if re.search(r'Condition\s*(?:为|=|是)',message,re.I) and not any(c.field.casefold()=='condition' for c in action.conditions): errors.append('The explicit Condition filter was omitted.')
+        if re.search(r'宿主|host',message,re.I) and not action.hosts: errors.append('The host filter was omitted.')
+    if isinstance(action,MethodAction):
+        if action.term not in message: errors.append('Search term must occur in question.')
+        if action.searchIn=='body' and action.match=='exact': errors.append('Exact method-body matching is not supported; ask for clarification rather than changing it to contains.')
+    if isinstance(action,CatalogAction):
+        if action.value not in message: errors.append('Catalog value lacks question evidence.')
+        if action.field not in CATALOG_FIELDS[action.kind] or re.search(r'[,=<>@#\x00-\x1f]',action.value): errors.append('Unsupported catalog filter.')
+    return errors
+
+
+def resolve_reference(target,page,session):
+    if target.mode=='id': return {'type':target.type,'id':target.id}
+    if target.mode!='reference': return None
+    current=session.current
+    obj=page if target.reference=='page' else current if target.reference=='previous' else (page or current)
+    identity_fields=('type','id','experimentId','sampleId')
+    if target.reference=='demonstrative' and page and current and any(page.get(field)!=current.get(field) for field in identity_fields): return None
+    return obj if obj and obj['type']==target.type else None

@@ -5,9 +5,11 @@ from collections.abc import Awaitable, Callable
 from typing import Literal, NotRequired, TypedDict
 from assistant.contracts.Contracts import Answer, Notice, Query
 from assistant.infrastructure.History import History
-from assistant.application.agent.QueryIntent import DataIntent
-from assistant.application.agent.Discovery import ExperimentSearch
+from assistant.application.Query import DataIntent
+from assistant.application.Query import ExperimentSearch
 from assistant.Settings import Settings
+from assistant.application.Query import QueryPlan
+from assistant.application.query.Associations import AssociationState
 from assistant.application.Reply import Language, ReplyOptions, reply_options, text
 from uuid import uuid4
 from assistant.contracts.Failure import Failure
@@ -25,6 +27,7 @@ class PendingChoice:
     intent: DataIntent
     candidates: dict[str, SessionObject]
     reply: ReplyOptions = field(default_factory=ReplyOptions)
+    plan: QueryPlan | None = None
 
 @dataclass
 class PendingPage:
@@ -38,6 +41,20 @@ class PendingPage:
     seen_count: int
     last_id: int
     reply: ReplyOptions = field(default_factory=ReplyOptions)
+    plan: QueryPlan | None = None
+    kind: Literal['experiment_search'] = 'experiment_search'
+
+
+@dataclass
+class PendingQuery:
+    token: str
+    plan: QueryPlan
+    reply: ReplyOptions
+    kind: Literal['part_experiments','fields','method_search']
+    state: AssociationState | None = None
+    query_id: str = ''
+    generation: str | None = None
+
 
 
 @dataclass
@@ -52,7 +69,7 @@ class Session:
     current: SessionObject | None = None
     page: SessionObject | None = None
     busy: bool = False
-    pending_page: PendingPage | None = None
+    pending_page: PendingPage | PendingQuery | None = None
 
 class Conversations:
     def __init__(self, config: Settings, clock: Callable[[], float], history: History) -> None:

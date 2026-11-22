@@ -1,6 +1,7 @@
 """Read explicitly requested public fields, preserving values and visible segments."""
 from assistant.application.Reply import text
 import json
+from hashlib import sha256
 import operator
 import re
 
@@ -57,7 +58,7 @@ def requested_fields(question: str, kind: str) -> list[str]:
             if any(re.search(re.escape(word), question, re.I) for word in words)]
 
 
-async def visible_fields(gpcs, result, obj, question: str, names: list[str]) -> None:
+async def visible_fields(gpcs, result, obj, question: str, names: list[str], *, segment: int | None = None, expected_signature: str | None = None, record_id: str | None = None) -> None:
     data = await gpcs.detail(obj['type'], obj['id'], expected_name=obj.get('name'), target_detail=True)
     if 'sequenceLength' in names:
         if isinstance(data.get('sequence'), str):
@@ -72,16 +73,21 @@ async def visible_fields(gpcs, result, obj, question: str, names: list[str]) -> 
             result['notices'].append(dict(code='relationship_fields_partial', text=text(result['answerLanguage'], 'relationship_fields_partial')))
     if 'records' in names:
         match = re.search(r'记录\s*ID\s*[:=]\s*([A-Za-z0-9_.:-]+)', question, re.I)
-        if match:
+        if record_id is not None or match:
+            selected_id=record_id if record_id is not None else match[1]
             records = data.get('records')
             if not isinstance(records, list):
                 raise Failure(502, 'upstream_invalid', '实验记录缺失或未知，无法定位指定记录。')
-            data['records'] = [row for row in records if row.get('ID') == match[1]]
+            data['records'] = [row for row in records if row.get('ID') == selected_id]
     if 'originals' in names:
         originals = await gpcs.originals(obj['id'])
         data['originals'] = [item.model_dump() for item in originals.items]
     fields = [VisibleField(name=name, value=public_field(name, data.get(name)),
               state='missing' if name not in data else 'null' if data[name] is None else 'present') for name in names]
+    signature=sha256(json.dumps([f.model_dump() for f in fields],ensure_ascii=False,sort_keys=True).encode()).hexdigest()
+    if expected_signature is not None and signature!=expected_signature:
+        raise Failure(409,'search_changed','字段内容已变化，请重新查询。')
+    result['_continuationGeneration']=signature
     limit = gpcs.config.visible_text_chars
     segments: list[list[VisibleField]] = []
     current: list[VisibleField] = []
@@ -106,7 +112,7 @@ async def visible_fields(gpcs, result, obj, question: str, names: list[str]) -> 
         segments.append(current)
     pages = max(1, len(segments))
     match = re.search(r'第\s*([1-9][0-9]*)\s*段|\bsegment\s+([1-9][0-9]*)', question, re.I)
-    page = int(next(v for v in match.groups() if v)) if match else 1
+    page = segment if segment is not None else int(next(v for v in match.groups() if v)) if match else 1
     if page > pages:
         result.update(status='clarification', summary=text(result['answerLanguage'], 'segment_invalid', count=pages))
         return
@@ -184,8 +190,8 @@ async def catalog_fields(gpcs, result, search) -> None:
         result['notices'].append(dict(code='field_search_partial',text=text(result['answerLanguage'], 'field_page', page=search.page, next_page=search.page + 1)))
 
 
-async def method_body_search(gpcs, result, term: str, page_number: int = 1) -> None:
-    cursor, generation = None, None
+async def method_body_search(gpcs, result, term: str, page_number: int = 1, *, expected_generation: str | None = None) -> None:
+    cursor, generation = None, expected_generation
     try:
         for index in range(1, page_number + 1):
             page = await gpcs.method_search(term, cursor)

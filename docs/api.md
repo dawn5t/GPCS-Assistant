@@ -45,9 +45,11 @@ message 为 1–2000 个字符。pageObject 可为 null。提供时类型为 par
 
 selection 统一为 {"candidateId": "本轮服务生成的随机标识"}。candidates 的每一项含 candidateId、type、id、name，以及可空的 experimentId、recordId、sampleId。type 允许 part、experiment、method、context、calibration、sample。除 sample 外，id 为相应对象编号；sample 的 id 为该实验内的样本原始标识，experimentId 必填。样本可对应多条测量，选择后读取该实验全部匹配 sampleId 的记录并保留每个 recordId。样本标识缺失时只允许选择实验；服务端保存候选映射，浏览器只回传 candidateId。
 
-首页、目录和详情页都可按名称或带类型的编号查询。只提供对象时给出概览。可继续查询元件关联的实验、测量或实验整体条件。明确目标经详情验证后成为会话对象，优先于页面线索。明确说“当前页”时取页面对象。“刚才那个”和“条件呢”等追问使用类型相符的已核实会话对象。切换到新的匹配详情页后，“这个”可指向新页面。裸编号和没有可用对象的指代返回 clarification。明确目标的详情不存在时返回 empty。
+首页、目录和详情页都可按名称或带类型的编号查询。只提供对象时给出概览。可继续查询元件关联的实验、测量或实验整体条件。明确目标经详情验证后成为会话对象，优先于页面线索。明确说“当前页”时取页面对象。“刚才那个”和“条件呢”等追问使用类型相符的已核实会话对象。页面与会话对象冲突且指代不明确时，先请求用户明确目标。裸编号和没有可用对象的指代返回 clarification。明确目标的详情不存在时返回 empty。
 
-名称查询采用 GPCS 目录的不区分大小写包含匹配。读到过滤结果的短页或空页后，唯一精确命中优先。没有精确命中时，唯一包含匹配可直接回答。重名、未读完的搜索和显式“名称包含”查询返回经详情复核的候选。有限结果提供 name_search_partial。改名或消失的候选提示重查，查询重试返回 409 candidate_changed。有明确类型时查询对应目录；名称未提供类型时，默认在 part 和 experiment 两类目录中查找。
+名称查询先从 GPCS 目录获取候选，再按本次请求的精确或包含语义筛选。精确查询不能在没有等值命中时采用唯一包含结果。重名、未读完的搜索和显式“名称包含”查询返回经详情复核的候选，有限结果提供 name_search_partial。改名或消失的候选提示重查，查询重试返回 409 candidate_changed。目标类型不明确时先澄清，不把输出格式或礼貌用语当成名称。
+
+自由数据问句统一由配置模型生成结构化查询计划，服务端校验目标依据、完整条件、字段、匹配方式、权限与结果范围后执行固定只读工具。页面对象只解析指代，不授予权限。输出列、语言和来源要求独立于目标与筛选。“记录保存的测量值”属于读取；写入请求不执行。模型不可用或计划无法核验时明确说明，不能退回到丢条件的宽查询。结构化候选及续查沿用服务端计划，不重新调用模型理解原句。
 
 纯问候、感谢和助手能力咨询另走轻量对话出口；可识别常见中英文短句及句尾标点。返回 status=answer、summary为服务端定义的受控短回复，sources/facts为空，不读取当前元件详情，也不使用模型生成无依据的实验事实。保留当前追问对象并清理旧候选。带数据请求的混合句仍走检索；回答语言遵循本轮语言规则。轻量回复仍受既有访问范围、会话、重试和归档约定约束。
 
@@ -61,7 +63,7 @@ selection 统一为 {"candidateId": "本轮服务生成的随机标识"}。candi
 
 新回答通过 `answerLanguage` 保存实际语言，`responseStyle` 保存 default、brief 或 ids_names。用户可要求简短回答，或只列实验编号和名称；这些偏好只影响展示，不改变检索目标、来源、权限及覆盖提示。数据库原名、步骤正文、数值和单位保持原记录，不按界面语言重写。
 
-发送前固定本轮语言和页面对象。候选选择、实验游标续页继承原问题的偏好；字段分段及 Methods 页码续问沿用原轮语言。网络重试须保留完整请求体，同一个 requestId 改变 locale 等内容返回 request_conflict。已保存回答与 Markdown 复制按该轮 answerLanguage 呈现，按钮等界面操作文字跟随当前界面语言。
+发送前固定本轮语言和页面对象。候选选择、实验/关联续页、字段分段及Methods按钮均继承原计划和展示偏好。网络重试须保留完整请求体，同一个 requestId 改变 locale 等内容返回 request_conflict。已保存回答与 Markdown 复制按该轮 answerLanguage 呈现，按钮等界面操作文字跟随当前界面语言；模型自行输出的语言不能覆盖已确定的用户要求和locale。
 
 ### Methods 查询
 
@@ -77,6 +79,8 @@ selection 统一为 {"candidateId": "本轮服务生成的随机标识"}。candi
 | unregistered | methodId、methodName 均为 null；保留已核实的实验来源 |
 | unavailable | 保留实验登记的 methodId，methodName 为 null；保留实验来源，不生成未核实的方法名称或详情链接 |
 
+登记源字段的缺省、null 和空字符串另外通过 display.columnIssues 的 methodId 状态说明。上游旧数据以 0 表示未登记时保留明确提示，不生成方法 0 的链接；registrationState 继续表达登记关系，不能用其归一化后的 null 倒推源值。
+
 方法详情保留操作顺序和正文 Markdown，包括段落、表格；元数据标题按文字转义。步骤正文受 `method_text_chars` 约束（默认10000字符），按完整步骤边界展示，无法容纳的步骤保留标题与详情提示，返回 partial。前端复用安全 Markdown 渲染及链接过滤。来源按经核实的 method 编号链接到 `/method/:ID`。
 
 实验登记 `methodID` 为空时返回 empty 并保留实验来源；已登记方法详情不存在、超时或暂不可用时返回 partial，保留已核实的实验来源。401/403 仍拒绝整轮证据并撤销相关内存状态。直接方法查询在无可核对来源时使用原有错误响应。method 来源和候选进入现有缓存、历史、标题与访问范围复核；重启后归档可读，活动会话过期，旧历史格式沿用现有默认值。
@@ -84,7 +88,7 @@ selection 统一为 {"candidateId": "本轮服务生成的随机标识"}。candi
 ### 可见字段读取
 
 明确对象后可询问序列、标注、区段、备注、属性、引用、结构、作者、日期、分布、记录原值、原件或结构关联。
-`visibleFields` 保存 `entityType/entityId/fields/page/pageCount`；fields中的state区分present、missing和null，value保留API实际JSON值，包含0。
+`visibleFields` 保存 `entityType/entityId/fields/page/pageCount`及可空queryId/nextCursor；fields中的state区分present、missing和null，value保留API实际JSON值，包含0。按钮通过pageCursor续查，冻结原对象与字段并检查分段内容变化；旧历史缺游标时仍可读取和复制。
 显示字段按visible_text_chars分段，可用同一对象与字段加“第2段”读取；结构关系使用“第2页”。英文续问对应 segment 2 和 page 2。响应仅保存当前段值。长字符串representation=text-fragment；长结构为json-fragment，offset/totalCharacters注明原序列化字符范围，可顺序拼接后解析。常规字段representation=value保留原类型。
 
 元件字段来自part/detail，属性包含原测量与条件、校准及参考编号；原件通过part/{ID}/originals取白名单元数据，私有路径不返回。
@@ -93,7 +97,7 @@ selection 统一为 {"candidateId": "本轮服务生成的随机标识"}。candi
 
 目录显式筛选语法如“查找功能为CDS的元件”、“查找作者包含Lab的方法”，支持现有目录的名称/编号/功能/序列/类型/宿主/日期/作者白名单。
 每页使用候选限额，逐项核对实际字段；部分页明确范围，不宣称全库完整。可指定“第2页”，页间变动需重新查询。
-方法步骤正文搜索如“查找步骤包含酵母的方法”优先调用method/search，可追加“第2页”。服务端从第一页沿游标读取到所需页，校验同一generation并复核每个方法详情及命中步骤；methodSearch含page/pageSize/total/hasMore/generation，409提示重查。旧API无此接口时仅第一页有界回读，未完成全部目录则partial。
+方法步骤正文搜索如“查找步骤包含酵母的方法”调用method/search，可指定页码。服务端校验同一generation并复核每个方法详情及命中步骤；methodSearch含page/pageSize/total/hasMore/generation及可空queryId/nextCursor。按钮使用pageCursor，末页保留queryId，409提示重查。正文精确匹配若工具不支持则明确说明，不能替换成包含查询。旧API无此接口时仅适用的第一页有界回读，未完成全部目录则partial。
 
 ### 宿主与条件查询
 
@@ -105,9 +109,9 @@ selection 统一为 {"candidateId": "本轮服务生成的随机标识"}。candi
 
 `POST /assistant/query` 可提交 `pageCursor`，须同时有活跃conversationId且不能带selection。令牌为随机不透明值，服务端绑定会话、授权范围、原问题、筛选、上游游标、generation与queryId；续查沿原条件，不信任本轮message中的改写。每个会话保存一个待续页状态，令牌不进入长期可恢复状态。重复相同requestId复用缓存页并重新核验来源；数据版本变化返回409 search_changed，令牌无效返回409 page_expired，活动会话过期沿用conversation_expired。续查失败不降级到有界扫描。
 
-`methodsRequested`说明是否查询登记方法，`methodsCoverage`含本页唯一登记方法数requested、详情已核对数verified与complete。实验覆盖与方法详情覆盖分开：方法暂不可读不抹去实验结果，方法链接仅依据可核对的method来源。前端可按queryId合并各页items和sources，再按methodId重组方法展示。
+`methodsRequested`说明是否查询登记方法，`methodsCoverage`含本响应合并后的唯一登记方法数requested、详情已核对数verified与complete。实验覆盖与方法详情覆盖分开：方法暂不可读不抹去实验结果，方法链接仅依据可核对的method来源。前端可按queryId合并各页items和sources，再按methodId重组方法展示。
 
-首轮遇到原生接口404/503时，单项查询可回退旧API有界核对，明确partial且total=null；组合查询无法可靠回退时返回search_unavailable。旧environmentFilter完整性未经验证，回退使用普通目录及详情扫描。背景目录和关系页发现最多10次GET，全部核对仍共享每轮20次GET。缓存与历史回读按当前权限重新核验背景、实验和方法来源。新增分页字段在旧历史中有缺省值。
+精确宿主及组合筛选在原生接口不可用时返回search_unavailable，不改用包含匹配或删掉条件。泛称“酵母”的既有有界发现与精确标签查询分开，必须显示范围有限。缓存与历史回读按当前权限重新核验背景、实验和方法来源。新增分页字段在旧历史中有缺省值。
 
 ### 历史列表与详情
 
@@ -173,18 +177,24 @@ resumable 只反映当前进程 RAM 中该会话是否仍有效；闲置达到 3
 | experimentMethod | 对象或 null；实验所用方法的登记结果，结构与来源要求见 Methods 查询。旧历史缺省为 null |
 | experimentSearch | 对象或 null；宿主与条件查询的实验列表、方法登记及分页覆盖，见相应查询章节 |
 | visibleFields | 对象或 null；当前可读字段或片段、页码及表示方式，见可见字段读取 |
-| methodSearch | 对象或 null；方法正文搜索的 page、pageSize、total、hasMore 和 generation |
+| methodSearch | 对象或 null；方法正文搜索的 page、pageSize、total、hasMore、generation、queryId 和 nextCursor |
+| display | 对象或 null；format、columns、unavailableColumns及columnIssues，选择展示列并保留逐单元格缺失原因 |
+| appliedQuery | 对象或 null；实际执行的宿主匹配方式、条件及作用范围、AND/同记录要求和关系类型，用于展示本次筛选说明 |
 | presentation | text或measurements，默认为text；只有明确数据回答才能启用无摘要时的事实表回退，旧JSON不从facts猜测意图 |
 
 每条 fact 包含 sourceIds、experimentId、recordId、sampleId、contextId、partIds、relationshipKinds、measureName、value、unit、recordEnvironment。value 保留上游实际类型及精度，空值与 0 分开处理。recordId 缺失或无法唯一匹配时，输出 experimentDetails、实验来源和缺失提示，不生成该行的数值 fact。全局条件集中在 experimentDetails，按 experimentId 关联，首版不做单位换算或自动合并实验条件。
 
-列实验回答的 partExperiments 结构为 `{partId, experiments:[{experimentId, relationshipKinds}]}`。partId必须有对应part来源，每个实验必须有对应experiment来源，实验和关系种类去重，关系种类非空。只有通过稳定记录身份和成员核验的关系进入此列表；单独获取到详情不代表关联已确认。即使测量value缺失而不能生成fact，已独立核实的关联仍可保留。
+列实验回答的 partExperiments 包含partId、experiments、可空queryId及coverage；每行含experimentId、relationshipKinds和可空methodId。partId必须有对应part来源，每个实验必须有对应experiment来源，实验和关系种类去重。只有通过稳定记录身份和成员核验的关系进入列表；单独获取详情不代表关联已确认。关联列表不复制未请求的测量数值表。
+
+关联coverage中的verified是本响应唯一实验数，seenCount是整次查询已核验的唯一实验数；total在遍历完成前未知，不能拿关系记录总数代替。两类关系均遍历结束、没有核验缺口且版本一致时complete才为true。预算用完返回partial及nextCursor，原始页内位置保留；实验跨页补充关系类型时，Web按queryId与实验ID合并，不能重复计数。data变化返回search_changed，不能把新旧集合拼接。
+
+display.columns决定所需列与顺序，旧回答缺display时按原格式显示。unavailableColumns表示整个工具不支持的列；columnIssues按entityType/entityId/可空recordId/column标识单元格，state区分missing（源字段缺省）、null、empty（空字符串）、unread（预算未读）和unavailable（读取失败）。未读方法号不能显示成未登记。投影、逐行状态和必要的部分覆盖提示共同用于网页和Markdown复制；字段值及来源均来自工具证据。
 
 partOverview.partId 对应已验证的 part 来源，名称从该来源取得。序列长度以 bp 表示，缺少序列时为 null。备注使用有界摘录。strength 的 selectionOutcome 沿用 GPCS 的默认强度选择结果。display-default 和 first-valid-default 携带原数值与单位，零值有效。no-valid-measurements、default-unavailable 和 default-ambiguous 的数值为 null。缺少强度摘要时 strength 为 null。读取旧会话时，已归档的 strength.reason 在响应中转换为 selectionOutcome，SQLite 原记录保留。
 
 实验概览给出编号、名称、已记录日期和测量记录数。整体条件从 globalEnvironment 提取，保留原值、单位和已有分布，附实验来源。查询记录测量时使用独立的测量回答。
 
-关联实验回答生成“元件关联的实验”和“说明”两节。默认表格包含编号、名称、关联方式及测量链接；ids_names 仅显示编号和名称两列。名称来自 sources，链接由前端命名路由生成，“查看测量”定位到实验详情的 `#experiment-records`。说明由服务端按已核实关系生成，不调用自由模型摘要；只列编号与名称时不追加摘要。完整 facts、条件、coverage 和 notices 仍保存在 Answer，必要覆盖及历史保存提示保持可见。
+关联实验回答生成“元件关联的实验”和“说明”两节。默认表格包含编号、名称、关联方式及测量链接；ids_names 仅显示编号和名称两列。名称来自 sources，链接由前端命名路由生成，“查看测量”定位到实验详情的 `#experiment-records`。说明由服务端按已核实关系生成，不调用自由模型摘要；只列编号与名称时不追加摘要。关联列表保留所需实验详情、coverage 和 notices，不额外生成全部测量 facts；必要覆盖及历史保存提示保持可见。
 
 专门询问测量使用数据摘要路径，返回presentation=measurements；无可靠摘要时，网页用已验证facts回退展示实验、记录、样本、测量、数值与原单位。模型摘要采用本轮语言，要求保留原数值精度、单位、零值和未知值，且不得从名称或日期推断实验设计。未执行元件关联查询时，不把空的内部关联元数据作为实验“没有关联”的证据。来源校验和提示约束不能证明自由文本的科学正确性，真实模型结果仍须核对原始来源。覆盖有限或读取变化的必要提示以简短说明保留，history_not_saved始终可见。旧历史使用原summary、来源和必要提示，即使summary缺失且有facts，也不自动推断为测量问题；不重新调用模型或改写历史。原summary本身的内容保持当时版本。
 
@@ -205,7 +215,7 @@ GET capabilities 失败响应的 requestId 可为 null；POST 的 requestId 使�
 | 429 | session_limit / service_busy，分别提示浏览器会话数或服务容量已达上限，稍后重试 |
 | 502 / 503 / 504 | upstream_invalid / gpcs_unavailable / query_timeout，提示本次检索未完成，提供重试；本机历史不可读或不可删除返回 503 history_unavailable |
 
-下列数值为建议初始配置，真实模型联调后按测量调整并记录。每轮最多 6 次工具选择、20 次 GPCS HTTP 请求、2 次模型请求；同一会话串行，GPCS 并发最多 3。关系查询 pageSize=20，每类最多 2 页，最多读取 10 个实验详情。连接超时 5 秒，GPCS 单请求 15 秒，模型单请求 60 秒，全轮截止 120 秒，所有调用服从剩余时间。首版关闭隐式自动重试，未收到明确结果的网络重试沿用 requestId，明确失败后的重新尝试使用新 requestId；版本变化只允许重取一次并计入预算。
+下列数值为初始配置，真实联调后按测量调整并记录。每轮执行一个经校验的数据查询，最多20次GPCS HTTP请求、2次模型请求，同一会话串行，GPCS并发最多3。模型第二次调用用于修正规划或可选摘要，不能同时超出总额。关系pageSize=20，默认有限批次；请求全部时在预算内续取，每响应最多核验10个实验详情，余下保留游标。连接超时5秒，GPCS单请求15秒，模型单请求60秒，全轮120秒。规划调用实际超时还需扣除一次GPCS请求和响应预留，避免模型用尽检索时间。网络重试沿用requestId，数据版本变化要求从头查询。
 
 限额按现有维护约定附带以下目的与边界验证。
 
@@ -214,7 +224,7 @@ GET capabilities 失败响应的 requestId 可为 null；POST 的 requestId 使�
 | 2000 字输入、6 轮历史、每身份 5 会话、30 分钟闲置 | 限定单次输入与服务内存，控制模型上下文规模 | 超长输入返回 422；历史移除最早轮次；新会话超限时回收最久未使用且无在途请求的会话，全忙则返回 429 session_limit；过期返回 409。分别验证界限内、界限处与超限 |
 | 工具、HTTP、模型次数及并发 | 限定单轮工作量和上游负载 | 总预算取最先耗尽者，仍有未查内容时返回 partial；无可用结果时提示限制。验证调用错误及索引重取也计入预算 |
 | 两类关系分页与实验详情数量 | 控制元件关联扩展的规模 | 分类别累计 coverage，达到条数上限后停止扩展。验证跨页重复结果、总数未知及超过 10 个实验时的提示 |
-| 连接、单请求及全轮截止 | 限定等待时间，及时回收请求资源 | 下游请求使用单请求上限与剩余时间的较小值；模型超时可返回 sources_only，检索超时按已完成范围返回 partial 或 query_timeout。使用受控时间验证临界情况 |
+| 连接、单请求及全轮截止 | 限定等待时间，及时回收请求资源 | 下游请求使用单请求上限与剩余时间的较小值；规划超时明确澄清，摘要超时可返回 sources_only，检索超时按已完成范围返回 partial 或 query_timeout。使用受控时间验证临界情况 |
 | 名称搜索每类默认 2 页，每轮最多展示 8 个候选 | 限定目录读取和候选复核成本 | 满页继续核对，未读完或候选超限提示 name_search_partial。测试覆盖短页、满页、跨页重名和上游故障 |
 | 元件备注摘录默认 240 字符 | 限定概览内容 | 长备注截断并显示省略号 |
 | 响应体与证据大小 | 限制读取内存和模型输入 | 响应体超限中止读取并返回 upstream_invalid；证据仅按完整记录裁剪，保留来源和覆盖提示。验证首条记录就超限时不会产生空证据结论 |

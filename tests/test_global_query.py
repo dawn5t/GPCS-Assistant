@@ -1,3 +1,4 @@
+from LegacyPlanning import association_identities
 import json
 import sqlite3
 
@@ -77,7 +78,7 @@ def test_directory_resolves_named_part_and_answers_original_association_question
         assert response.status_code == 200
         answer = response.json()
         assert answer['candidates'] == []
-        assert answer['partExperiments'] == {
+        assert association_identities(answer['partExperiments']) == {
             'partId': '32',
             'experiments': [{'experimentId': '7', 'relationshipKinds': ['direct-records']}],
         }
@@ -138,9 +139,10 @@ def test_experiment_name_queries_measurements_and_reversed_id_queries_overall_co
         assert measurements['facts'][0]['unit'] == 'AU'
         conditions = ask(client, requestId='conditions', message='看编号7的实验的整体条件', pageObject=None).json()
         assert conditions['status'] == 'answer'
-        assert '0 C' in conditions['summary']
+        assert conditions['visibleFields']['fields'][0]['value'][0]['value'] == 0
+        assert conditions['visibleFields']['fields'][0]['value'][0]['unit'] == 'C'
         assert not conditions['facts']
-        assert conditions['experimentDetails'][0]['globalEnvironment'][0]['value'] == 0
+        assert conditions['sources'][0]['sourceId'] == 'experiment:7'
 
 
 def test_sample_question_and_implicit_conditions_keep_the_verified_experiment():
@@ -204,7 +206,8 @@ def test_full_catalog_page_requires_more_evidence_and_choice_preserves_intent(se
         assert pages == ([1, 2] if second_page else [1])
         assert answer['status'] == 'clarification'
         assert not answer['sources']
-        assert [item['id'] for item in answer['candidates']] == (['32', '56'] if second_page else ['32', '55'])
+        # Exact-name queries never offer the distinct BCD80 object.
+        assert [item['id'] for item in answer['candidates']] == (['32', '56'] if second_page else ['32'])
         assert any(item['code'] == 'name_search_partial' for item in answer['notices']) is not second_page
         choice = answer['candidates'][0]['candidateId']
         next_request = dict(requestId='pick', conversationId=answer['conversationId'], pageObject=None,
@@ -239,7 +242,8 @@ def test_candidate_visibility_must_be_verified_before_showing_any_match(failure)
 ])
 def test_model_fallback_requires_a_literal_complete_target(proposal, selected):
     def model(request):
-        content = json.dumps({'intent': 'overview', 'target': proposal})
+        target = {'mode':'name','type':proposal['type'],'value':proposal['name']} if 'name' in proposal else {'mode':'id',**proposal}
+        content = json.dumps({'action': {'tool':'object_details','target':target}})
         return httpx.Response(200, json={'choices': [{'message': {'content': content}}]})
 
     config = configured(model_url='http://model/v1', model_name='fixture')
@@ -253,7 +257,7 @@ def test_model_fallback_requires_a_literal_complete_target(proposal, selected):
 @pytest.mark.parametrize('name', ['BCD8 Variant', 'BCD8 in Mg1655'])
 def test_model_cannot_shorten_a_multiword_name(name):
     def model(request):
-        content = json.dumps({'intent': 'overview', 'target': {'name': 'BCD8'}})
+        content = json.dumps({'action': {'tool':'object_details','target':{'mode':'name','type':'part','value':'BCD8'}}})
         return httpx.Response(200, json={'choices': [{'message': {'content': content}}]})
 
     config = configured(model_url='http://model/v1', model_name='fixture')
@@ -293,7 +297,7 @@ def test_model_can_supply_an_intent_without_replacing_a_typed_target():
     def model(request):
         data = json.loads(json.loads(request.content)['messages'][-1]['content'])
         if 'message' in data:
-            content = {'intent': 'part_experiments', 'target': {'type': 'part', 'id': '1211'}}
+            content = {'action': {'tool':'part_experiments','target':{'mode':'id','type':'part','id':'1211' if 'validationErrors' not in data else '32'}}}
         else:
             content = {'notes': ['Unverified design assertion'], 'sourceIds': ['experiment:7']}
         return httpx.Response(200, json={'choices': [{'message': {'content': json.dumps(content)}}]})

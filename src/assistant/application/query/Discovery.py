@@ -3,7 +3,7 @@ from assistant.application.Reply import text
 import operator
 from dataclasses import dataclass, field
 
-from assistant.application.agent.Discovery import ExperimentSearch, SearchCondition
+from assistant.application.Query import ExperimentSearch, SearchCondition
 from assistant.application.query.Retrieval import literal, notice
 from assistant.contracts.Contracts import ExperimentMatchCondition, ExperimentSearchItem, ExperimentSearchCoverage, ExperimentSearchResult
 from assistant.contracts.Failure import Failure

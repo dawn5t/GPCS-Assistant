@@ -11,6 +11,15 @@ from test_query import ask, configured, fixture
 from test_global_query import catalog_fixture
 
 
+
+def planning_reply(request):
+    body = json.loads(request.content)
+    if 'QueryPlan' not in body['messages'][0]['content']:
+        return None
+    content = json.dumps({'action': {'tool':'measurements', 'target':{'mode':'reference','type':'experiment','reference':'page'}}})
+    return httpx.Response(200, json={'done':True,'message':{'content':content}} if 'format' in body else
+        {'choices':[{'finish_reason':'stop','message':{'content':content}}]})
+
 @pytest.mark.parametrize('provider,host,model_name', [
     ('deepseek', 'api.deepseek.com', 'deepseek-flash'),
     ('openrouter', 'openrouter.ai', 'deepseek/deepseek-v4.1-flash-1017'),
@@ -19,6 +28,8 @@ def test_external_summary_uses_provider_parameters_without_local_token_caps(prov
     requests = []
 
     def model(request):
+        if planned := planning_reply(request):
+            return planned
         body = json.loads(request.content)
         requests.append(body)
         assert request.url.host == host
@@ -50,6 +61,8 @@ def test_external_summary_uses_provider_parameters_without_local_token_caps(prov
 @pytest.mark.parametrize('protocol,limit', [('openai', None), ('openai', 300), ('ollama', None), ('ollama', 300)])
 def test_local_output_limit_is_optional_and_protocol_specific(protocol, limit):
     def model(request):
+        if planned := planning_reply(request):
+            return planned
         body = json.loads(request.content)
         if protocol == 'openai':
             assert body.get('max_tokens') == limit
@@ -76,6 +89,8 @@ def test_local_output_limit_is_optional_and_protocol_specific(protocol, limit):
 ])
 def test_unusable_provider_output_falls_back_to_verified_records(finish, content):
     def model(request):
+        if planned := planning_reply(request):
+            return planned
         return httpx.Response(200, json={'choices': [{'finish_reason': finish, 'message': {'content': content}}]})
 
     config = configured(model_provider='deepseek', model_deepseek_api_key='fixture')
@@ -114,7 +129,7 @@ def test_local_planning_and_summary_receive_distinct_budgets_through_query():
         if 'message' in payload:
             assert body['max_tokens'] == 200
             seen.append('plan')
-            content = {'intent': 'measurements', 'target': None}
+            content = {'action': {'tool':'measurements','target':{'mode':'id','type':'experiment','id':'7'}}}
         else:
             assert body['max_tokens'] == 500
             seen.append('summary')
@@ -135,6 +150,8 @@ def test_local_planning_and_summary_receive_distinct_budgets_through_query():
 def test_provider_failure_preserves_verified_data_and_redacts_logs(status, caplog):
     caplog.set_level(logging.INFO, logger='uvicorn.error')
     def model(request):
+        if planned := planning_reply(request):
+            return planned
         return httpx.Response(status, text='sensitive-response-text')
 
     config = configured(model_provider='openrouter', model_api_key='sensitive-fixture-key')
@@ -152,6 +169,8 @@ def test_truncated_output_retains_known_usage_in_metadata_log(protocol, caplog):
     caplog.set_level(logging.INFO, logger='uvicorn.error')
 
     def model(request):
+        if planned := planning_reply(request):
+            return planned
         content = json.dumps({'summary': 'private-fixture-text', 'sourceIds': ['experiment:7']})
         data = {'choices': [{'finish_reason': 'length', 'message': {'content': content}}],
                 'usage': {'prompt_tokens': 17, 'completion_tokens': 9}} if protocol == 'openai' else {

@@ -1,3 +1,4 @@
+from LegacyPlanning import association_identities
 import json
 
 import httpx
@@ -34,13 +35,13 @@ def test_part_table_includes_only_verified_associations_and_merges_relationship_
         response = ask(client, message='part 12 associated experiments', pageObject=None)
         assert response.status_code == 200
         answer = response.json()
-        assert answer.get('partExperiments') == {
+        assert association_identities(answer.get('partExperiments')) == {
             'partId': '12', 'experiments': [
                 {'experimentId': '7', 'relationshipKinds': ['context-records', 'direct-records']},
             ],
         }
-        assert any(source['entityId'] == '8' for source in answer['sources'])
-        assert answer['facts'][0]['value'] == 0
+        assert {source['entityId'] for source in answer['sources']} == {'12', '7'}
+        assert answer['facts'] == []  # Association-only answers do not repeat measurement payloads.
 
 
 def test_part_summary_uses_only_verified_relationship_descriptions():
@@ -137,7 +138,7 @@ def test_empty_part_result_has_a_verified_empty_list():
     with TestClient(create_app(configured(), gpcs_transport=httpx.MockTransport(upstream))) as client:
         result = ask(client, message='part 12 associated experiments', pageObject=None).json()
         assert result['status'] == 'empty'
-        assert result['partExperiments'] == {'partId': '12', 'experiments': []}
+        assert association_identities(result['partExperiments']) == {'partId': '12', 'experiments': []}
 
 
 @pytest.mark.parametrize('content', [
