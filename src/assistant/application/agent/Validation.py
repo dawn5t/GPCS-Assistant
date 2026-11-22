@@ -2,7 +2,7 @@
 import re
 from decimal import Decimal, InvalidOperation
 from assistant.application.Query import ObjectAction, SearchAction, MethodAction, CatalogAction, DialogueAction, QueryPlan
-from assistant.application.agent.QueryIntent import numbered_mentions
+from assistant.application.agent.QueryIntent import numbered_mentions, has_named_target
 from assistant.application.Query import CATALOG_FIELDS
 from assistant.application.query.Fields import FIELDS
 
@@ -49,7 +49,7 @@ def requirement_error(requirement, plan):
         path='action.'+path
     if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*|\[[0-9]+\])*',path):
         return f'Requirement path {path} must identify exactly one parameter.'
-    allowed={'target':('action.target','action.tool','action.resultKind','action.term','action.searchIn','action.match','action.fields','action.content','action.recordId'),'filter':('action.hosts','action.conditions','action.recordId','action.sameRecord','action.combination','action.term','action.searchIn','action.match','action.field','action.value','action.operator','action.fields','action.content'),
+    allowed={'target':('action.target','action.tool','action.resultKind','action.term','action.searchIn','action.match','action.fields','action.content','action.recordId'),'filter':('action.relationshipKinds','action.hosts','action.conditions','action.recordId','action.sameRecord','action.combination','action.term','action.searchIn','action.match','action.field','action.value','action.operator','action.fields','action.content'),
              'range':('action.resultRange','action.resultKind','action.page'),'presentation':('presentation','action.fields')}
     if not any(path==prefix or path.startswith(prefix+'.') or path.startswith(prefix+'[') for prefix in allowed[requirement.role]):
         return f'Requirement role {requirement.role} disagrees with single parameter path {path}.'
@@ -119,12 +119,17 @@ def validate_plan(plan: QueryPlan, message: str) -> list[str]:
         elif target.reference is None:
             errors.append('Reference mode requires a reference.')
         if action.tool=='part_experiments' and target.type!='part': errors.append('Part required.')
+        if action.tool=='measurements' and target.type=='part' and (not action.relationshipKinds or len(action.relationshipKinds)!=len(set(action.relationshipKinds))):
+            errors.append('Part measurements require nonempty, distinct relationshipKinds; retain the requested relationship filter.')
+        if action.tool=='part_experiments' and set(plan.presentation.columns) & {'recordId','measurementName','value','unit'}:
+            errors.append('Requested measurement columns require tool measurements with the same part target. Replace part_experiments with measurements, preserving the target and requested columns; these columns are supported, not unavailable.')
         if action.tool in ('record_measurements','experiment_method') and target.type!='experiment': errors.append('Experiment required.')
         if action.tool=='record_measurements' and (not action.recordId or action.recordId not in message): errors.append('Copy the full record ID verbatim.')
         allowed_fields = ('recordId','measurementName','value','unit','source') if action.tool=='record_measurements' else ('ID','name',*FIELDS.get(target.type,{}))
         if action.fields and any(name not in allowed_fields for name in action.fields): errors.append('Unsupported object field. Valid fields for '+target.type+': '+', '.join(allowed_fields)+'.')
         mentions=numbered_mentions(message)
         if mentions and target.mode=='reference': errors.append('Use the explicit typed object identifier rather than a page reference.')
+        if target.mode=='reference' and has_named_target(message): errors.append('The question explicitly names an object. Use that literal name with target mode=name, not the page or previous object.')
         if action.tool=='record_measurements' and target.mode!='id' and target.mode!='reference': errors.append('Record lookup requires an identified experiment.')
     if isinstance(action,SearchAction):
         if not action.hosts and not action.conditions: errors.append('At least one filter is required.')

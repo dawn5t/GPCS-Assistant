@@ -51,6 +51,8 @@ selection 统一为 {"candidateId": "本轮服务生成的随机标识"}。candi
 
 自由数据问句统一由配置模型生成结构化查询计划，服务端校验目标依据、完整条件、字段、匹配方式、权限与结果范围后执行固定只读工具。页面对象只解析指代，不授予权限。输出列、语言和来源要求独立于目标与筛选。“记录保存的测量值”属于读取；写入请求不执行。模型不可用或计划无法核验时明确说明，不能退回到丢条件的宽查询。结构化候选及续查沿用服务端计划，不重新调用模型理解原句。
 
+元件关联查询同时要求测量名、原始数值或单位时，使用 measurements 读取关联记录，首问直接返回已核验的实验身份、测量值、单位和来源；预算不足标记 partial。明确的直接或经背景限制保留在 relationshipKinds，只读取所选关系分页并计算其覆盖范围。part_experiments 仅用于实验列表，若模型为测量列误选此工具，服务端要求在既有两次规划上限内修正。DOI 等未知展示列仍单独标记不可提供，不阻断支持的查询。
+
 纯问候、感谢和助手能力咨询另走轻量对话出口；可识别常见中英文短句及句尾标点。返回 status=answer、summary为服务端定义的受控短回复，sources/facts为空，不读取当前元件详情，也不使用模型生成无依据的实验事实。保留当前追问对象并清理旧候选。带数据请求的混合句仍走检索；回答语言遵循本轮语言规则。轻量回复仍受既有访问范围、会话、重试和归档约定约束。
 
 等待选择时，活动会话保存候选、原问题、已判定的查询任务和本轮回答偏好。选择后继续原任务。“名称包含”的候选选中后显示概览。选中、换题、过期或撤权时释放待选状态。
@@ -186,13 +188,17 @@ resumable 只反映当前进程 RAM 中该会话是否仍有效；闲置达到 3
 
 列实验回答的 partExperiments 包含partId、experiments、可空queryId及coverage；每行含experimentId、relationshipKinds和可空methodId。partId必须有对应part来源，每个实验必须有对应experiment来源，实验和关系种类去重。只有通过稳定记录身份和成员核验的关系进入列表；单独获取详情不代表关联已确认。关联列表不复制未请求的测量数值表。
 
-关联coverage中的verified是本响应唯一实验数，seenCount是整次查询已核验的唯一实验数；total在遍历完成前未知，不能拿关系记录总数代替。两类关系均遍历结束、没有核验缺口且版本一致时complete才为true。预算用完返回partial及nextCursor，原始页内位置保留；实验跨页补充关系类型时，Web按queryId与实验ID合并，不能重复计数。data变化返回search_changed，不能把新旧集合拼接。
+关联coverage中的verified是本响应唯一实验数，seenCount是整次查询已核验的唯一实验数。新汇总total来自ready索引的唯一实验计数，首批即可给出；旧记录回退在遍历完成前total未知，不能拿记录数代替。所有页完成、没有缺口且版本一致时complete才为true。预算用完返回partial及nextCursor，分别保留汇总游标或旧记录页内位置。Web按queryId和实验ID合并。新汇总代次变化返回source_changed，旧记录索引变化返回search_changed，均不能拼接新旧集合。PartExperiments的可选generation保留汇总代次，空列表缓存重试也核对此字段。
 
-display.columns决定所需列与顺序，旧回答缺display时按原格式显示。unavailableColumns表示整个工具不支持的列；columnIssues按entityType/entityId/可空recordId/column标识单元格，state区分missing（源字段缺省）、null、empty（空字符串）、unread（预算未读）和unavailable（读取失败）。未读方法号不能显示成未登记。投影、逐行状态和必要的部分覆盖提示共同用于网页和Markdown复制；字段值及来源均来自工具证据。
+display.columns决定所需列与顺序，旧回答缺display时按原格式显示。unavailableColumns表示整个工具不支持的列；columnIssues按entityType/entityId/可空recordId/column标识单元格，state区分missing（源字段缺省）、null、empty（空字符串）、unread（预算未读）、unavailable（读取失败）及unknown（已读但无法判定源态）。未读方法号不能显示成未登记。投影、逐行状态和必要的部分覆盖提示共同用于网页和Markdown复制；字段值及来源均来自工具证据。
 
 partOverview.partId 对应已验证的 part 来源，名称从该来源取得。序列长度以 bp 表示，缺少序列时为 null。备注使用有界摘录。strength 的 selectionOutcome 沿用 GPCS 的默认强度选择结果。display-default 和 first-valid-default 携带原数值与单位，零值有效。no-valid-measurements、default-unavailable 和 default-ambiguous 的数值为 null。缺少强度摘要时 strength 为 null。读取旧会话时，已归档的 strength.reason 在响应中转换为 selectionOutcome，SQLite 原记录保留。
 
 实验概览给出编号、名称、已记录日期和测量记录数。整体条件从 globalEnvironment 提取，保留原值、单位和已有分布，附实验来源。查询记录测量时使用独立的测量回答。
+
+关联列表优先调用 GPCS 按实验汇总接口，每轮程序读取最多3个50项页，不逐页调用模型。105项可在一轮完整返回；超过150项时保留原查询与不透明游标。直接和背景分类互斥，直接存在的实验不重复计入背景。仅标准未注册路由404或明确501允许退回既有记录接口；业务404、权限拒绝、索引503及畸形响应不回退。generation变化返回409 source_changed，不能拼接不同版本。方法编号来自已核验汇总，不额外加载方法正文；0保留并提示旧格式语义，不生成方法0链接。
+
+新列表可选 sourceEvidence 记录每个实验来源的 entityType/entityId、mode、scopeKey及generation，由服务端构造并随Answer归档。association-summary表示实验汇总证据，record-facts表示严格事实证据；旧历史无字段时沿用严格核验。仅汇总来源按最多50个ID批量检查当前访问，混合来源按最严格证据处理；方法正文等独立来源仍按原路径检查。历史当前可访问时可读旧版本结果；同requestId缓存重试遇到generation改变返回409 source_changed，要求新requestId，不覆盖旧答案或追加历史。跨批版本变化、漏回/重复/多回ID及权限失败整条拒绝。
 
 关联实验回答生成“元件关联的实验”和“说明”两节。默认表格包含编号、名称、关联方式及测量链接；ids_names 仅显示编号和名称两列。名称来自 sources，链接由前端命名路由生成，“查看测量”定位到实验详情的 `#experiment-records`。说明由服务端按已核实关系生成，不调用自由模型摘要；只列编号与名称时不追加摘要。关联列表保留所需实验详情、coverage 和 notices，不额外生成全部测量 facts；必要覆盖及历史保存提示保持可见。
 

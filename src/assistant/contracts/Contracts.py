@@ -102,6 +102,7 @@ class ExperimentAssociation(BaseModel):
     methodId: str | None = None
 
 class PartExperimentsAnswer(BaseModel):
+    generation: str | None = None
     partId: str = Field(pattern=r'^[1-9][0-9]*$', max_length=20)
     experiments: list[ExperimentAssociation]
     queryId: str | None = None
@@ -226,7 +227,7 @@ class ColumnIssue(BaseModel):
     entityId: str
     recordId: str | None = None
     column: str
-    state: Literal['missing', 'null', 'empty', 'unread', 'unavailable']
+    state: Literal['missing', 'null', 'empty', 'unread', 'unavailable', 'unknown']
 
 
 class AnswerDisplay(BaseModel):
@@ -271,7 +272,17 @@ class AppliedQuery(BaseModel):
     relationshipKinds: list[Literal['direct-records', 'context-records']] = Field(default_factory=list)
 
 
+class SourceEvidence(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    entityType: EntityKind
+    entityId: str = Field(pattern=r'^[1-9][0-9]*$')
+    mode: Literal['association-summary','record-facts']
+    scopeKey: str
+    generation: str = Field(min_length=1)
+
+
 class Answer(BaseModel):
+    sourceEvidence: list[SourceEvidence] | None = None
     answerLanguage: Literal['zh', 'en'] = 'zh'
     responseStyle: Literal['default', 'brief', 'ids_names'] = 'default'
     display: AnswerDisplay | None = None
@@ -297,6 +308,16 @@ class Answer(BaseModel):
 
     @model_validator(mode='after')
     def verify_part_sources(self):
+        if self.sourceEvidence is not None:
+            identities = {(source.entityType, source.entityId) for source in self.sources}
+            seen_evidence = set()
+            for evidence in self.sourceEvidence:
+                identity = (evidence.entityType, evidence.entityId)
+                if identity not in identities or identity in seen_evidence or evidence.scopeKey != self.scopeKey:
+                    raise ValueError('Source evidence must uniquely identify an authorized response source.')
+                if evidence.mode == 'association-summary' and evidence.entityType != 'experiment':
+                    raise ValueError('Association summaries describe experiment sources only.')
+                seen_evidence.add(identity)
         if self.experimentMethod is not None:
             registration = self.experimentMethod
             sources = {(source.entityType, source.entityId, source.sourceId): source for source in self.sources}

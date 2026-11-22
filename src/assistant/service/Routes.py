@@ -9,6 +9,7 @@ from assistant.contracts.Contracts import (
     Query, Answer, ObjectRef, ConversationList, ConversationDetail, HistoryTurn, DeletedConversation,
 )
 from assistant.application.Access import authorize, capabilities
+from assistant.application.SourceAccess import verify_answers
 from assistant.contracts.Failure import Failure
 from assistant.infrastructure.GPCSClient import GPCS
 from assistant.application.Conversation import Session
@@ -68,31 +69,6 @@ def register_routes(app, config, assistant, conversations, history, *, gpcs_tran
     def history_gpcs() -> GPCS:
         return GPCS(config, gpcs_transport, assistant.gpcs_semaphore,
                     http_limit=config.history_http_limit, timeout_seconds=config.history_timeout_seconds)
-
-    async def verify_answers(gpcs: GPCS, answers: list[Answer], page_objects: list[ObjectRef], *,
-                             recheck_candidate_names: bool = False) -> None:
-        entities: set[tuple[str, str]] = {(page.type, page.id) for page in page_objects}
-        candidate_names: dict[tuple[str, str], str] = {}
-        for answer in answers:
-            entities.update((source.entityType, source.entityId) for source in answer.sources)
-            for candidate in answer.candidates:
-                if candidate.type == 'sample':
-                    if candidate.experimentId is None:
-                        raise Failure(502, 'upstream_invalid', '样本候选缺少实验编号。')
-                    entities.add(('experiment', candidate.experimentId))
-                else:
-                    entity = (candidate.type, candidate.id)
-                    entities.add(entity)
-                    if recheck_candidate_names:
-                        candidate_names[entity] = candidate.name
-        for kind, identity in sorted(entities):
-            name = candidate_names.get((kind, identity))
-            try:
-                await gpcs.detail(kind, identity, expected_name=name, target_detail=name is not None)
-            except Failure as exc:
-                if exc.code == 'object_not_found':
-                    raise Failure(409, 'candidate_changed', '匹配对象已有变化，请重新按名称或编号查询。') from None
-                raise
 
     async def verify_history(gpcs: GPCS, turns: list[HistoryTurn]) -> None:
         await gpcs.probe()

@@ -1,4 +1,5 @@
 """Read-only query orchestration with validated model proposals."""
+from collections.abc import Sequence
 import asyncio
 import json
 from dataclasses import asdict
@@ -17,7 +18,8 @@ from assistant.application.Query import ObjectAction, SearchAction, MethodAction
 from assistant.application.agent.Validation import resolve_reference
 from assistant.application.Conversation import PendingQuery
 from assistant.application.Query import ExperimentSearch, SearchCondition, DataIntent, NameRef
-from assistant.application.query.Associations import association_page
+from assistant.application.query.Associations import association_page, AssociationState
+from assistant.application.query.AssociationSummary import summary_page
 from assistant.application.query.Measurements import record_measurements
 from assistant.application.query.Pagination import search_pages
 from assistant.application.agent.Summary import summarize
@@ -190,9 +192,20 @@ class Assistant:
         try:
             if action.tool=='part_experiments':
                 part=await gpcs.detail('part',obj['id'],target_detail=True,expected_name=obj.get('name'))
-                state=await association_page(gpcs,result,part,query_id=body.requestId if not body.pageCursor else pending.state.query_id,
-                    relationship_kinds=action.relationshipKinds,all_results=action.resultRange=='all',
-                    state=pending.state if body.pageCursor else None)
+                previous = pending.state if body.pageCursor else None
+                query_id = previous.query_id if previous else body.requestId
+                try:
+                    if isinstance(previous, AssociationState):
+                        raise Failure(501, 'summary_unsupported', 'Continue the previously selected legacy stream.')
+                    state = await summary_page(gpcs, result, part, query_id=query_id,
+                        relationship_kinds=action.relationshipKinds, state=previous)
+                except Failure as exc:
+                    if exc.code == 'source_changed':
+                        session.pending_page = None
+                    if exc.code != 'summary_unsupported' or (previous is not None and not isinstance(previous, AssociationState)):
+                        raise
+                    state = await association_page(gpcs,result,part,query_id=query_id,
+                        relationship_kinds=action.relationshipKinds,all_results=action.resultRange=='all',state=previous)
                 if state:
                     continued=proposal.model_copy(deep=True)
                     continued.action.target=Target(mode='id',type='part',id=obj['id'])
@@ -226,7 +239,7 @@ class Assistant:
                 else:
                     session.pending_page=None
             else:
-                await self._retrieve(gpcs,model,result,session,page,obj,question,'measurements' if action.tool=='measurements' else 'overview')
+                await self._retrieve(gpcs,model,result,session,page,obj,question,'measurements' if action.tool=='measurements' else 'overview',relationship_kinds=action.relationshipKinds)
         except Failure as exc:
             if exc.code!='object_not_found': raise
             session.pending=None
@@ -316,13 +329,13 @@ class Assistant:
         intent = 'measurements' if choice_type == 'sample' else 'experiment_conditions'
         _offer(result, session, question, intent, candidates)
 
-    async def _retrieve(self, gpcs, model, result, session, page, obj, question, intent: DataIntent, *, candidate=False):
+    async def _retrieve(self, gpcs, model, result, session, page, obj, question, intent: DataIntent, *, candidate=False, relationship_kinds: Sequence[str]=('direct-records','context-records')):
         kind = obj['type']
         if intent == 'find' or (intent == 'part_experiments' and kind != 'part') or (intent == 'experiment_method' and kind not in ('experiment', 'sample')):
             result.update(status='clarification', summary=text(result['answerLanguage'], 'query_target'))
             return
         try:
-            related = await self._retrieve_evidence(gpcs, model, result, obj, question, intent)
+            related = await self._retrieve_evidence(gpcs, model, result, obj, question, intent, relationship_kinds=relationship_kinds)
         except Failure as exc:
             if exc.code != 'object_not_found':
                 raise
@@ -341,7 +354,7 @@ class Assistant:
         session.pending, session.related = None, related
 
     async def _retrieve_evidence(self, gpcs, model, result, obj: SessionObject, question: str,
-                                 intent: DataIntent) -> list[SessionObject]:
+                                 intent: DataIntent, *, relationship_kinds: Sequence[str]=('direct-records','context-records')) -> list[SessionObject]:
         kind = obj['type']
         if intent == 'experiment_method':
             await experiment_method(gpcs, result, obj.get('experimentId', obj['id']), expected_name=obj.get('name') if kind == 'experiment' else None,
@@ -372,7 +385,7 @@ class Assistant:
         data = await _checked_detail(gpcs, obj)
         associations_only = kind == 'part' and intent != 'measurements'
         if kind == 'part':
-            await part_experiments(gpcs, result, data)
+            await part_experiments(gpcs, result, data, relationship_kinds)
             verified_ids = {row['experimentId'] for row in result['partExperiments']['experiments']}
             related = [{'type': 'experiment', 'id': item['experimentId'], 'name': item['name']}
                        for item in result['experimentDetails'] if item['experimentId'] in verified_ids]

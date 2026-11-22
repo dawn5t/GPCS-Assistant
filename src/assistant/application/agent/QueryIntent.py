@@ -29,7 +29,7 @@ ENGLISH_ID_TAIL = re.compile(
     r'\s*(?:[?!.,:;，。？！：；、）)*`]|$|'
     r'(?:please|overview|information|details?|measurements?|values?|readings?|used|associated|related|'
     r'experiments?|steps?|note|author|date|references|operations|sequence|features|where|which|in\s+which|global|overall|conditions?|and|or|was|is|typically)\b|'
-    r'主要|具体|通常|能否|怎么|属于|登记|registered\b|[的号在哪有用使参与是测整全条信相和及或序标备属引作日结宿原])', re.I,
+    r'直接(?:测量|关联)|经(?:遗传|生物)?背景关联|主要|具体|通常|能否|怎么|属于|登记|registered\b|[的号在哪有用使参与是测整全条信相和及或序标备属引作日结宿原])', re.I,
 )
 
 ID_WIDTH = str.maketrans('０１２３４５６７８９＃：＝', '0123456789#:=')
@@ -37,6 +37,22 @@ ID_WIDTH = str.maketrans('０１２３４５６７８９＃：＝', '0123456789#
 OVERALL = re.compile(r'整体|全局|\b(?:overall|global)\b', re.I)
 
 NON_ENTITY_NUMBER = re.compile(r'(?:样本|记录|测量|\bsample\b|\brecord\b)\s*(?:的\s*)?$', re.I)
+
+
+def has_named_target(question: str) -> bool:
+    """Recognize explicit typed names without treating quoted examples as targets."""
+    masked = QUOTED_NAME.sub(lambda match: ' ' * len(match[0]), question)
+    for quoted in QUOTED_NAME.finditer(question):
+        if re.search(rf'(?:{ENTITY})\s*$', masked[:quoted.start()], re.I):
+            return True
+    labels = {'id','ids','no','name','names'}
+    for match in re.finditer(rf'(?:{ENTITY})\s+([A-Za-z][A-Za-z0-9_+./-]*)|(?:元件|实验|方法|背景)([A-Za-z][A-Za-z0-9_+./-]*)', masked, re.I):
+        candidate = match[1] or match[2]
+        # Plain prose after an entity type is not sufficient name evidence.
+        # Quoted names above remain available for ordinary words and Chinese names.
+        if candidate.casefold() not in labels and re.search(r'[0-9_+/-]|[A-Z].*[A-Z]', candidate):
+            return True
+    return False
 
 def entity_kind(text: str) -> EntityKind:
     if text.casefold() in ('校准', 'calibration'):

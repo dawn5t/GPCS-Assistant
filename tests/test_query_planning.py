@@ -1,5 +1,6 @@
 import json
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from assistant.App import create_app
 from assistant.Settings import Settings
@@ -29,6 +30,35 @@ def planned_client(proposals, upstream, **settings):
         return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps(next(proposals))},'finish_reason':'stop'}]})
     config=Settings(access_mode='shared',scope_confirmed=True,scope_key='fixture',gpcs_url='http://fixture',model_url='http://model/v1',model_name='fixture', **settings)
     return TestClient(create_app(config,gpcs_transport=httpx.MockTransport(upstream),model_transport=httpx.MockTransport(model)))
+
+
+@pytest.mark.parametrize('message',['元件Marker-X8的名称','Show part Marker-X8 information','元件“Marker-X8”的名称'])
+def test_explicit_named_target_repairs_page_reference_before_reading_page(message):
+    reads=[]
+    def upstream(req):
+        reads.append(req.url.path)
+        if req.url.path=='/api/part/view': return httpx.Response(200,json={'items':[{'ID':32,'name':'Marker-X8'}]} if 'filter' in req.url.params else {'items':[]})
+        if req.url.path=='/api/part/detail/32': return httpx.Response(200,json={'ID':32,'name':'Marker-X8'})
+        return httpx.Response(404)
+    wrong={'action':{'tool':'object_details','target':{'mode':'reference','reference':'page','type':'part'},'fields':['name']}}
+    corrected={'action':{'tool':'object_details','target':{'mode':'name','value':'Marker-X8','type':'part'},'fields':['name']}}
+    with planned_client([wrong,corrected],upstream) as client:
+        answer=send(client,message,pageObject={'type':'part','id':'1211'})
+    assert answer['status']=='answer'
+    assert '/api/part/detail/1211' not in reads
+    assert '/api/part/detail/32' in reads
+
+
+@pytest.mark.parametrize('message',['当前元件的名称','Show this part information','Show the current part directly with sources','Show the current part associated information','当前元件的名称，格式示例“元件Marker-X8的信息”'])
+def test_reference_target_remains_valid_with_a_quoted_format_example(message):
+    def upstream(req):
+        if req.url.path=='/api/part/view': return httpx.Response(200,json={'items':[]})
+        assert req.url.path=='/api/part/detail/1211'
+        return httpx.Response(200,json={'ID':1211,'name':'current'})
+    proposal={'action':{'tool':'object_details','target':{'mode':'reference','reference':'page','type':'part'},'fields':['name']}}
+    with planned_client([proposal],upstream) as client:
+        answer=send(client,message,pageObject={'type':'part','id':'1211'})
+    assert answer['status']=='answer'
 
 
 def send(client, message, **values):

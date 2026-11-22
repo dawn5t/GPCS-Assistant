@@ -12,6 +12,8 @@ from test_query import ask, configured
 
 def catalog_fixture(request):
     path = request.url.path
+    if path.startswith('/api/part/') and path.endswith('/experiments'):
+        return httpx.Response(404, json={'detail':'Not Found'})
     if path == '/api/part/view':
         name_filter = request.url.params.get('filter')
         if name_filter is None:

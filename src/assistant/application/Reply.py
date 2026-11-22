@@ -163,6 +163,7 @@ ERRORS: dict[str, str] = {
     'candidate_changed': 'The matched object has changed. Query its name or ID again.',
     'page_expired': 'This continuation has expired. Please query again.',
     'search_changed': 'Experiment data changed. Start again from the first page.',
+    'source_changed': 'The data changed. Start a new query; the previous answer remains saved.',
     'index_changed': 'The indexed data changed. Start again from the first page.',
     'search_unavailable': 'This search is currently unavailable.',
     'invalid_search': 'The search conditions are invalid.',

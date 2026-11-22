@@ -29,6 +29,7 @@
 | OVERVIEW_NOTE_CHARS | 元件备注摘录默认 240 字符，超长显示省略号 |
 | PAGE_SIZE | 上游分页默认 20，允许 1–50；助手原生实验搜索每页使用 `min(20, PAGE_SIZE)`，不受 EXPERIMENT_LIMIT 限制 |
 | EXPERIMENT_LIMIT、PAGES_PER_KIND | 元件关联每批默认最多核对 10 个实验详情，默认批次按每类 2 页控制；全部查询及无新结果的重复前缀可在 HTTP 预算内继续，未读完返回续查，不是实验总量上限 |
+| ASSOCIATION_PAGE_SIZE、ASSOCIATION_PAGES_PER_TURN、SOURCE_BATCH_SIZE | 汇总每页默认50项、每轮最多3页；来源访问核对每批最多50个。允许调小，仍共享20次HTTP和原截止预算；超出汇总轮次返回续查 |
 | CONTINUATION_STATE_BYTES | 每会话待续查状态默认最多 1048576 字节，防止累计身份集合无界增长；超限保留已核实部分并要求缩小范围 |
 | HOST_CONTEXT_LIMIT、DISCOVERY_HTTP_LIMIT | 旧版宿主发现默认最多核对 8 个背景、使用 10 次发现请求；仍受每轮总读取预算约束 |
 | VISIBLE_TEXT_CHARS | 可见字段每段默认 10000 字符，允许 100–30000；返回当前段值及位置，按钮沿原目标续查，也支持明确段号 |
@@ -39,6 +40,8 @@
 RAM 容量满时返回明确错误；闲置活动会话回收；分页未读完标记 partial；模型超时、无效结构或引用越界保留来源并降级。模型采用 temperature=0 并接收服务端已核实的直接/经背景关联说明；这些措施不保证自由文本科学结论正确，真实摘要仍需人工核对。无稳定记录 ID 的行不产生数值事实。0、null、原单位、全局及行条件保持上游含义。旧关系接口与详情没有跨请求事务快照，重读后仍不一致则报告部分覆盖；原生搜索游标绑定 generation，数据变化返回 409，须从第一页重查。
 
 ## 查询版本升级与回退
+
+关联汇总需要配套 `GET /part/{ID}/experiments`、`GET /experiment/summaries` 及带 associationSummaryStatus=ready 标记的关系索引。旧索引需在停写/备份后显式重建，GET不会补标记。索引503不代表旧服务；只有明确未注册路由才使用旧记录遍历。升级保留原始历史JSON，旧程序可能无法读取新证据描述，回退保留升级后历史独立副本。
 
 完整宿主/条件查询需要配套的 Core schema 2 关系索引和 API `GET /experiment/search`；方法标题与步骤正文搜索需要同版 API `GET /method/search`。Web 与 Assistant 同步使用支持实验续查、方法翻页、字段分段及校准预览的响应契约，发布时记录四个仓库的实际版本。接口与升级细节见 [Core 实验搜索](../../GPCS/docs/experiment-search.md)、[API 方法搜索](../../GPCS-API/docs/method-search.md)，源数据及协调文件的备份要求见 [Core 部署说明](../../GPCS/docs/deployment.md)。
 

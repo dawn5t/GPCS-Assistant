@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 from assistant.contracts.Failure import Failure
 from assistant.contracts.Contracts import EntityKind, StrengthSelectionOutcome, StrengthValue
 from assistant.Settings import Settings
+from assistant.infrastructure.AssociationProtocol import AssociationPage, ExperimentSummaries
 
 class OriginalFile(BaseModel):
     model_config = ConfigDict(strict=True)
@@ -332,6 +333,23 @@ class GPCS:
                 return NameSearch(list(matches.values()), complete=not drift)
         return NameSearch(list(matches.values()), complete=False)
 
+    async def association_summary(self, identity: str, relation: str, cursor: str | None = None) -> AssociationPage:
+        params = {'relation': relation, 'pageSize': self.config.association_page_size}
+        if cursor is not None:
+            params['cursor'] = cursor
+        data = await self.read(f'part/{identity}/experiments', params)
+        return parse_upstream(AssociationPage, data, '关联汇总响应无效。')
+
+    async def experiment_summaries(self, identities: list[str]) -> ExperimentSummaries:
+        if not 1 <= len(identities) <= 50:
+            raise Failure(422, 'invalid_request', '实验摘要批量大小无效。')
+        data = await self.read('experiment/summaries', [('ID', identity) for identity in identities])
+        result = parse_upstream(ExperimentSummaries, data, '实验摘要响应无效。')
+        actual = [str(item.ID) for item in result.items]
+        if actual != sorted(set(identities), key=int):
+            raise Failure(502, 'upstream_invalid', '实验摘要身份集合不完整。')
+        return result
+
     async def _read(self, path, params=None, *, target_detail=False):
         if self.calls >= self.http_limit:
             raise Failure(504, 'query_timeout', '本轮读取预算已用完。')
@@ -348,6 +366,29 @@ class GPCS:
                                          params=params, headers=headers, timeout=httpx.Timeout(min(remaining,self.config.gpcs_timeout), connect=min(remaining,5))) as response:
                     if response.status_code in (401,403):
                         raise Failure(response.status_code, 'unauthenticated' if response.status_code==401 else 'forbidden', '上游拒绝读取，本轮证据已清除。')
+                    summary_route = path == 'experiment/summaries' or bool(re.fullmatch(r'part/[1-9][0-9]*/experiments', path))
+                    if summary_route and response.status_code != 200:
+                        chunks, size = [], 0
+                        async for chunk in response.aiter_bytes():
+                            size += len(chunk)
+                            if size > self.config.response_bytes:
+                                raise Failure(502, 'upstream_invalid', '上游响应超过大小限制。')
+                            chunks.append(chunk)
+                        try:
+                            failure = json.loads(b''.join(chunks))
+                        except ValueError:
+                            failure = None
+                        if path != 'experiment/summaries' and (response.status_code == 501 or
+                                (response.status_code == 404 and failure == {'detail': 'Not Found'})):
+                            raise Failure(501, 'summary_unsupported', '上游未提供关联汇总接口。')
+                        if response.status_code == 409:
+                            raise Failure(409, 'source_changed', '来源版本已有变化，请重新查询。')
+                        if response.status_code == 422:
+                            raise Failure(422, 'invalid_search', '汇总续查参数无效。')
+                        detail = failure.get('detail') if isinstance(failure, dict) else None
+                        if response.status_code == 404 and isinstance(detail, dict) and detail.get('code') == 'object_not_found':
+                            raise Failure(404, 'object_not_found', '当前范围内未找到该对象。')
+                        raise Failure(503 if response.status_code == 503 else 502, 'gpcs_unavailable' if response.status_code == 503 else 'upstream_invalid', '汇总来源暂时无法核验。')
                     if response.status_code == 409 and path == 'experiment/search':
                         raise Failure(409, 'search_changed', '实验数据已有变化，请从第一页重新查询。')
                     if response.status_code == 422 and path == 'experiment/search':

@@ -10,12 +10,19 @@ When validationErrors are provided, repair the invalid parameters of previousPla
 answerLanguage is resolved by the server; preserve it and do not infer a replacement from question language.
 Separate presentation requirements (table, IDs, names, sources, language) from database target and filters.
 Use reference mode for current/this page, previous for the previously queried object. Explicit typed IDs override page context.
+An explicit entity name also overrides page context, even on a different object's detail page. Use mode=name and copy the requested literal name; never replace it with the current page's object.
 Example: pageObject={"type":"part","id":"901"}, question="Which experiments used the current part? List IDs and sources."
 action={"tool":"part_experiments","target":{"mode":"reference","reference":"page","type":"part"}}.
 The page ID 901 is NOT an explicit ID from the question. Never copy it into mode=id.
 Copy entity names and complete record IDs literally, including spaces, underscores, hyphens, pipes and ampersands.
 Use experiment_method for the registered method of an experiment, even when its ID may be missing.
+Use part_experiments only for an associated-experiment list. When a part question also requests associated measurement names, saved values or units, use measurements with the same part target on the first question. It returns verified experiment identities and measurement facts with sources, marking partial coverage when its existing budget is insufficient. Do not classify these supported measurement columns as unavailable or ask the user to repeat the question.
+When validation identifies a tool capability mismatch, replace the tool as directed while preserving the valid target and requested columns.
+For part measurements, retain any explicit direct-only or context-only restriction in action.relationshipKinds, including during tool repair; never widen a restricted query to both kinds.
 Use record_measurements for a specified experiment record's saved name/value/unit. '保存的值' means read, not write.
+An experiment target and its recordId are separate identities. For a record of the current experiment, keep target mode=reference, reference=page, type=experiment and put the literal record identifier in action.recordId. Do not use the record identifier as target.id or copy the page ID into an explicit target, including during repair.
+Example: pageObject={"type":"experiment","id":"901"}, question="Show the current experiment's record A7|run-2 value and unit."
+action={"tool":"record_measurements","target":{"mode":"reference","reference":"page","type":"experiment"},"recordId":"A7|run-2"}.
 record_measurements preserves the stored numeric value without rounding; requests for original precision are supported by selecting value, not unresolved requirements.
 Saved zero remains zero. Missing, null and empty values are reported distinctly; no default values are invented. These are existing tool guarantees, not unresolved requirements.
 Writes such as '请保存新值' are unsupported. Only supplied read-only operations are available.
@@ -27,6 +34,7 @@ For methods steps/text containing a term use searchIn body. For a method ID's st
 Presentation columns for experiments: experimentId,name,relationshipKinds,matchingRecords,matchingConditions,methodId,source.
 Keep every requested output column in presentation.columns, including unavailable columns such as DOI. The renderer explicitly explains unsupported columns; unsupported output columns alone do not block the supported query or belong in unresolvedRequirements. Unsupported filters still require clarification.
 For record measurements: recordId,measurementName,value,unit,source. fields in object_details are actual public field names.
+For measurements: experimentId,name,relationshipKinds,recordId,measurementName,value,unit,source.
 publicFields lists valid object_details fields by entity type. A request for the raw records field selects fields=["records"].
 Return requirements with verbatim quote, role and exactly ONE existing parameter path (e.g. action.conditions[0].value). Never join multiple paths with / or commas. Every host and condition MUST have its own filter requirement quoting the exact value and unit, pointing to action.hosts[i].value or action.conditions[i].value. Unexecutable requirements go in unresolvedRequirements.
 For 'which sample?' after experiment measurements use measurements, reference previous experiment and chooseRelated=sample.

@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     model_protocol: Literal['openai', 'ollama'] = 'openai'
     http_limit: int = Field(default=20, ge=1)
     page_size: int = Field(default=20, ge=1, le=50)
+    association_page_size: int = Field(default=50, ge=1, le=50)
+    association_pages_per_turn: int = Field(default=3, ge=1, le=3)
+    source_batch_size: int = Field(default=50, ge=1, le=50)
     pages_per_kind: int = Field(default=2, ge=1)
     experiment_limit: int = Field(default=10, ge=1)
     name_search_pages: int = Field(default=2, ge=1, le=5)

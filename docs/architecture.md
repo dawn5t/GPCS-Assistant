@@ -15,6 +15,8 @@
 | application/agent/QueryIntent | 核对原句中的带类型编号，供计划校验使用 |
 | infrastructure/GPCSClient | 固定地址的 GET、目录名称分页、详情身份及字段验证、授权与读取预算 |
 | application/query/Retrieval | 从已核对字段整理概览和条件。维护关联分页、记录身份与来源 |
+| application/query/AssociationSummary、infrastructure/AssociationProtocol | 消费同代实验汇总，严格校验分类/总数和方法源态；50项页最多读取3批，状态仅保存游标与计数 |
+| application/SourceAccess | 按归档证据等级去重核对来源；汇总实验批量访问检查，混合/旧事实保留严格路径 |
 | application/query/Associations | 有预算的关联扫描、详情核验、唯一实验及关系类型合并，维护可续查位置 |
 | application/query/Measurements、Fields | 精确记录读取与可见字段投影；保留记录标识、空值状态和字段分段 |
 | application/query/Methods | 方法标题查找、步骤与引用展示，以及实验登记的方法；执行 method_search、experiment_method 和方法详情查询，保留范围与缺失提示 |
@@ -39,7 +41,7 @@ GPCS 与模型通过构造参数提供 HTTP transport，测试替换的是外部
 
 轻量回复由服务端受控短句生成，模型不控制未检索的实验陈述。Session仅在活动候选或分页期间暂存原问题，以免按钮消息丢失查询意图；该有界字符串与对应状态一起清理。Answer的presentation显式标注数据回退，旧JSON默认text；前端不从已有facts或partExperiments=null猜测旧问题意图。
 
-Associations 从核验后的关系组装 partExperiments，Contracts 核对所引实体属于 sources 并拒绝重复身份。每批建立实验内记录索引，按记录身份与关系类型核验；续查状态保存扫描位置、generation 和已核实实验的关系类型，不保存完整详情。失败前复制状态，成功后才替换会话状态。重复记录不重复输出实验，新关系类型可以更新已有行；重复前缀在 HTTP 预算内继续扫描。纯关联列表保留实验名称、整体条件和登记方法编号，不额外展开全部测量事实。
+AssociationSummary 优先消费 Core 已核验的实验汇总，失败不降级掩盖索引或权限错误。只有明确不支持新路由时，Associations 从核验后的旧关系组装 partExperiments，Contracts 核对所引实体属于 sources 并拒绝重复身份。每批建立实验内记录索引，按记录身份与关系类型核验；续查状态保存扫描位置、generation 和已核实实验的关系类型，不保存完整详情。失败前复制状态，成功后才替换会话状态。重复记录不重复输出实验，新关系类型可以更新已有行；重复前缀在 HTTP 预算内继续扫描。新汇总列表保留实验名称和登记方法编号，不读取实验整体条件或展开测量事实。兼容旧接口的关联列表仍保留已读取的整体条件。
 
 Answer.display 保存所需列及逐单元缺失状态，appliedQuery 保存实际执行的条件。网页按固定列映射组织表格和链接，模型不能生成数值或路由。未知、null、空值、未读取和工具不支持分别表达；Markdown 复制与可见表格使用同一投影。新增字段可空，旧历史继续读取，不改写原 JSON。
 

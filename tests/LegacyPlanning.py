@@ -15,6 +15,15 @@ PLANS = json.loads(Path(__file__).with_name('LegacyPlans.json').read_text(encodi
 
 def planned_app(factory, config, **kwargs):
     summary_transport = kwargs.pop('model_transport', None)
+    legacy_transport = kwargs.get('gpcs_transport')
+    if legacy_transport is not None:
+        async def legacy_service(request):
+            # Existing fixture servers predate the optional experiment summary route.
+            # Their generic detail handler is not an implementation of this new API.
+            if request.url.path.startswith('/api/part/') and request.url.path.endswith('/experiments'):
+                return httpx.Response(404, json={'detail': 'Not Found'})
+            return await legacy_transport.handle_async_request(request)
+        kwargs['gpcs_transport'] = httpx.MockTransport(legacy_service)
     async def respond(request):
         body = json.loads(request.content)
         if 'QueryPlan' not in body['messages'][0]['content']:

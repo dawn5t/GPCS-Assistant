@@ -3,6 +3,7 @@ from assistant.application.Reply import text, error_message
 import json
 import re
 from collections import Counter
+from collections.abc import Sequence
 
 from assistant.contracts.Failure import Failure
 from assistant.contracts.Contracts import PartOverview, PartOverviewStrength
@@ -115,9 +116,11 @@ def experiment(result, data, selected=None):
     if selected is None:
         result['coverage']['records'] = dict(loaded=len(records),total=len(records),hasMore=False)
 
-async def relationship_group(gpcs, part_id):
+async def relationship_group(gpcs, part_id, relationship_kinds: Sequence[str]):
     versions, groups, coverage = set(), {}, {}
     for kind, label in [('direct-records','direct'),('context-records','context')]:
+        if kind not in relationship_kinds:
+            continue
         loaded,total,more,partial = 0,None,True,False
         for page in range(1,gpcs.config.pages_per_kind+1):
             data = await gpcs.read(f"part/{part_id}/relationships", {'kind':kind,'page':page,'pageSize':gpcs.config.page_size})
@@ -163,13 +166,13 @@ def verified_kinds(record, relations, part_id):
     return verified
 
 
-async def part_experiments(gpcs, result, part):
+async def part_experiments(gpcs, result, part, relationship_kinds: Sequence[str]=('direct-records','context-records')):
     result['sources'].append(dict(sourceId='part:'+str(part['ID']),entityType='part',entityId=str(part['ID']),label=part['name']))
     groups,coverage,details,selected_by_experiment={}, {}, {}, {}
     changed=False
     for attempt in range(2):
         try:
-            groups,coverage,inconsistent=await relationship_group(gpcs,part['ID'])
+            groups,coverage,inconsistent=await relationship_group(gpcs,part['ID'],relationship_kinds)
         except Failure as exc:
             if exc.status in (401,403) or not coverage: raise
             result['status']='partial'

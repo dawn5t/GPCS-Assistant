@@ -10,6 +10,7 @@ from assistant.application.Query import ExperimentSearch
 from assistant.Settings import Settings
 from assistant.application.Query import QueryPlan
 from assistant.application.query.Associations import AssociationState
+from assistant.application.query.AssociationSummary import SummaryState
 from assistant.application.Reply import Language, ReplyOptions, reply_options, text
 from uuid import uuid4
 from assistant.contracts.Failure import Failure
@@ -51,7 +52,7 @@ class PendingQuery:
     plan: QueryPlan
     reply: ReplyOptions
     kind: Literal['part_experiments','fields','method_search']
-    state: AssociationState | None = None
+    state: AssociationState | SummaryState | None = None
     query_id: str = ''
     generation: str | None = None
 
