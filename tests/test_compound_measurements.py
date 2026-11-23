@@ -8,6 +8,98 @@ from assistant.App import create_app
 from assistant.Settings import Settings
 
 
+@pytest.mark.parametrize('record_grain', [False, True])
+def test_identical_experiment_id_columns_keep_the_requested_result_grain(record_grain):
+    plans = []
+    reads = []
+    columns = ['experimentId', 'source']
+
+    def upstream(req):
+        path = req.url.path
+        reads.append((path, req.url.params))
+        if path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        if path == '/api/part/detail/12':
+            return httpx.Response(200, json={'ID': 12, 'name': 'Part fixture'})
+        if path == '/api/part/12/experiments':
+            rows = [dict(experimentId=i, name=f'E{i}', relation='direct', methodId=None, methodName=None,
+                         methodState='unregistered', methodSourceState='null', missing=[],
+                         evidence=dict(recordId='r', recordIndex=0, contextId=None)) for i in (7, 9)]
+            return httpx.Response(200, json=dict(partId=12, generation='g1', items=rows, total=2,
+                counts=dict(directExperiments=2, contextExperiments=0, allExperiments=2),
+                partial=False, hasMore=False, nextCursor=None))
+        if path == '/api/part/12/relationships':
+            kind = req.url.params['kind']
+            items = [{'experimentID': 7, 'recordID': 'row', 'partIDs': [12]}] if kind == 'direct-records' else []
+            return httpx.Response(200, json=dict(entityType='part', entityID=12, kind=kind, indexVersion='g1',
+                partial=False, items=items, pagination=dict(page=1, pageSize=20, total=len(items), hasMore=False)))
+        if path == '/api/experiment/detail/7':
+            return httpx.Response(200, json=dict(ID=7, name='E7',
+                records=[dict(ID='row', name='signal', value=1, unit='', partIDs=[12])]))
+        raise AssertionError(path)
+
+    def model(req):
+        messages = json.loads(req.content)['messages']
+        schema = json.loads(messages[0]['content'].split(' Return only a JSON object matching this schema: ')[1])
+        if 'action' in schema.get('properties', {}):
+            plans.append(messages[1]['content'])
+            ordered = ('part_experiments', 'measurements') if record_grain else ('measurements', 'part_experiments')
+            content = {'action': {'tool': ordered[min(len(plans)-1, 1)], 'target': {'mode': 'id', 'type': 'part', 'id': '12'},
+                                  'relationshipKinds': ['direct-records']}, 'presentation': {'columns': columns}}
+        else:
+            content = {'summary': 'Verified experiment 7.', 'sourceIds': ['experiment:7']}
+        return httpx.Response(200, json={'choices': [{'message': {'content': json.dumps(content)}, 'finish_reason': 'stop'}]})
+
+    config = Settings(_env_file=None, access_mode='shared', scope_confirmed=True, scope_key='fixture',
+                      gpcs_url='http://fixture', model_url='http://model/v1', model_name='fixture')
+    with TestClient(create_app(config, gpcs_transport=httpx.MockTransport(upstream),
+                              model_transport=httpx.MockTransport(model))) as client:
+        client.get('/assistant/capabilities')
+        question = ('对元件 12 直接关联的每条测量记录，列出所属的实验编号和来源。' if record_grain else
+                    '哪些实验的测量记录直接引用了元件 12？列出全部实验编号和来源。')
+        answer = client.post('/assistant/query', json=dict(requestId='grain', scopeKey='fixture', message=question)).json()
+    assert answer['status'] == ('sources_only' if record_grain else 'answer')
+    assert answer['display']['columns'] == columns
+    if record_grain:
+        assert [(fact['experimentId'], fact['recordId']) for fact in answer['facts']] == [('7', 'row')]
+        assert answer['appliedQuery']['resultKind'] == 'records'
+        assert [params['kind'] for path, params in reads if path.endswith('/relationships')] == ['direct-records']
+        assert all(not path.endswith('/experiments') for path, _ in reads)
+    else:
+        assert [row['experimentId'] for row in answer['partExperiments']['experiments']] == ['7', '9']
+        assert answer['appliedQuery']['resultKind'] == 'experiments'
+        assert [params['relation'] for path, params in reads if path.endswith('/experiments')] == ['direct']
+        assert all(not path.endswith('/relationships') for path, _ in reads)
+    assert answer['appliedQuery']['relationshipKinds'] == ['direct-records']
+    assert len(plans) == 2
+
+
+def test_only_context_experiment_measurements_require_clarifying_the_result_scope():
+    reads = []
+
+    def upstream(req):
+        reads.append(req.url.path)
+        return httpx.Response(200, json={'items': []})
+
+    def model(req):
+        content = {'action': {'tool': 'measurements', 'target': {'mode': 'id', 'type': 'part', 'id': '12'},
+                              'relationshipKinds': ['context-records']}}
+        return httpx.Response(200, json={'choices': [{'message': {'content': json.dumps(content)}, 'finish_reason': 'stop'}]})
+
+    config = Settings(_env_file=None, access_mode='shared', scope_confirmed=True, scope_key='fixture',
+                      gpcs_url='http://fixture', model_url='http://model/v1', model_name='fixture')
+    with TestClient(create_app(config, gpcs_transport=httpx.MockTransport(upstream),
+                              model_transport=httpx.MockTransport(model))) as client:
+        client.get('/assistant/capabilities')
+        answer = client.post('/assistant/query', json=dict(requestId='scope', scopeKey='fixture',
+            message='请核对元件 12 仅经遗传背景关联的实验中的所有测量记录和原值。')).json()
+    assert answer['status'] == 'clarification'
+    assert all(label in answer['summary'] for label in ('实验清单', '实验编号', '背景关联记录'))
+    assert answer['sources'] == answer['facts'] == []
+    assert answer['appliedQuery'] is None
+    assert set(reads) == {'/api/part/view'}
+
+
 @pytest.mark.parametrize('repair',[False,True])
 @pytest.mark.parametrize('partial',[False,True])
 def test_part_association_with_measurement_columns_reads_facts_on_first_question(repair,partial):

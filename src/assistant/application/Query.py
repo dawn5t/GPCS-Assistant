@@ -6,9 +6,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator, StrictStr, S
 class QueryValue(BaseModel):
     model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
 
+TargetKind = Literal['part','experiment','method','context','calibration','sample']
+
 class Target(QueryValue):
     mode: Literal['id', 'name', 'reference']
-    type: Literal['part','experiment','method','context','calibration','sample']
+    type: TargetKind
     id: str | None = None
     value: str | None = None
     reference: Literal['page','previous','demonstrative'] | None = None
@@ -76,6 +78,7 @@ class CatalogAction(QueryValue):
 class DialogueAction(QueryValue):
     tool: Literal['clarification','conversation','unsupported']
     reason: str = ''
+    missingTarget: TargetKind | None = None
 
 class Presentation(QueryValue):
     language: Literal['zh','en'] | None = None
@@ -104,9 +107,10 @@ class QueryPlan(QueryValue):
 class SearchCondition:
     field: str
     operator: Literal['=', '#', '>=', '<=', '>', '<']
-    value: str | float
+    value: str | float | int
     scope: Literal['experiment', 'record', 'effective'] = 'effective'
     unit: str | None = None
+    requested_field: str | None = None
 
 
 @dataclass(frozen=True)

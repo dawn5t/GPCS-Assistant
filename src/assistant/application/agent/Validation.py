@@ -2,7 +2,9 @@
 import re
 from decimal import Decimal, InvalidOperation
 from assistant.application.Query import ObjectAction, SearchAction, MethodAction, CatalogAction, DialogueAction, QueryPlan
-from assistant.application.agent.QueryIntent import numbered_mentions, has_named_target
+from assistant.application.agent.QueryIntent import QUOTED_NAME, numbered_mentions, has_named_target, record_reference_matches, typed_reference
+from assistant.application.agent.ConditionFields import condition_errors
+from assistant.application.agent.AssociationIntent import association_errors
 from assistant.application.Query import CATALOG_FIELDS
 from assistant.application.query.Fields import FIELDS
 
@@ -26,11 +28,11 @@ def normalize_hosts(plan: QueryPlan, message: str) -> None:
 
 
 def literal_entity_name(message, name):
-    quoted=re.findall(r'“([^”]+)”|「([^」]+)」|"([^"\n]+)"',message)
-    for group in quoted:
-        value=next(item for item in group if item)
-        if name in value:
-            return name==value
+    quoted=[match[0][1:-1] for match in QUOTED_NAME.finditer(message)]
+    if name in quoted:
+        return True
+    if any(name in value for value in quoted):
+        return False
     query_words={'about','called','check','conditions','details','experiment','find','information',
                  'measurements','named','overview','part','show','use','used','values','method','please'}
     for match in re.finditer(re.escape(name),message):
@@ -96,7 +98,8 @@ def filter_evidence(plan, path, value, unit=None, aliases=()):
 
 
 def validate_plan(plan: QueryPlan, message: str) -> list[str]:
-    errors=[]
+    errors=condition_errors(plan,message)
+    errors.extend(association_errors(plan, message))
     if plan.unresolvedRequirements and not isinstance(plan.action,DialogueAction):
         errors.append('Unresolved requirements: ' + '; '.join(plan.unresolvedRequirements))
     for requirement in plan.requirements:
@@ -107,10 +110,10 @@ def validate_plan(plan: QueryPlan, message: str) -> list[str]:
     action=plan.action
     if isinstance(action,ObjectAction):
         target=action.target
+        mentions=numbered_mentions(message)
         if target.mode=='id':
             if not target.id or not target.id.isdigit() or int(target.id)<1:
                 errors.append('Target ID must be positive.')
-            mentions=numbered_mentions(message)
             if not any(item.id==target.id and item.type==target.type for item, _ in mentions):
                 errors.append('Explicit typed ID must be present in question; page references use reference mode.')
         elif target.mode=='name':
@@ -121,15 +124,17 @@ def validate_plan(plan: QueryPlan, message: str) -> list[str]:
         if action.tool=='part_experiments' and target.type!='part': errors.append('Part required.')
         if action.tool=='measurements' and target.type=='part' and (not action.relationshipKinds or len(action.relationshipKinds)!=len(set(action.relationshipKinds))):
             errors.append('Part measurements require nonempty, distinct relationshipKinds; retain the requested relationship filter.')
-        if action.tool=='part_experiments' and set(plan.presentation.columns) & {'recordId','measurementName','value','unit'}:
-            errors.append('Requested measurement columns require tool measurements with the same part target. Replace part_experiments with measurements, preserving the target and requested columns; these columns are supported, not unavailable.')
         if action.tool in ('record_measurements','experiment_method') and target.type!='experiment': errors.append('Experiment required.')
-        if action.tool=='record_measurements' and (not action.recordId or action.recordId not in message): errors.append('Copy the full record ID verbatim.')
+        if action.tool == 'record_measurements' or action.recordId is not None:
+            if not action.recordId or not record_reference_matches(message, action.recordId, target.id):
+                errors.append('Copy the full record ID verbatim and use the experiment to which the original question attaches that record.')
         allowed_fields = ('recordId','measurementName','value','unit','source') if action.tool=='record_measurements' else ('ID','name',*FIELDS.get(target.type,{}))
         if action.fields and any(name not in allowed_fields for name in action.fields): errors.append('Unsupported object field. Valid fields for '+target.type+': '+', '.join(allowed_fields)+'.')
-        mentions=numbered_mentions(message)
         if mentions and target.mode=='reference': errors.append('Use the explicit typed object identifier rather than a page reference.')
         if target.mode=='reference' and has_named_target(message): errors.append('The question explicitly names an object. Use that literal name with target mode=name, not the page or previous object.')
+        reference = typed_reference(message)
+        if reference and not mentions and not has_named_target(message) and (target.mode != 'reference' or target.type != reference.type):
+            errors.append('Use reference mode and the object type from the requested demonstrative. Do not invent an object name.')
         if action.tool=='record_measurements' and target.mode!='id' and target.mode!='reference': errors.append('Record lookup requires an identified experiment.')
     if isinstance(action,SearchAction):
         if not action.hosts and not action.conditions: errors.append('At least one filter is required.')
@@ -139,12 +144,9 @@ def validate_plan(plan: QueryPlan, message: str) -> list[str]:
             if not filter_evidence(plan,f'action.hosts[{index}]',host.value,aliases=aliases): errors.append(f'action.hosts[{index}] requires a filter requirement quoting its exact value.')
             if host.match=='exact' and host.value not in message and not any(alias in message for alias in aliases): errors.append('Host label lacks question evidence.')
         if any(host.match=='group' and host.value.casefold() not in ('酵母','yeast') for host in action.hosts): errors.append('Unknown host group.')
-        for index,condition in enumerate(action.conditions):
-            if not filter_evidence(plan,f'action.conditions[{index}]',condition.value,condition.unit): errors.append(f'action.conditions[{index}] requires a filter requirement quoting its value and unit.')
+        for condition in action.conditions:
             if condition.op not in ('eq','contains') and not isinstance(condition.value,(float,int)): errors.append('Numeric comparison requires a numeric value.')
             if condition.field.casefold() in ('temperature','time') and isinstance(condition.value,(float,int)) and not condition.unit: errors.append('Specify the unit of a numeric time or temperature filter.')
-            if isinstance(condition.value,str) and condition.value not in message: errors.append('Condition value lacks question evidence.')
-        if re.search(r'Condition\s*(?:为|=|是)',message,re.I) and not any(c.field.casefold()=='condition' for c in action.conditions): errors.append('The explicit Condition filter was omitted.')
         if re.search(r'宿主|host',message,re.I) and not action.hosts: errors.append('The host filter was omitted.')
     if isinstance(action,MethodAction):
         if action.term not in message: errors.append('Search term must occur in question.')

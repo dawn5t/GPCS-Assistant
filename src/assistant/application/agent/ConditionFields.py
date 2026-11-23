@@ -1,0 +1,171 @@
+"""Verify the field, comparison and value of explicitly stated conditions."""
+import re
+from dataclasses import dataclass
+from decimal import Decimal
+
+from assistant.application.Query import Condition, DialogueAction, QueryPlan, SearchAction
+from assistant.application.agent.QueryIntent import QUOTED_NAME, without_format_examples
+
+
+FIELD_ALIASES: dict[str, str] = {'培养基': 'Medium'}
+
+# These descriptions were already supported for the two numeric fields.
+_FIELD_DESCRIPTIONS = {'温度': 'Temperature', '时间': 'Time'}
+_CONDITION_NAMES = {'Condition', *FIELD_ALIASES, *FIELD_ALIASES.values(), *_FIELD_DESCRIPTIONS, *_FIELD_DESCRIPTIONS.values()}
+_FIELD_LABEL = re.compile(r'(?:条件(?:字段)?|\bcondition(?:\s+field)?)\s*$', re.I)
+_LITERAL_FIELD = re.compile(
+    r'(?:字面字段(?:名|名称)?|字段名(?:称)?|(?:literal|exact|actual)\s+field(?:\s+name)?)'
+    r'\s*(?:(?:就是|是|叫|为|\bis\b|[:：])\s*)?$', re.I,
+)
+_COMPARISON = re.compile(
+    r'\s*(?:(?:[，,]\s*)?(?:且\s*)?(?:其|它的|该字段的?)?\s*(?:的值|值)\s*|'
+    r'(?:with\s+)?(?:a\s+|its\s+)?value\s+)?'
+    r'(?:(?P<gte>>=|≥|大于等于|至少|\bat\s+least\b|\bgreater\s+than\s+or\s+equal\s+to\b)|'
+    r'(?P<lte><=|≤|小于等于|至多|\bat\s+most\b|\bless\s+than\s+or\s+equal\s+to\b)|'
+    r'(?P<gt>>|大于|超过|\bgreater\s+than\b|\babove\b)|'
+    r'(?P<lt><|小于|低于|\bless\s+than\b|\bbelow\b)|'
+    r'(?P<contains>#|包含|含有|\bcontains?\b)|'
+    r'(?P<eq>==?|＝|(?:(?:精确|严格|恰好)\s*)?等于|恰好是|为|是|'
+    r'\bis(?:\s+(?:exactly\s+)?equal\s+to)?\b|\b(?:exactly\s+)?equals?(?:\s+to)?\b|'
+    r'\b(?:with\s+)?(?:a\s+)?value\s+of\b))\s*', re.I,
+)
+_NUMBER = re.compile(r'[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?')
+_PREDICATE_END = re.compile(
+    r'\s*(?:$|[，、。；？！,;?!）)\]]|\.(?![0-9A-Za-z])|'
+    r'的(?:同一|所有|全部|实验|记录|数据集)|(?:且|并且|和|及|或)|'
+    r'\b(?:and|or|on|in|for|with|please)\b)', re.I,
+)
+_UNIT_ALIASES = {'C': ('摄氏度', '°C'), 'h': ('小时',), 'min': ('分钟',)}
+_FIELD_SCOPES = {
+    'experiment': re.compile(r'(?:整体|全局)\s*(?:的\s*)?(?:条件\s*)?$|\b(?:global|overall)\s+(?:condition\s+)?$', re.I),
+    'record': re.compile(r'记录(?:内|里|中|的)?\s*(?:的\s*)?(?:条件\s*)?$|\brecord(?:\s+condition)?\s*$', re.I),
+}
+_SAME_RECORD = re.compile(r'同一(?:条)?(?:测量)?记录|\bsame\s+(?:measurement\s+)?record\b', re.I)
+
+
+@dataclass(frozen=True)
+class ConditionMention:
+    requested: str
+    field: str
+    op: str
+    value_start: int
+    scope: str | None
+    explicit: bool
+
+
+def _condition_mentions(message: str, planned: list[Condition]) -> list[ConditionMention]:
+    message = without_format_examples(message)
+    names = sorted(_CONDITION_NAMES | {condition.field for condition in planned}, key=len, reverse=True)
+    planned_names = {name.casefold() for name in names}
+    alternatives = '|'.join(re.escape(name) for name in names)
+    candidates = re.compile(
+        rf'(?<![A-Za-z0-9_.-])(?:{alternatives}|[A-Za-z][A-Za-z0-9_.-]*)(?![A-Za-z0-9_.-])',
+        re.I,
+    )
+    unquoted = QUOTED_NAME.sub(lambda quote: ' ' * len(quote[0]), message)
+    default_scope = 'record' if _SAME_RECORD.search(unquoted) else None
+    spans = [(match.start(), match.end(), match[0]) for match in candidates.finditer(unquoted)]
+    spans.extend((quote.start(), quote.end(), quote[0][1:-1]) for quote in QUOTED_NAME.finditer(message))
+    mentions = []
+    for start, end, name in sorted(spans):
+        comparison = _COMPARISON.match(message, end)
+        if comparison is None or comparison.end() == len(message):
+            continue
+        prefix = unquoted[:start]
+        literal_name = _LITERAL_FIELD.search(prefix) is not None
+        labeled = _FIELD_LABEL.search(prefix) is not None
+        conventional_name = re.fullmatch(r'[A-Z][A-Za-z0-9_.-]*[A-Z][A-Za-z0-9_.-]*', name)
+        assignment = comparison['eq'] in ('=', '==', '＝')
+        if name.casefold() not in planned_names and not (literal_name or labeled or conventional_name or assignment):
+            continue
+        if name.casefold() in ('host', 'label', 'field') and not literal_name:
+            continue
+        field = name if literal_name else FIELD_ALIASES.get(name, _FIELD_DESCRIPTIONS.get(name, name))
+        scope = next((key for key, pattern in _FIELD_SCOPES.items() if pattern.search(prefix)), default_scope)
+        explicit = literal_name or labeled or name in FIELD_ALIASES or name.casefold() in ('medium', 'condition')
+        mentions.append(ConditionMention(name, field, comparison.lastgroup, comparison.end(), scope, explicit))
+    return mentions
+
+
+def _value_span(condition: Condition, message: str, start: int) -> tuple[int, int] | None:
+    if isinstance(condition.value, str):
+        quote = QUOTED_NAME.match(message, start)
+        if quote:
+            return (start + 1, quote.end() - 1) if quote[0][1:-1] == condition.value else None
+        end = start + len(condition.value)
+        if condition.value and message.startswith(condition.value, start) and _PREDICATE_END.match(message, end):
+            return start, end
+        return None
+    number = _NUMBER.match(message, start)
+    if not number or Decimal(number[0]) != Decimal(str(condition.value)):
+        return None
+    if condition.unit:
+        units = (condition.unit, *_UNIT_ALIASES.get(condition.unit, ()))
+        unit = re.compile(r'\s*(?:' + '|'.join(map(re.escape, units)) + ')').match(message, number.end())
+        if unit is None or _PREDICATE_END.match(message, unit.end()) is None:
+            return None
+    elif _PREDICATE_END.match(message, number.end()) is None:
+        return None
+    return number.span()
+
+
+def _matched_conditions(plan: QueryPlan, message: str, mentions: list[ConditionMention]) -> list[ConditionMention | None]:
+    if not isinstance(plan.action, SearchAction):
+        return []
+    available = mentions[:]
+    matched = []
+    for index, condition in enumerate(plan.action.conditions):
+        path = f'conditions[{index}]'
+        quotes = [
+            item.quote for item in plan.requirements if item.role == 'filter' and item.quote
+            and item.path.removeprefix('action.') in ('conditions', path, path + '.value')
+        ]
+        occurrences = [span.span() for quote in quotes for span in re.finditer(re.escape(quote), message)]
+        match = None
+        field = condition.field.casefold()
+        for mention in sorted(available, key=lambda mention: mention.field.casefold() != field):
+            names = (mention.field.casefold(), mention.requested.casefold()) if mention.requested in FIELD_ALIASES else (mention.field.casefold(),)
+            if field not in names or condition.op != mention.op:
+                continue
+            if mention.scope is not None and condition.scope != mention.scope:
+                continue
+            span = _value_span(condition, message, mention.value_start)
+            if span is not None and any(start <= span[0] and end >= span[1] for start, end in occurrences):
+                match = mention
+                available.remove(mention)
+                break
+        matched.append(match)
+    return matched
+
+
+def condition_errors(plan: QueryPlan, message: str) -> list[str]:
+    action = plan.action
+    if isinstance(action, DialogueAction):
+        return []
+    mentions = _condition_mentions(message, action.conditions if isinstance(action, SearchAction) else [])
+    if not isinstance(action, SearchAction):
+        if any(mention.explicit for mention in mentions) and re.search(r'实验|\bexperiments?\b', message, re.I):
+            return ['An explicit experiment condition filter requires experiment_search. Preserve the original condition and any host.']
+        return []
+    matched = _matched_conditions(plan, message, mentions)
+    errors = [
+        f'action.conditions[{i}] requires evidence for its paired field, comparison, exact value and any unit or scope.'
+        for i, match in enumerate(matched) if match is None
+    ]
+    errors.extend(f'Retain the original {mention.requested} condition with its value and comparison.'
+                  for mention in mentions if mention not in matched)
+    return errors
+
+
+def normalize_condition_fields(plan: QueryPlan, message: str) -> list[str]:
+    """Apply the known alias to the validated, request-owned search plan."""
+    if not isinstance(plan.action, SearchAction):
+        return []
+    mentions = _condition_mentions(message, plan.action.conditions)
+    matches = _matched_conditions(plan, message, mentions)
+    requested_fields = []
+    for condition, mention in zip(plan.action.conditions, matches, strict=True):
+        requested_fields.append(mention.requested if mention is not None else condition.field)
+        if mention is not None and mention.requested in FIELD_ALIASES:
+            condition.field = mention.field
+    return requested_fields

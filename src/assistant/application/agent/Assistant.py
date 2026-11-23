@@ -14,7 +14,9 @@ from assistant.application.Conversation import PendingChoice, Session, SessionOb
 from assistant.infrastructure.GPCSClient import CatalogMatch, GPCS
 from assistant.infrastructure.ModelClient import Model
 from assistant.application.agent.Planning import plan
-from assistant.application.Query import ObjectAction, SearchAction, MethodAction, CatalogAction, DialogueAction, Target
+from assistant.application.agent.ConditionFields import normalize_condition_fields
+from assistant.application.agent.AssociationIntent import association_intent
+from assistant.application.Query import ObjectAction, SearchAction, MethodAction, CatalogAction, DialogueAction, Target, TargetKind
 from assistant.application.agent.Validation import resolve_reference
 from assistant.application.Conversation import PendingQuery
 from assistant.application.Query import ExperimentSearch, SearchCondition, DataIntent, NameRef
@@ -24,7 +26,7 @@ from assistant.application.query.Measurements import record_measurements
 from assistant.application.query.Pagination import search_pages
 from assistant.application.agent.Summary import summarize
 from assistant.application.agent.QueryIntent import (
-    OVERALL,
+    OVERALL, has_named_target, numbered_mentions, typed_reference,
 )
 from assistant.application.query.Fields import visible_fields, method_body_search, catalog_fields
 from assistant.application.query.Methods import method_detail, method_search, experiment_method
@@ -60,6 +62,26 @@ def _offer(result, session: Session, question: str, intent: DataIntent, objects:
 
 def _catalog_object(match: CatalogMatch) -> SessionObject:
     return {'type': match.kind, 'id': match.id, 'name': match.name}
+
+
+def _applied_search(result, action: SearchAction) -> None:
+    if result.get('experimentSearch') is not None:
+        result['appliedQuery'] = dict(hosts=[host.model_dump() for host in action.hosts],
+            conditions=[condition.model_dump() for condition in action.conditions], combination='and',
+            sameRecord=True, resultKind='experiments', relationshipKinds=[])
+
+
+def _target_prompt(kind: TargetKind) -> str:
+    return 'sample_parent' if kind == 'sample' else f'target_{kind}'
+
+
+def _missing_target_prompt(question: str, page, session: Session, hint: TargetKind | None = None) -> str | None:
+    target = typed_reference(question)
+    if target is None and hint is not None:
+        target = Target(mode='reference', type=hint, reference='demonstrative')
+    if target and not numbered_mentions(question) and not has_named_target(question) and resolve_reference(target, page, session) is None:
+        return _target_prompt(target.type)
+    return None
 
 
 async def _checked_detail(gpcs: GPCS, obj: SessionObject):
@@ -98,8 +120,7 @@ class Assistant:
                 await search_pages(gpcs,result,None,session,body,plan=pending.plan)
                 if pending.plan:
                     result['display']=dict(format=pending.plan.presentation.format,columns=pending.plan.presentation.columns,unavailableColumns=[c for c in pending.plan.presentation.columns if c not in SUPPORTED_COLUMNS['experiment_search']],columnIssues=[])
-                    action=pending.plan.action
-                    result['appliedQuery']=dict(hosts=[h.model_dump() for h in action.hosts],conditions=[c.model_dump() for c in action.conditions],combination='and',sameRecord=True,resultKind='experiments',relationshipKinds=[])
+                    _applied_search(result, pending.plan.action)
                     if session.pending_page: session.pending_page.plan=pending.plan
                 self._limit_continuation(session,result)
                 return result
@@ -123,7 +144,12 @@ class Assistant:
                 return result
             proposal=await plan(model,body.message,page,session.current,language=options.language)
             if proposal is None:
-                result.update(status='clarification',summary=('无法可靠理解完整查询，请补充对象和筛选条件后重试。' if options.language=='zh' else 'Could not reliably interpret the complete query. Please specify the object and filters and retry.'))
+                association = association_intent(question)
+                prompt = _missing_target_prompt(question, page, session)
+                if not prompt and association:
+                    prompt = association.clarification or 'association_query'
+                summary = text(options.language, prompt or 'plan_unverified')
+                result.update(status='clarification',summary=summary)
                 return result
         action=proposal.action
         columns=proposal.presentation.columns
@@ -132,15 +158,28 @@ class Assistant:
         if isinstance(action,DialogueAction):
             result.update(status='unsupported' if action.tool=='unsupported' else 'clarification' if action.tool=='clarification' else 'answer',
                           summary=text(options.language,'readonly' if action.tool=='unsupported' else 'target' if action.tool=='clarification' else action.reason if action.reason in ('greeting','thanks','help') else 'help'))
-            if action.tool=='clarification' and action.reason:
-                result['summary']=literal(action.reason[:self.config.chat_reply_chars])
+            if action.tool == 'clarification':
+                prompt = _missing_target_prompt(question, page, session, action.missingTarget)
+                association = association_intent(question)
+                if not prompt and association:
+                    prompt = association.clarification
+                if prompt:
+                    result['summary'] = text(options.language, prompt)
+                elif action.reason:
+                    result['summary'] = literal(action.reason[:self.config.chat_reply_chars])
             return result
         if isinstance(action,SearchAction):
-            result['appliedQuery']=dict(hosts=[h.model_dump() for h in action.hosts],conditions=[c.model_dump() for c in action.conditions],
-                combination='and',sameRecord=True,resultKind='experiments',relationshipKinds=[])
+            requested_fields = normalize_condition_fields(proposal, question)
             operators={'eq':'=','contains':'#','gt':'>','gte':'>=','lt':'<','lte':'<='}
-            search=ExperimentSearch(hosts=[h.value for h in action.hosts],conditions=[SearchCondition(c.field,operators[c.op],c.value,c.scope,c.unit) for c in action.conditions],methods=action.includeMethods,host_groups=any(h.match=='group' for h in action.hosts))
+            search = ExperimentSearch(
+                hosts=[host.value for host in action.hosts],
+                conditions=[SearchCondition(condition.field, operators[condition.op], condition.value,
+                                            condition.scope, condition.unit, requested)
+                            for condition, requested in zip(action.conditions, requested_fields, strict=True)],
+                methods=action.includeMethods, host_groups=any(host.match == 'group' for host in action.hosts),
+            )
             await search_pages(gpcs,result,search,session,body,plan=proposal)
+            _applied_search(result, action)
             if session.pending_page:
                 session.pending_page.plan=proposal
                 session.pending_page.reply=options
@@ -169,6 +208,9 @@ class Assistant:
             self._limit_continuation(session,result)
             return result
         target=action.target
+        reference = typed_reference(question) if target.mode == 'reference' else None
+        if reference and reference.type == target.type:
+            target = reference
         obj=selected_obj if body.selection else resolve_reference(target,page,session)
         if target.mode=='name' and not body.selection:
             intent={'part_experiments':'part_experiments','experiment_method':'experiment_method','measurements':'measurements'}.get(action.tool,'overview')
@@ -183,7 +225,7 @@ class Assistant:
                 session.pending.plan=proposal
             if obj is None: return result
         if obj is None:
-            result.update(status='clarification',summary=text(options.language,'target'))
+            result.update(status='clarification',summary=text(options.language,_target_prompt(target.type)))
             return result
         if action.chooseRelated:
             await self._offer_related(gpcs,result,session,body.message,action.chooseRelated,obj)
@@ -204,6 +246,10 @@ class Assistant:
                         session.pending_page = None
                     if exc.code != 'summary_unsupported' or (previous is not None and not isinstance(previous, AssociationState)):
                         raise
+                    if action.relationshipKinds == ['context-records']:
+                        session.pending_page = None
+                        result.update(status='clarification', summary=text(options.language, 'legacy_context_association'))
+                        return result
                     state = await association_page(gpcs,result,part,query_id=query_id,
                         relationship_kinds=action.relationshipKinds,all_results=action.resultRange=='all',state=previous)
                 if state:
@@ -386,6 +432,8 @@ class Assistant:
         associations_only = kind == 'part' and intent != 'measurements'
         if kind == 'part':
             await part_experiments(gpcs, result, data, relationship_kinds)
+            result['appliedQuery'] = dict(hosts=[], conditions=[], combination='and', sameRecord=True,
+                                          resultKind='records', relationshipKinds=list(relationship_kinds))
             verified_ids = {row['experimentId'] for row in result['partExperiments']['experiments']}
             related = [{'type': 'experiment', 'id': item['experimentId'], 'name': item['name']}
                        for item in result['experimentDetails'] if item['experimentId'] in verified_ids]

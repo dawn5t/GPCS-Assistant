@@ -5,12 +5,34 @@ from assistant.application.Reply import reply_options, text
 from assistant.application.Conversation import PendingPage, Session
 from assistant.application.Query import ExperimentSearch
 from assistant.application.query.Discovery import discover_experiments
-from assistant.application.query.Retrieval import notice
+from assistant.application.query.Retrieval import literal, notice
 from assistant.contracts.Contracts import ExperimentSearchItem, ExperimentMatchCondition, ExperimentSearchResult, ExperimentSearchCoverage, MethodCoverage
 from assistant.contracts.Failure import Failure
-from assistant.infrastructure.GPCSClient import GPCS
+from assistant.infrastructure.GPCSClient import GPCS, UpstreamConditionFieldCheck
 
 OPERATORS = {'=':'eq','#':'contains','>':'gt','>=':'gte','<':'lt','<=':'lte'}
+
+
+def _clarify_condition_fields(result, search: ExperimentSearch,
+                              checks: list[UpstreamConditionFieldCheck] | None = None) -> bool:
+    states = {check.field: check.state for check in checks or []}
+    absent: list[str] = []
+    unverified: list[str] = []
+    for condition in search.conditions:
+        field = literal(condition.requested_field or condition.field)
+        match states.get(condition.field):
+            case 'present':
+                continue
+            case 'absent':
+                absent.append(field)
+            case _:
+                unverified.append(field)
+    lines = [text(result['answerLanguage'], key, fields=', '.join(dict.fromkeys(names)))
+             for names, key in ((absent, 'condition_fields_absent'), (unverified, 'condition_fields_unverified')) if names]
+    if not lines:
+        return False
+    result.update(status='clarification', summary='\n\n'.join(lines), experimentSearch=None, sources=[], facts=[], notices=[])
+    return True
 
 
 async def search_page(gpcs: GPCS, result, search: ExperimentSearch | None, session: Session, body) -> None:
@@ -42,6 +64,9 @@ async def search_page(gpcs: GPCS, result, search: ExperimentSearch | None, sessi
             # This legacy scan evaluates the same single predicate and scope on details.
             # Its bounded catalog coverage is always partial; exact host queries never use it.
             await discover_experiments(gpcs,result,search)
+            if not result['experimentSearch']['items']:
+                _clarify_condition_fields(result, search)
+                return
             result['status']='partial'
             result['experimentSearch']['coverage'].update(complete=False,total=None)
             result['experimentSearch'].update(queryId=body.requestId,methodsRequested=search.methods)
@@ -75,6 +100,8 @@ async def search_page(gpcs: GPCS, result, search: ExperimentSearch | None, sessi
     seen_count+=len(items)
     if seen_count>page.total or (not page.hasMore and seen_count!=page.total) or (page.hasMore and (not items or seen_count>=page.total)):
         raise Failure(502,'upstream_invalid','实验分页数量无法核对。')
+    if page.total == 0 and _clarify_condition_fields(result, search, page.conditionFieldChecks):
+        return
     requested={item.methodId for item in items if item.methodId is not None} if search.methods else set()
     verified=0
     for identity in sorted(requested):

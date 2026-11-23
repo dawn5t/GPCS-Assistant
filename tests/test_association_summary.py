@@ -8,7 +8,7 @@ from assistant.App import create_app
 from assistant.Settings import Settings
 
 
-def fixture(total=105, override=None, history_path=None, columns=None, kinds=None):
+def fixture(total=105, override=None, history_path=None, columns=None, kinds=None, proposals=None):
     calls=[]
     state={'generation':'g1','summary_status':200,'model_calls':0}
     def upstream(req):
@@ -29,9 +29,180 @@ def fixture(total=105, override=None, history_path=None, columns=None, kinds=Non
     def model(req):
         state['model_calls']+=1
         p={'action':{'tool':'part_experiments','target':{'mode':'id','type':'part','id':'58'},'relationshipKinds':kinds or ['direct-records','context-records']},'presentation':{'columns':columns or ['experimentId','name','source']}}
+        if proposals:
+            p['action'].update(proposals[min(state['model_calls']-1, len(proposals)-1)])
         return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps(p)},'finish_reason':'stop'}]})
     config=Settings(_env_file=None,access_mode='shared',scope_confirmed=True,scope_key='fixture',gpcs_url='http://fixture',model_url='http://model/v1',model_name='fixture', **({'history_path':history_path} if history_path else {}))
     return TestClient(create_app(config,gpcs_transport=httpx.MockTransport(upstream),model_transport=httpx.MockTransport(model))),calls,state
+
+
+def scoped_rows(req, state):
+    if req.url.path != '/api/part/58/experiments':
+        return None
+    relation = req.url.params['relation']
+    rows = [(1, 'direct'), (3, 'context'), (5, 'direct')]
+    selected = [dict(experimentId=i, name=f'Experiment {i}', relation=kind, methodId=None, methodName=None,
+                     methodState='unregistered', methodSourceState='null',
+                     evidence=dict(recordId='r', recordIndex=0, contextId=4 if kind == 'context' else None),
+                     missing=[])
+                for i, kind in rows if relation == 'all' or kind == relation]
+    return httpx.Response(200, json=dict(partId=58, generation=state['generation'], items=selected,
+        total=len(selected), counts=dict(directExperiments=2, contextExperiments=1, allExperiments=3),
+        partial=False, hasMore=False, nextCursor=None))
+
+
+@pytest.mark.parametrize('message, relation, expected, first_kinds, fixed_kinds', [
+    ('哪些实验的测量记录直接引用了元件 58？列出完整的实验编号和来源。',
+     'direct', ['1', '5'], ['direct-records', 'context-records'], ['direct-records']),
+    ('只列出元件 58 经遗传背景关联的实验编号和来源。',
+     'context', ['3'], ['direct-records', 'context-records'], ['context-records']),
+    ('直接列出元件 58 的关联实验，附关系列。格式示例“只列直接关联”。',
+     'all', ['1', '3', '5'], ['direct-records'], ['direct-records', 'context-records']),
+    ('列出元件 58 的关联实验，直接关联和经遗传背景关联两类都包括。',
+     'all', ['1', '3', '5'], ['context-records'], ['direct-records', 'context-records']),
+    ('List experiments with both direct and context associations for part 58.',
+     'all', ['1', '3', '5'], ['context-records'], ['direct-records', 'context-records']),
+    ('List experiments for part 58 with both direct and context associations. Include experiment IDs and sources.',
+     'all', ['1', '3', '5'], ['context-records'], ['direct-records', 'context-records']),
+    ('List experiments with both genetic-context and direct associations for part 58.',
+     'all', ['1', '3', '5'], ['direct-records'], ['direct-records', 'context-records']),
+    ('列出元件 58 的直接和遗传背景关联实验。',
+     'all', ['1', '3', '5'], ['context-records'], ['direct-records', 'context-records']),
+    ('List only the experiments directly associated with part 58.',
+     'direct', ['1', '5'], ['direct-records', 'context-records'], ['direct-records']),
+    ('List only experiments associated through genetic context with part 58.',
+     'context', ['3'], ['direct-records', 'context-records'], ['context-records']),
+    ('List the experiments for part 58, with experiment IDs and sources.',
+     'all', ['1', '3', '5'], ['direct-records'], ['direct-records', 'context-records']),
+    ('只列元件 58 的「直接关联」实验，给出编号和来源。',
+     'direct', ['1', '5'], ['direct-records', 'context-records'], ['direct-records']),
+    ('List only the "context-associated" experiments for part 58.',
+     'context', ['3'], ['direct-records', 'context-records'], ['context-records']),
+    ('List the experiments for part 58, with a "direct association" column.',
+     'all', ['1', '3', '5'], ['direct-records'], ['direct-records', 'context-records']),
+])
+def test_original_relation_restriction_repairs_plan_before_experiment_summary(
+        message, relation, expected, first_kinds, fixed_kinds):
+    client, calls, state = fixture(override=scoped_rows,
+                                   proposals=[{'relationshipKinds': first_kinds}, {'relationshipKinds': fixed_kinds}])
+    with client:
+        client.get('/assistant/capabilities')
+        response = client.post('/assistant/query', json=dict(requestId='first', scopeKey='fixture', message=message))
+    assert response.status_code == 200, response.text
+    answer = response.json()
+    assert answer['status'] == 'answer'
+    assert [row['experimentId'] for row in answer['partExperiments']['experiments']] == expected
+    assert {source['sourceId'] for source in answer['sources']} == {'part:58', *(f'experiment:{i}' for i in expected)}
+    assert answer['partExperiments']['coverage']['total'] == len(expected)
+    assert answer['appliedQuery']['relationshipKinds'] == fixed_kinds
+    assert answer['appliedQuery']['resultKind'] == 'experiments'
+    assert [dict(params)['relation'] for path, params in calls if path.endswith('/experiments')] == [relation]
+    assert state['model_calls'] == 2
+    assert not any(path.endswith('/relationships') or '/experiment/detail/' in path for path, _ in calls)
+
+
+@pytest.mark.parametrize('repair', [
+    {'relationshipKinds': ['direct-records', 'context-records']},
+    {'relationshipKinds': ['direct-records'], 'target': {'mode': 'id', 'type': 'part', 'id': '12'}},
+])
+def test_relation_repair_cannot_drop_restriction_or_change_explicit_part(repair):
+    def upstream(req, state):
+        if req.url.path == '/api/part/detail/12':
+            return httpx.Response(200, json={'ID': 12, 'name': 'Other part'})
+        if req.url.path.endswith('/experiments'):
+            return httpx.Response(404, json={'detail': {'code': 'object_not_found'}})
+
+    client, calls, state = fixture(override=upstream, proposals=[
+        {'tool': 'object_details'}, {'tool': 'part_experiments', **repair}])
+    with client:
+        client.get('/assistant/capabilities')
+        response = client.post('/assistant/query', json=dict(requestId='first', scopeKey='fixture',
+            message='请列出元件 58 的直接关联实验编号和来源。当前页是元件 12。'))
+    assert response.status_code == 200, response.text
+    answer = response.json()
+    assert answer['status'] == 'clarification'
+    assert answer['sources'] == []
+    assert answer['appliedQuery'] is None
+    assert all(path == '/api/part/view' for path, _ in calls)
+    assert state['model_calls'] == 2
+
+
+@pytest.mark.parametrize('message', [
+    'List experiment 7 details for part 58.',
+    'Show experiment 7 details. The current page lists experiments for part 58.',
+])
+def test_part_mention_does_not_change_an_explicit_experiment_detail_request(message):
+    def upstream(req, state):
+        if req.url.path == '/api/experiment/detail/7':
+            return httpx.Response(200, json={'ID': 7, 'name': 'E7', 'records': []})
+
+    client, calls, _ = fixture(override=upstream, proposals=[
+        {'tool': 'object_details', 'target': {'mode': 'id', 'type': 'experiment', 'id': '7'}, 'fields': ['name']}])
+    with client:
+        client.get('/assistant/capabilities')
+        answer = client.post('/assistant/query', json=dict(requestId='first', scopeKey='fixture', message=message)).json()
+    assert answer['status'] == 'answer'
+    assert [source['sourceId'] for source in answer['sources']] == ['experiment:7']
+    assert all(not path.endswith('/experiments') for path, _ in calls)
+
+
+def test_legacy_context_only_list_cannot_establish_exclusive_experiment_scope():
+    def upstream(req, state):
+        if req.url.path.endswith('/experiments'):
+            return httpx.Response(404, json={'detail': 'Not Found'})
+        if req.url.path.endswith('/relationships'):
+            return httpx.Response(200, json=dict(entityType='part', entityID=58, kind='context-records',
+                indexVersion='v1', partial=False, items=[], pagination=dict(page=1, pageSize=20, total=0, hasMore=False)))
+
+    client, calls, _ = fixture(override=upstream, kinds=['context-records'])
+    with client:
+        client.get('/assistant/capabilities')
+        response = client.post('/assistant/query', json=dict(requestId='first', scopeKey='fixture',
+            message='元件 58 仅经遗传背景关联的实验有哪些？全部编号和来源。'))
+    assert response.status_code == 200, response.text
+    answer = response.json()
+    assert answer['status'] == 'clarification'
+    assert '排除直接关联' in answer['summary']
+    assert answer['sources'] == answer['facts'] == []
+    assert answer['appliedQuery'] is None
+    assert answer['partExperiments'] is None
+    assert all(not path.endswith('/relationships') for path, _ in calls)
+
+
+@pytest.mark.parametrize('total', [0, 151])
+def test_direct_scope_survives_empty_result_or_continuation(total):
+    def upstream(req, state):
+        if req.url.path != '/api/part/58/experiments':
+            return None
+        start = int(req.url.params.get('cursor', '0'))
+        rows = [dict(experimentId=i, name=f'E{i}', relation='direct', methodId=None, methodName=None,
+                     methodState='unregistered', methodSourceState='null', missing=[],
+                     evidence=dict(recordId='r', recordIndex=0, contextId=None))
+                for i in range(start+1, min(start+50, total)+1)]
+        more = start+50 < total
+        return httpx.Response(200, json=dict(partId=58, generation='g1', items=rows, total=total,
+            counts=dict(directExperiments=total, contextExperiments=3, allExperiments=total+3),
+            partial=False, hasMore=more, nextCursor=str(start+50) if more else None))
+
+    client, calls, state = fixture(total, override=upstream, kinds=['direct-records'])
+    with client:
+        client.get('/assistant/capabilities')
+        first = client.post('/assistant/query', json=dict(requestId='first', scopeKey='fixture',
+            message='List only the experiments directly associated with part 58. Include IDs and sources.')).json()
+        assert first['appliedQuery']['relationshipKinds'] == ['direct-records']
+        assert first['partExperiments']['coverage']['total'] == total
+        if total:
+            assert first['status'] == 'partial'
+            second = client.post('/assistant/query', json=dict(requestId='next', scopeKey='fixture', message='Next page.',
+                conversationId=first['conversationId'], pageCursor=first['partExperiments']['coverage']['nextCursor'])).json()
+            assert second['status'] == 'answer'
+            assert [row['experimentId'] for row in second['partExperiments']['experiments']] == ['151']
+            assert second['appliedQuery']['relationshipKinds'] == ['direct-records']
+        else:
+            assert first['status'] == 'empty'
+            assert first['partExperiments']['experiments'] == []
+    assert {dict(params)['relation'] for path, params in calls if path.endswith('/experiments')} == {'direct'}
+    assert state['model_calls'] == 1
 
 
 def test_summary_lists_105_experiments_and_retries_without_full_details():

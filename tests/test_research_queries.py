@@ -414,9 +414,14 @@ def test_record_conditions_override_global_values(message,match):
         return method_fixture(request)
     with TestClient(create_app(configured(),gpcs_transport=httpx.MockTransport(upstream))) as client:
         answer=ask(client,message=message,pageObject=None).json()
-        assert answer['status']=='partial'
-        assert answer['experimentSearch']['coverage']['complete'] is False
-        assert bool(answer['experimentSearch']['items']) == match
+        if match:
+            assert answer['status']=='partial'
+            assert answer['experimentSearch']['coverage']['complete'] is False
+            assert answer['experimentSearch']['items'][0]['experimentId']=='1'
+        else:
+            assert answer['status']=='clarification'
+            assert '尚无法核实' in answer['summary']
+            assert answer['experimentSearch'] is None
 
 
 def test_catalog_budget_does_not_claim_all_experiments():
@@ -463,14 +468,17 @@ def test_context_page_and_discovery_history_survive_restart(tmp_path):
         assert response.json()['resumable'] is False
 
 
-def test_empty_experiment_catalog_has_verified_empty_coverage():
+def test_empty_legacy_experiment_catalog_cannot_verify_the_condition_field():
     def upstream(request):
         if request.url.path=='/api/experiment/view': return httpx.Response(200,json={'items':[]})
         return method_fixture(request)
     with TestClient(create_app(configured(),gpcs_transport=httpx.MockTransport(upstream))) as client:
         answer=ask(client,message='找培养基是 YPD 的实验',pageObject=None).json()
-        assert answer['status']=='partial'
-        assert answer['experimentSearch']['coverage']=={'complete':False,'total':None,'verified':0,'seenCount':None,'hasMore':False,'nextCursor':None}
+        assert answer['status']=='clarification'
+        assert '尚无法核实条件字段 培养基' in answer['summary']
+        assert answer['experimentSearch'] is None
+        assert answer['appliedQuery'] is None
+        assert answer['sources'] == []
 
 
 @pytest.mark.parametrize('message', ['找温度大于30的实验', '找培养时间是5的实验'])
@@ -506,6 +514,6 @@ def test_discovery_condition_lists_distinguish_null_missing_and_empty(field, val
         else:
             assert response.status_code == 200
             answer = response.json()
-            assert answer['status'] == 'partial'
-            assert answer['experimentSearch']['coverage']['complete'] is False
-            assert answer['experimentSearch']['coverage']['total'] is None
+            assert answer['status'] == 'clarification'
+            assert '尚无法核实' in answer['summary']
+            assert answer['experimentSearch'] is None

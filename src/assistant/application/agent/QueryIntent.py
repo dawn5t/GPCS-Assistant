@@ -1,5 +1,6 @@
 """Validate typed identifier mentions; this module does not route free questions."""
 import re
+from assistant.application.Query import Target
 from assistant.application.Reply import QueryError
 from assistant.contracts.Contracts import ObjectRef, EntityKind
 
@@ -10,7 +11,12 @@ CONTEXT_ENTITY = r'(?:遗传|生物)背景|\bcontext\b'
 
 ENTITY = rf'校准|\bcalibration\b|{METHOD_ENTITY}|{CONTEXT_ENTITY}|元件|实验(?:数据集)?|\bpart\b|\bexperiment\b'
 
-QUOTED_NAME = re.compile(r'「([^」]+)」|『([^』]+)』|“([^”]+)”|"([^"\r\n]+)"')
+QUOTED_NAME = re.compile(
+    r'「([^」]+)」|『([^』]+)』|“([^”]+)”|"([^"\r\n]+)"|‘([^’\r\n]+)’|'
+    r"(?<![A-Za-z0-9])'([^'\r\n]+)'(?![A-Za-z0-9])|" + r'\x60([^\x60\r\n]+)\x60',
+)
+_FORMAT_EXAMPLE = re.compile(r'格式示例|\bformat(?:ting)?\s+examples?\b', re.I)
+_EXAMPLE_END = re.compile(r'[。？！；?!;\r\n]|\.(?=\s|$)')
 
 NUMBER_LABEL = r'(?:编号|\bID\b|\bno\.)\s*(?:为|\bis\b|[:=])?\s*'
 
@@ -25,11 +31,19 @@ REVERSE_ID = re.compile(
     rf'{NUMBER_LABEL}#?\s*(?P<id>[0-9]+){ID_END}\s*(?:号?的|号|of\s+|for\s+)?\s*(?P<kind>{ENTITY})', re.I,
 )
 
+_RECORD_NOUN = r'(?:测量)?记录|\b(?:measurement\s+)?record\b'
+_RECORD_AFTER_EXPERIMENT = rf"(?:里(?:面)?的?|中的?|['’]s)\s*(?:{_RECORD_NOUN})"
 ENGLISH_ID_TAIL = re.compile(
     r'\s*(?:[?!.,:;，。？！：；、）)*`]|$|'
     r'(?:please|overview|information|details?|measurements?|values?|readings?|used|associated|related|'
     r'experiments?|steps?|note|author|date|references|operations|sequence|features|where|which|in\s+which|global|overall|conditions?|and|or|was|is|typically)\b|'
-    r'直接(?:测量|关联)|经(?:遗传|生物)?背景关联|主要|具体|通常|能否|怎么|属于|登记|registered\b|[的号在哪有用使参与是测整全条信相和及或序标备属引作日结宿原])', re.I,
+    rf'{_RECORD_AFTER_EXPERIMENT}|(?:只|仅)?(?:直接(?:测量|关联)|经(?:遗传|生物)?背景关联)|'
+    r'主要|具体|通常|能否|怎么|属于|登记|registered\b|[的号在哪有用使参与是测整全条信相和及或序标备属引作日结宿原])', re.I,
+)
+_ASSOCIATION_KIND = r'(?:direct|(?:(?:genetic|biological)[-\s]+)?context(?:ual)?)'
+_PART_ASSOCIATION_ID_TAIL = re.compile(
+    rf'\s+with\s+(?:both\s+)?{_ASSOCIATION_KIND}(?:\s+and\s+{_ASSOCIATION_KIND})?'
+    r'[-\s]+(?:associations?|relationships?)\b', re.I,
 )
 
 ID_WIDTH = str.maketrans('０１２３４５６７８９＃：＝', '0123456789#:=')
@@ -37,6 +51,47 @@ ID_WIDTH = str.maketrans('０１２３４５６７８９＃：＝', '0123456789#
 OVERALL = re.compile(r'整体|全局|\b(?:overall|global)\b', re.I)
 
 NON_ENTITY_NUMBER = re.compile(r'(?:样本|记录|测量|\bsample\b|\brecord\b)\s*(?:的\s*)?$', re.I)
+
+_RECORD_LABEL = re.compile(
+    rf'(?:{_RECORD_NOUN})\s*(?:(?:编号|号|(?:ID|number)\b|no\.)\s*(?:为|是|is)?\s*)?(?:[:：=#＃＝]\s*)?',
+    re.I,
+)
+_RECORD_END = re.compile(
+    r'\s*(?:$|[，、。？！；：）】)]|[,.?!;:](?=\s|$)|'
+    r'(?:的\s*)?(?:测量|数值|原值|原始(?:测量|数)?值|值|保存(?:的)?|单位|来源|数据|是什么|和单位))|'
+    r'\s+(?:raw|original|stored|saved)\s+(?:measurement\s+)?values?\b|'
+    r'\s+(?:with|including|include|and|of|from|in|within|value|measurement|units?|source)\b',
+    re.I,
+)
+_PARENT_BEFORE_RECORD = re.compile(r"\s*(?:的|里(?:面)?的?|中的?|['’]s)?\s*", re.I)
+_PARENT_AFTER_RECORD = re.compile(r'\s+(?:of|from|in|within)\s+(?:the\s+)?', re.I)
+_TYPED_REFERENCES = (
+    ('previous', re.compile(
+        rf'(?:刚才|上一轮|上次)(?:查(?:询)?(?:过)?)?(?:问(?:过)?)?(?:的)?(?:那个|那项)?\s*(?P<kind>{ENTITY})|'
+        rf'\b(?:the\s+)?(?:previous|previously\s+queried)\s+(?P<english>{ENTITY})', re.I)),
+    ('page', re.compile(
+        rf'(?:当前(?:页(?:面)?)?|本页)(?:的)?(?:这(?:个|项))?\s*(?P<kind>{ENTITY})|'
+        rf'\b(?:the\s+)?current\s+(?P<english>{ENTITY})', re.I)),
+    ('demonstrative', re.compile(
+        rf'(?:这(?:个|项)|那(?:个|项)|该)\s*(?P<kind>{ENTITY})|'
+        rf'\b(?:this|that)\s+(?P<english>{ENTITY})', re.I)),
+)
+
+
+def without_format_examples(message: str) -> str:
+    if not _FORMAT_EXAMPLE.search(message):
+        return message
+    unquoted = QUOTED_NAME.sub(lambda quote: ' ' * len(quote[0]), message)
+    editable = list(message)
+    for marker in _FORMAT_EXAMPLE.finditer(unquoted):
+        remaining = message[marker.end():].lstrip(' \t')
+        if not (remaining.startswith((':', '：')) or QUOTED_NAME.match(remaining)):
+            continue
+        boundary = _EXAMPLE_END.search(unquoted, marker.end())
+        end = boundary.start() if boundary else len(message)
+        # Keep evidence offsets aligned with the original question.
+        editable[marker.start():end] = ' ' * (end - marker.start())
+    return ''.join(editable)
 
 
 def has_named_target(question: str) -> bool:
@@ -70,11 +125,54 @@ def numbered_mentions(question: str) -> list[tuple[ObjectRef, re.Match[str]]]:
         for match in pattern.finditer(text):
             if pattern is REVERSE_ID and NON_ENTITY_NUMBER.search(text[:match.start()]):
                 continue
-            if pattern is FORWARD_ID and not (match['label'] or match['hash'] or ENGLISH_ID_TAIL.match(text[match.end():])):
+            kind = entity_kind(match['kind'])
+            tail = text[match.end():]
+            if pattern is FORWARD_ID and not (
+                match['label'] or match['hash'] or ENGLISH_ID_TAIL.match(tail)
+                or (kind == 'part' and _PART_ASSOCIATION_ID_TAIL.match(tail))
+            ):
                 continue
             identity = match['id'].lstrip('0')
             if not identity or len(identity) > 20:
                 raise QueryError('number_invalid')
-            kind = entity_kind(match['kind'])
             mentions.append((ObjectRef(type=kind, id=identity), match))
     return mentions
+
+
+def record_reference_matches(question: str, identity: str, experiment_id: str | None) -> bool:
+    """Match a complete record mention and any experiment explicitly attached to it."""
+    quotes = list(QUOTED_NAME.finditer(question))
+    spans = []
+    for label in _RECORD_LABEL.finditer(question):
+        if any(quote.start() <= label.start() < quote.end() for quote in quotes):
+            continue
+        start = label.end()
+        quoted = QUOTED_NAME.match(question, start)
+        if quoted is not None:
+            if quoted[0][1:-1] == identity:
+                spans.append((label.start(), quoted.end()))
+            continue
+        end = start + len(identity)
+        if identity and question.startswith(identity, start) and _RECORD_END.match(question, end):
+            spans.append((label.start(), end))
+    if not spans:
+        return False
+    parents = set()
+    for ref, mention in numbered_mentions(question):
+        if ref.type != 'experiment':
+            continue
+        for start, end in spans:
+            if ((mention.end() <= start and _PARENT_BEFORE_RECORD.fullmatch(question, mention.end(), start))
+                    or (end <= mention.start() and _PARENT_AFTER_RECORD.fullmatch(question, end, mention.start()))):
+                parents.add(ref.id)
+    return not parents or parents == {experiment_id}
+
+
+def typed_reference(question: str) -> Target | None:
+    """Recognize the explicit scope of common typed demonstratives."""
+    text = QUOTED_NAME.sub(lambda quote: ' ' * len(quote[0]), question)
+    for reference, pattern in _TYPED_REFERENCES:
+        match = pattern.search(text)
+        if match:
+            return Target(mode='reference', type=entity_kind(match['kind'] or match['english']), reference=reference)
+    return None

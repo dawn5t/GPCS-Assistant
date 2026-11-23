@@ -76,6 +76,12 @@ class UpstreamSearchItem(BaseModel):
     conditions: list[UpstreamSearchCondition]
 
 
+class UpstreamConditionFieldCheck(BaseModel):
+    model_config = ConfigDict(strict=True, extra='forbid')
+    field: str
+    state: Literal['present', 'absent', 'unverified']
+
+
 class UpstreamSearchPage(BaseModel):
     model_config = ConfigDict(strict=True)
     items: list[UpstreamSearchItem]
@@ -83,6 +89,7 @@ class UpstreamSearchPage(BaseModel):
     hasMore: bool
     nextCursor: str | None
     generation: str = Field(min_length=1)
+    conditionFieldChecks: list[UpstreamConditionFieldCheck] | None = None
 
 
 class UpstreamStrengthMeasure(BaseModel):
@@ -298,11 +305,20 @@ class GPCS:
     async def experiment_search(self, hosts: list[str], conditions: list[dict], *, cursor: str | None = None) -> UpstreamSearchPage:
         params = [('host', host) for host in hosts]
         params.extend(('condition', json.dumps(condition, ensure_ascii=False)) for condition in conditions)
+        if conditions:
+            params.append(('checkConditionFields', 'true'))
         params.append(('pageSize', str(min(20, self.config.page_size))))
         if cursor is not None:
             params.append(('cursor', cursor))
         data = await self.read('experiment/search', params, target_detail=True)
-        return parse_upstream(UpstreamSearchPage, data, '实验分页返回格式无效。')
+        page = parse_upstream(UpstreamSearchPage, data, '实验分页返回格式无效。')
+        if 'conditionFieldChecks' in page.model_fields_set:
+            checks = page.conditionFieldChecks
+            names = list(dict.fromkeys(condition['field'] for condition in conditions))
+            if (checks is None or [check.field for check in checks] != names
+                    or (page.items and any(check.state != 'present' for check in checks))):
+                raise Failure(502, 'upstream_invalid', '实验条件字段核对结果无效。')
+        return page
 
     async def probe(self):
         data = await self.read('part/view', {'pageIndex':1,'pageSize':1})
