@@ -4,8 +4,9 @@
 
 ## 配置
 
+首次部署时，在新机的 `GPCS-Assistant` 根目录将 [`.env.example`](../.env.example) 复制为 `.env`，并从该目录启动 Assistant。模型提供方和密钥直接在 `.env` 中填写，见[配置示例](#模型提供方)。
 
-配置统一使用 `GPCS_ASSISTANT_` 前缀，从工作目录 `.env` 读取，进程环境优先。真实凭据仅保存在本地环境，`.env` 保持忽略。地址和模式本身不代表授权。配置在启动时读取，真实范围或授权配置变更后须重启助手；客户端携带错误 scopeKey 仅返回 scope_changed，不撤销其他有效会话。
+配置变量统一使用 `GPCS_ASSISTANT_` 前缀。服务启动时读取工作目录里的 `.env`，同名进程环境变量优先。真实凭据仅保存在助手服务的私有配置中，`.env` 保持忽略。修改配置后重启助手。地址和模式本身不代表授权。客户端携带错误 scopeKey 仅返回 scope_changed，不撤销其他有效会话。
 
 | 后缀 | 用途 |
 |---|---|
@@ -13,10 +14,11 @@
 | SCOPE_CONFIRMED、SCOPE_KEY、SCOPE_LABEL | 管理员核实允许范围后显式确认；scopeKey 为非敏感版本标识，授权范围改变必须更新 |
 | GPCS_URL | 固定 GPCS 根地址，客户端追加 `/api/`；浏览器头与模型不能修改数据集 |
 | GPCS_AUTHORIZATION | 可选服务端固定上游授权头；不会采用浏览器的 Authorization |
-| MODEL_URL、MODEL_NAME、MODEL_API_KEY | 已获准使用的模型端点、实际模型 ID 和可选私有密钥 |
-| MODEL_PROTOCOL | 默认 `openai`，MODEL_URL 包含 `/v1`，请求 `/chat/completions`；`ollama` 使用根地址和 `/api/chat` |
-| MODEL_PROVIDER | 留空沿用原配置；`local` 使用显式地址和模型名；`deepseek`、`openrouter` 采用下表默认值 |
-| MODEL_DEEPSEEK_API_KEY | DeepSeek 官方专用密钥；官方线路不会复用 MODEL_API_KEY，防止把其他提供方密钥发送到官方端点 |
+| MODEL_PROVIDER | `deepseek`、`openrouter` 或 `local`，见[下方示例](#模型提供方)。留空时直接使用显式配置的端点、模型名和协议 |
+| MODEL_URL、MODEL_NAME | 获准使用的模型端点和实际模型 ID。选择 `deepseek` 或 `openrouter` 时可留空使用默认值 |
+| MODEL_DEEPSEEK_API_KEY | `deepseek` 使用的官方密钥 |
+| MODEL_API_KEY | `openrouter` 使用的密钥。自部署或自定义端点需要鉴权时也填这一项 |
+| MODEL_PROTOCOL | 默认 `openai`，向 MODEL_URL 追加 `/chat/completions`。Ollama 原生协议设为 `ollama`，使用根地址并追加 `/api/chat` |
 | LOCAL_MODEL_PLAN_TOKENS、LOCAL_MODEL_SUMMARY_TOKENS | 可选正整数，仅明确选择 local 时使用；分别限制规划和摘要输出，默认省略 |
 | COOKIE_SECURE | HTTPS 环境设为 true；浏览器隔离 Cookie 每次 capabilities 常规响应续期一年 |
 | HISTORY_PATH | 本机 SQLite 文件，默认 `var/history.sqlite3`，相对路径以工作目录为准；仅服务端管理员配置 |
@@ -59,13 +61,39 @@ RAM 容量满时返回明确错误；闲置活动会话回收；分页未读完�
 
 ## 模型提供方
 
-| MODEL_PROVIDER | 默认 MODEL_URL | 默认 MODEL_NAME | 密钥配置后缀 |
-|---|---|---|---|
-| local | 显式填写部署地址 | 显式填写实际模型名 | MODEL_API_KEY（部署需要时） |
-| deepseek | `https://api.deepseek.com` | `deepseek-flash` | MODEL_DEEPSEEK_API_KEY |
-| openrouter | `https://openrouter.ai/api/v1` | `deepseek/deepseek-v4.1-flash-1017` | MODEL_API_KEY |
+在 `GPCS-Assistant/.env` 中选择一套配置，把示例值替换为实际值。模板已列出对应变量，直接填写等号后的值。
 
-外部提供方的模型名可显式覆盖。官方地址同时接受 `/v1` 后缀；OpenRouter 使用表中地址。地址、协议与具名提供方冲突或缺少该提供方密钥时启动报错，错误信息省略配置值。需要自定义代理时，provider 留空并使用原有地址、协议与模型名配置。切换提供方时清空旧 MODEL_URL 和 MODEL_NAME，或填写新提供方对应值，重启后生效。
+### DeepSeek 官方（主线路）
+
+```dotenv
+GPCS_ASSISTANT_MODEL_PROVIDER=deepseek
+GPCS_ASSISTANT_MODEL_DEEPSEEK_API_KEY=your_deepseek_api_key
+```
+
+地址和模型名留空时，使用 `https://api.deepseek.com` 和 `deepseek-flash`。显式填写官方地址时也接受 `/v1` 后缀。
+
+### OpenRouter
+
+```dotenv
+GPCS_ASSISTANT_MODEL_PROVIDER=openrouter
+GPCS_ASSISTANT_MODEL_API_KEY=your_openrouter_api_key
+```
+
+地址和模型名留空时，使用 `https://openrouter.ai/api/v1` 和 `deepseek/deepseek-v4.1-flash-1017`。
+
+### 自部署模型（组内 Qwen 等）
+
+```dotenv
+GPCS_ASSISTANT_MODEL_PROVIDER=local
+GPCS_ASSISTANT_MODEL_URL=http://127.0.0.1:11434/v1
+GPCS_ASSISTANT_MODEL_NAME=your_model_id
+GPCS_ASSISTANT_MODEL_PROTOCOL=openai
+GPCS_ASSISTANT_MODEL_API_KEY=
+```
+
+将地址和模型名换成实际部署值。端点要求鉴权时填写 `GPCS_ASSISTANT_MODEL_API_KEY`。使用 Ollama 原生协议时，把 `GPCS_ASSISTANT_MODEL_PROTOCOL` 设为 `ollama`，地址填写根地址。
+
+DeepSeek 官方和 OpenRouter 均使用模板里的 `GPCS_ASSISTANT_MODEL_PROTOCOL=openai`，模型名可显式覆盖。切换线路时清空旧的 `GPCS_ASSISTANT_MODEL_URL` 和 `GPCS_ASSISTANT_MODEL_NAME` 以使用新默认值，或填入新线路的对应值，然后重启。若同名变量由服务管理器注入，修改对应的进程环境配置。地址或协议与所选提供方冲突，或缺少指定密钥时，启动报错会省略配置值。使用自定义代理时可将 `GPCS_ASSISTANT_MODEL_PROVIDER` 留空，并显式填写地址、协议和模型名。
 
 两种外部线路默认非思考模式、JSON 对象响应，省略输出 token 上限字段。local 有显式输出配置时，OpenAI 兼容协议发送 `max_tokens`，Ollama 原生协议发送 `options.num_predict`；未设置时省略。规划与摘要共享每轮调用次数及绝对截止时间。上下文容量按实际部署核对，输入与预留输出合计须在容量内。
 

@@ -4,7 +4,7 @@ GPCS 科研助手的独立只读后端，网页入口由 GPCS-Web 承载。支�
 
 ## 安装与运行
 
-要求 Python 3.11 或以上，锁文件在 Windows x64 / Python 3.11 验证。仓库根目录执行：
+要求 Python 3.11 或以上，锁文件在 Windows x64 / Python 3.11 验证。首次部署时，在仓库根目录把 `.env.example` 复制为 `.env`，按[模型提供方](docs/deployment.md#模型提供方)填写配置。安装与启动命令也在该目录执行。
 
 ```powershell
 python -m venv .venv
