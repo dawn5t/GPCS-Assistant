@@ -167,7 +167,7 @@ location ^~ /assistant/ {
 
 ## 本地联调预览
 
-前端、API 与助手是独立进程；Core 由 API 导入，不需要单独启动服务。先按相应仓库说明启动当前 API，再启动助手。在 GPCS-Web 的 PowerShell 中把两个代理目标明确指向本机：
+前端、API 与助手分别启动，Core 由 API 导入。先按对应仓库的说明启动 API 和助手。下面用 PowerShell 中的示例端口在 GPCS-Web 配置代理目标。
 
 ```powershell
 $env:GPCS_PROXY_TARGET='http://127.0.0.1:8020'
@@ -177,6 +177,4 @@ npm.cmd run dev -- --host 127.0.0.1 --port 5181 --strictPort
 
 这里的端口是示例，应与实际后端监听端口一致。通过前端同源路径检查 `/assistant/capabilities` 和 `/api/experiment/detail/{ID}`，确认可用范围后再查询。仅执行 npm dev 不会启动 API 或助手；npm preview 也不会自动提供完整联调代理。构建预览须先 npm.cmd run build，并由同源代理同时提供 dist、/api 和 /assistant。
 
-已准备隔离样例的本机环境另有 `.tmp/readonly-demo/execution/local-preview.md` 与 `Preview.ps1`，支持 `-Mode Build`、`-Mode Dev`、`-Action Check`、`-Action Stop`。这些本地文件不随 Git 分发，依赖该机器已配置的解释器、数据和模型端点；全新克隆应先准备环境。本机具体地址和凭据只放本地说明及配置。
-
-联调代理必须转发 `DELETE /assistant/conversations/{id}`，连同Cookie、scopeKey、状态和响应头一起保留；只测试直连助手或拦截浏览器fetch不能证明这条链路正常。当前本地构建代理为这条路径显式注册DELETE，不因此扩展GPCS API或静态资源的方法。Web与Assistant配套升级后重新构建并重启预览代理；本次无需迁移 SQLite 表结构，新增回答类型的回退按上文备份要求执行。用隔离测试会话验证创建、删除、刷新及重启后不再出现，保持用户原有历史。
+联调代理需转发 `DELETE /assistant/conversations/{id}`，保留请求的 Cookie 和 scopeKey，并转发响应状态码及响应头。在网页中创建并删除一个隔离测试会话，确认删除在页面刷新和助手重启后仍生效。
