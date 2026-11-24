@@ -1,6 +1,34 @@
 # 配置与部署
 
-安装及本机启动见 [README](../README.md)，请求协议见 [API 文档](api.md)。
+请求与响应约定见 [API 文档](api.md)。
+
+## 安装与启动
+
+要求 Python 3.11 或以上。依赖锁文件已在 Windows x64 和 Python 3.11 环境验证。以下 PowerShell 命令在 GPCS-Assistant 仓库根目录运行。
+
+```powershell
+python -m venv .venv
+.venv/Scripts/python.exe -m pip install -r requirements.lock
+.venv/Scripts/python.exe -m pip install --no-deps --no-build-isolation -e .
+```
+
+按[配置](#配置)准备仓库根目录的 `.env`，再从同一目录启动单 worker 服务。
+
+```powershell
+.venv/Scripts/python.exe -m uvicorn assistant.App:create_app --factory --host 127.0.0.1 --port 8012 --workers 1 --no-access-log
+```
+
+服务启动后可通过 `/docs` 查看请求和响应类型。
+
+### 本地验证
+
+依赖安装后，在仓库根目录运行测试。
+
+```powershell
+.venv/Scripts/python.exe -m pytest -q
+```
+
+测试通过公开 HTTP 入口使用模拟 GPCS 和模型响应及临时 SQLite。目标环境联调还需核对实际数据范围、模型连接及响应耗时。Starlette TestClient 当前有 httpx 弃用提示，升级依赖时需复查。
 
 ## 配置
 
