@@ -2,7 +2,7 @@
 
 ## Human
 
-- dawn5t (project maintainer and Git author)
+- Xd Tang [tangxuedi24@mails.ucas.ac.cn](https://gitee.com/link?target=mailto%3Atangxuedi24%40mails.ucas.ac.cn)
 
 ## Large language models (LLMs)
 
