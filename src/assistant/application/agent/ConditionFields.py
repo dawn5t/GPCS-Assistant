@@ -61,6 +61,7 @@ class ConditionMention:
     explicit: bool
     needs_review: bool
     comparison_text: str
+    value_update: bool
 
 
 def _spoken_operand(message: str, unquoted: str, field_end: int) -> tuple[int, str | None, str] | None:
@@ -70,7 +71,9 @@ def _spoken_operand(message: str, unquoted: str, field_end: int) -> tuple[int, s
     boundary = _CLAUSE_END.search(unquoted, field_end)
     clause_end = boundary.start() if boundary else len(message)
     assignment = _SET_VALUE.match(message, field_end, clause_end)
-    token = _BARE_VALUE.match(message, assignment.end() if assignment else field_end, clause_end)
+    if assignment and assignment.end() < clause_end:
+        return assignment.end(), 'eq', ''
+    token = _BARE_VALUE.match(message, field_end, clause_end)
     if token and _PREDICATE_END.match(message, token.end()):
         value_start = token.start(1)
     else:
@@ -110,13 +113,14 @@ def _condition_mentions(message: str, planned: list[Condition]) -> list[Conditio
         explicit = literal_name or labeled or name in FIELD_ALIASES or name.casefold() in ('medium', 'condition')
         conventional_name = re.fullmatch(r'[A-Z][A-Za-z0-9_.-]*[A-Z][A-Za-z0-9_.-]*', name)
         comparison = _COMPARISON.match(message, end)
+        value_update = name.casefold() in planned_names and _SET_VALUE.match(message, end) is not None
         assignment = comparison is not None and comparison['eq'] in ('=', '==', '＝')
         if name.casefold() not in planned_names and not (literal_name or labeled or conventional_name or assignment):
             continue
         if name.casefold() in ('host', 'label', 'field') and not literal_name:
             continue
         if comparison is None:
-            if not explicit or _COLUMN_LABEL.search(prefix):
+            if not (explicit or value_update) or _COLUMN_LABEL.search(prefix):
                 continue
             operand = _spoken_operand(message, unquoted, end)
             if operand is None:
@@ -134,7 +138,7 @@ def _condition_mentions(message: str, planned: list[Condition]) -> list[Conditio
                                    if (match := pattern.search(prefix))), (default_scope, None))
         mentions.append(ConditionMention(name, field, op, value_start, scope,
                                          scope_match[0] if scope_match else None, explicit,
-                                         comparison is None, comparison_text))
+                                         comparison is None, comparison_text, value_update))
     return mentions
 
 
@@ -178,14 +182,23 @@ def condition_change_evidence(condition: Condition, attribute: str, quote: str, 
     return _unit_matches(condition.unit, quote)
 
 
+def previous_condition(condition: Condition, previous: SearchAction | None) -> Condition | None:
+    if previous is None:
+        return None
+    name = FIELD_ALIASES.get(condition.field, condition.field).casefold()
+    matches = [item for item in previous.conditions if item.field.casefold() == name]
+    return matches[0] if len(matches) == 1 else None
+
+
 def _matched_conditions(plan: QueryPlan, message: str, mentions: list[ConditionMention],
-                        unit_reply: str | None) -> list[ConditionMention | None]:
+                        unit_reply: str | None, previous: SearchAction | None) -> list[ConditionMention | None]:
     if not isinstance(plan.action, SearchAction):
         return []
     available = mentions[:]
     matched = []
     supplemented = []
     for index, condition in enumerate(plan.action.conditions):
+        prior = previous_condition(condition, previous)
         path = f'conditions[{index}]'
         quotes = [
             item.quote for item in plan.requirements if item.role == 'filter' and item.quote
@@ -196,7 +209,8 @@ def _matched_conditions(plan: QueryPlan, message: str, mentions: list[ConditionM
         field = condition.field.casefold()
         for mention in sorted(available, key=lambda mention: mention.field.casefold() != field):
             names = (mention.field.casefold(), mention.requested.casefold()) if mention.requested in FIELD_ALIASES else (mention.field.casefold(),)
-            if field not in names or (mention.op is not None and condition.op != mention.op):
+            retained_operator = mention.value_update and prior is not None and condition.op == prior.op
+            if field not in names or (mention.op is not None and condition.op != mention.op and not retained_operator):
                 continue
             if mention.scope is not None and condition.scope != mention.scope:
                 continue
@@ -207,7 +221,8 @@ def _matched_conditions(plan: QueryPlan, message: str, mentions: list[ConditionM
                 continue
             span = _value_span(condition, message, mention.value_start)
             from_reply = span is None and unit_reply is not None and _unit_matches(condition.unit, unit_reply)
-            if from_reply:
+            retained_unit = mention.value_update and prior is not None and condition.unit == prior.unit
+            if from_reply or (span is None and retained_unit and condition.unit):
                 span = _value_span(condition.model_copy(update={'unit': None}), message, mention.value_start)
             if span is not None and any(start <= span[0] and end >= span[1] for start, end in occurrences):
                 match = mention
@@ -223,7 +238,7 @@ def _matched_conditions(plan: QueryPlan, message: str, mentions: list[ConditionM
 
 
 def condition_errors(plan: QueryPlan, message: str, *, reviewed: bool = False,
-                     unit_reply: str | None = None) -> list[str]:
+                     unit_reply: str | None = None, previous: SearchAction | None = None) -> list[str]:
     action = plan.action
     if isinstance(action, DialogueAction) and (action.tool == 'unsupported' or (reviewed and action.tool == 'clarification')):
         return []
@@ -232,7 +247,7 @@ def condition_errors(plan: QueryPlan, message: str, *, reviewed: bool = False,
         if any(mention.explicit for mention in mentions) and re.search(r'实验|\bexperiments?\b', message, re.I):
             return ['An explicit experiment condition filter requires experiment_search. Preserve the original condition and any host.']
         return []
-    matched = _matched_conditions(plan, message, mentions, unit_reply)
+    matched = _matched_conditions(plan, message, mentions, unit_reply, previous)
     errors = [
         f'action.conditions[{i}] requires evidence for its paired field, comparison, exact value and any unit or scope.'
         for i, match in enumerate(matched) if match is None
@@ -245,12 +260,13 @@ def condition_errors(plan: QueryPlan, message: str, *, reviewed: bool = False,
     return errors
 
 
-def normalize_condition_fields(plan: QueryPlan, message: str, *, unit_reply: str | None = None) -> list[str]:
+def normalize_condition_fields(plan: QueryPlan, message: str, *, unit_reply: str | None = None,
+                               previous: SearchAction | None = None) -> list[str]:
     """Apply the known alias to the validated, request-owned search plan."""
     if not isinstance(plan.action, SearchAction):
         return []
     mentions = _condition_mentions(message, plan.action.conditions)
-    matches = _matched_conditions(plan, message, mentions, unit_reply)
+    matches = _matched_conditions(plan, message, mentions, unit_reply, previous)
     requested_fields = []
     for condition, mention in zip(plan.action.conditions, matches, strict=True):
         requested_fields.append(mention.requested if mention is not None else condition.field)

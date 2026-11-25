@@ -6,6 +6,7 @@ from assistant.application.Query import Condition, Host
 from assistant.application.Query import CatalogAction, MethodAction, ObjectAction, PlannedQuery, QueryPlan, SearchAction
 from assistant.application.agent.AssociationIntent import association_intent
 from assistant.application.agent.ConditionFields import condition_change_evidence
+from assistant.application.agent.Validation import SPECIES_ALIASES, host_change_operands, host_label_in
 
 
 Filter = TypeVar('Filter', Host, Condition)
@@ -58,7 +59,20 @@ def revise_query(previous: PlannedQuery, change: QueryPlan, message: str,
     fields = list(previous.requested_fields)
     if isinstance(action, SearchAction) and isinstance(update, SearchAction):
         if update.hosts:
-            action.hosts = update.hosts
+            old_label, _ = host_change_operands(message)
+            if old_label is None:
+                action.hosts = update.hosts
+            else:
+                matches = [i for i, host in enumerate(action.hosts)
+                           if any(host_label_in(label, old_label)
+                                  for label in (host.value, *SPECIES_ALIASES.get(host.value, ())))]
+                if len(matches) != 1:
+                    raise ValueError('Specify which previously queried host to replace.')
+                index = matches[0]
+                merged = action.hosts[:index] + update.hosts + action.hosts[index + 1:]
+                action.hosts = [host for i, host in enumerate(merged) if host not in merged[:i]]
+                if len(action.hosts) > 20:
+                    raise ValueError('Too many hosts for a single search.')
         for i, (condition, requested) in enumerate(zip(update.conditions, requested_fields, strict=True)):
             indexes = [index for index, prior in enumerate(action.conditions)
                        if prior.field.casefold() == condition.field.casefold()]

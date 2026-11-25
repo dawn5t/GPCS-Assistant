@@ -6,7 +6,7 @@ from assistant.application.agent.QueryIntent import (
     QUOTED_NAME, numbered_mentions, has_named_target, record_reference_matches, typed_reference,
     without_format_examples,
 )
-from assistant.application.agent.ConditionFields import condition_errors
+from assistant.application.agent.ConditionFields import condition_errors, previous_condition
 from assistant.application.agent.AssociationIntent import association_errors
 from assistant.application.Query import CATALOG_FIELDS
 from assistant.application.query.Fields import FIELDS
@@ -17,9 +17,10 @@ SPECIES_ALIASES: dict[str, tuple[str, ...]] = {
 }
 _HOST_CLAUSE_END = re.compile(r'[，,。？！?!；;\r\n]|\band\b', re.I)
 _HOST_CHANGE = re.compile(
-    r'宿主(?:标签)?[^，,。？！?!；;\r\n]*?(?:改为|改成|换成|换为|换到|换作|设为|设置为)|'
-    r'\b(?:change|replace|switch|set|swap)\s+(?:the\s+)?host\b[^,?!;\r\n]*?\b(?:to|with)\b', re.I,
+    r'(?:宿主(?:标签)?|\b(?:change|replace|switch|set|swap)\s+(?:the\s+)?host(?:\s+label)?\b)'
+    r'(?P<prefix>[^，,。？！?!；;\r\n]*?)(?:改为|改成|换成|换为|换到|换作|替换为|设为|设置为|\b(?:to|with)\b)', re.I,
 )
+_HOST_FROM = re.compile(r'^\s*(?:从|由|\bfrom\b)\s*', re.I)
 
 
 def normalize_hosts(plan: QueryPlan, message: str) -> None:
@@ -90,8 +91,24 @@ def supports_value(value, quote):
     return str(value).casefold() in quote.casefold()
 
 
-def _whole_label(label: str, text: str) -> bool:
-    return re.search(r'(?<![A-Za-z0-9_.-])' + re.escape(label) + r'(?![A-Za-z0-9_.-])', text, re.I) is not None
+def host_label_in(label: str, text: str) -> bool:
+    if any(match[0][1:-1] == label for match in QUOTED_NAME.finditer(text)):
+        return True
+    unquoted = QUOTED_NAME.sub(' ', text)
+    return re.search(r'(?<![A-Za-z0-9_.+/\-])' + re.escape(label) +
+                     r'(?![A-Za-z0-9_+/\-]|\.(?=[A-Za-z0-9]))', unquoted) is not None
+
+
+def host_change_operands(message: str) -> tuple[str | None, str | None]:
+    wording = QUOTED_NAME.sub(lambda quote: ' ' * len(quote[0]), without_format_examples(message))
+    change = _HOST_CHANGE.search(wording)
+    if not change:
+        return None, None
+    boundary = _HOST_CLAUSE_END.search(wording, change.end())
+    destination = message[change.end():boundary.start() if boundary else len(message)]
+    prefix = message[change.start('prefix'):change.end('prefix')]
+    marker = _HOST_FROM.match(prefix)
+    return prefix[marker.end():] if marker else None, destination
 
 
 def filter_evidence(plan, path, value, unit=None, aliases=(), *, within=None):
@@ -102,7 +119,8 @@ def filter_evidence(plan, path, value, unit=None, aliases=(), *, within=None):
             requirements.append(item)
     for item in requirements:
         if within is not None and not (
-            _whole_label(item.quote, within) and any(_whole_label(option, item.quote) for option in (str(value), *aliases))
+            item.quote in within and any(host_label_in(option, within) and host_label_in(option, item.quote)
+                                         for option in (str(value), *aliases))
         ):
             continue
         if not supports_value(value,item.quote) and not any(alias in item.quote for alias in aliases): continue
@@ -116,7 +134,8 @@ def filter_evidence(plan, path, value, unit=None, aliases=(), *, within=None):
 def validate_plan(plan: QueryPlan, message: str, *, reviewed: bool = False,
                   previous_action: ObjectAction | SearchAction | MethodAction | CatalogAction | DialogueAction | None = None,
                   supplied_target: bool = False, unit_reply: str | None = None) -> list[str]:
-    errors=condition_errors(plan,message,reviewed=reviewed,unit_reply=unit_reply)
+    previous_search = previous_action if isinstance(previous_action, SearchAction) else None
+    errors=condition_errors(plan,message,reviewed=reviewed,unit_reply=unit_reply,previous=previous_search)
     errors.extend(association_errors(plan, message))
     if plan.unresolvedRequirements and not isinstance(plan.action,DialogueAction):
         errors.append('Unresolved requirements: ' + '; '.join(plan.unresolvedRequirements))
@@ -158,27 +177,24 @@ def validate_plan(plan: QueryPlan, message: str, *, reviewed: bool = False,
         if action.tool=='record_measurements' and target.mode=='name' and target.match!='exact':
             errors.append('Record lookup requires an exact experiment name, ID or reference.')
     if isinstance(action,SearchAction):
-        previous_search = previous_action if isinstance(previous_action, SearchAction) else None
-        destination = None
-        if previous_search:
-            wording = QUOTED_NAME.sub(lambda quote: ' ' * len(quote[0]), without_format_examples(message))
-            change = _HOST_CHANGE.search(wording)
-            if change:
-                boundary = _HOST_CLAUSE_END.search(wording, change.end())
-                destination = message[change.end():boundary.start() if boundary else len(message)]
-                if not action.hosts:
-                    errors.append('The user asked to change the host. Supply the new host or ask for it.')
+        _, destination = host_change_operands(message) if previous_search else (None, None)
+        if destination is not None and not action.hosts:
+            errors.append('The user asked to change the host. Supply the new host or ask for it.')
         if not (action.hosts or action.conditions or previous_search): errors.append('At least one filter is required.')
         if action.combination!='and' or not action.sameRecord or action.resultKind!='experiments': errors.append('Only AND on the same record returning experiments is supported.')
         for index,host in enumerate(action.hosts):
             aliases=() if re.search(r'标签|label',message,re.I) else SPECIES_ALIASES.get(host.value,())
             if not filter_evidence(plan,f'action.hosts[{index}]',host.value,aliases=aliases,within=destination):
                 errors.append(f'action.hosts[{index}] requires a filter requirement quoting its exact requested value.')
-            if host.match=='exact' and host.value not in message and not any(alias in message for alias in aliases): errors.append('Host label lacks question evidence.')
+            if host.match=='exact' and not any(host_label_in(label, message) for label in (host.value, *aliases)):
+                errors.append('The full host label lacks question evidence.')
         if any(host.match=='group' and host.value.casefold() not in ('酵母','yeast') for host in action.hosts): errors.append('Unknown host group.')
         for condition in action.conditions:
             if condition.op not in ('eq','contains') and not isinstance(condition.value,(float,int)): errors.append('Numeric comparison requires a numeric value.')
-            if condition.field.casefold() in ('temperature','time') and isinstance(condition.value,(float,int)) and not condition.unit: errors.append('Specify the unit of a numeric time or temperature filter.')
+            if condition.field.casefold() in ('temperature','time') and isinstance(condition.value,(float,int)) and not condition.unit:
+                prior = previous_condition(condition, previous_search)
+                if prior is None or not prior.unit:
+                    errors.append('Specify the unit of a numeric time or temperature filter.')
         if re.search(r'宿主|host',message,re.I) and not action.hosts and not (previous_search and previous_search.hosts):
             errors.append('The host filter was omitted.')
     if isinstance(action,MethodAction):

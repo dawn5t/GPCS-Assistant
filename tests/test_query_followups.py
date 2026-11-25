@@ -137,7 +137,11 @@ def test_change_of_one_condition_keeps_the_other_verified_filters(continuation, 
     ('', 'Host-C', None, 'clarification'),
     ('从 Host-A ', 'Host-C', 'Host-A', 'clarification'),
     ('从 Host-A ', 'Host-AA', 'Host-A', 'clarification'),
+    ('从 Host-A ', '「Host-A+」', 'Host-A', 'clarification'),
+    ('从 Host-A ', '「Host-A Run 2」', 'Host-A', 'clarification'),
+    ('从 Host-A ', '「Host-A/2」', 'Host-A', 'clarification'),
     ('从 Host-A ', 'Host-C', 'Host-C', 'empty'),
+    ('从 Host-A ', '「Host-A Run 2」', 'Host-A Run 2', 'empty'),
 ])
 def test_explicit_host_change_cannot_rerun_unchanged_host(old, requested, proposed, status):
     requests = []
@@ -165,7 +169,69 @@ def test_explicit_host_change_cannot_rerun_unchanged_host(old, requested, propos
         original = ask(client, 'first', first)
         response = ask(client, 'changed', change, original)
     assert response['status'] == status
-    assert requests == ([['Host-A'], ['Host-C']] if status == 'empty' else [['Host-A']])
+    assert requests == ([['Host-A'], [proposed]] if status == 'empty' else [['Host-A']])
+
+
+def test_quoted_host_is_not_truncated_and_changing_one_host_keeps_the_other():
+    requests = []
+
+    def upstream(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        assert request.url.path == '/api/experiment/search'
+        requests.append(request.url.params.get_list('host'))
+        return httpx.Response(200, json={'items': [], 'total': 0, 'hasMore': False,
+                                        'nextCursor': None, 'generation': 'g1'})
+
+    def search(hosts, continuation='new'):
+        return {'continuation': continuation,
+                'action': {'tool': 'experiment_search', 'hosts': [{'value': value} for value in hosts]},
+                'requirements': [{'role': 'filter', 'path': f'action.hosts[{i}].value', 'quote': value}
+                                 for i, value in enumerate(hosts)]}
+
+    first = '查宿主为「Host-A」或「Host-B」的所有实验。'
+    wrong = '查宿主标签为「Host-A Run 2」的实验。'
+    revise = '把宿主从「Host-A」换成「Host-C」，保留 Host-B，其他条件不变。'
+    proposals = {first: search(['Host-A', 'Host-B']), wrong: search(['Host-A']),
+                 revise: search(['Host-C'], 'revision')}
+    with scenario_client(proposals, upstream) as client:
+        client.get('/assistant/capabilities')
+        assert ask(client, 'wrong', wrong)['status'] == 'clarification'
+        initial = ask(client, 'first', first)
+        assert ask(client, 'revision', revise, initial)['status'] == 'empty'
+    assert requests == [['Host-A', 'Host-B'], ['Host-C', 'Host-B']]
+
+
+@pytest.mark.parametrize('op, unit', [('eq', None), ('eq', 'C'), ('gt', 'C')])
+def test_numeric_value_revision_inherits_previous_unit_and_comparison(op, unit):
+    conditions = []
+
+    def upstream(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        assert request.url.path == '/api/experiment/search'
+        conditions.extend(json.loads(item) for item in request.url.params.get_list('condition'))
+        return httpx.Response(200, json={'items': [], 'total': 0, 'hasMore': False, 'nextCursor': None,
+            'generation': 'g1', 'conditionFieldChecks': [{'field': 'Temperature', 'state': 'present'}]})
+
+    def search(value, comparison, degrees, continuation):
+        return {'continuation': continuation,
+                'action': {'tool': 'experiment_search', 'conditions': [
+                    {'field': 'Temperature', 'op': comparison, 'value': value, 'unit': degrees}]},
+                'requirements': [{'role': 'filter', 'path': 'action.conditions[0].value', 'quote': str(value)}]}
+
+    first = '查记录温度高于 37 °C 的实验。'
+    revised = '把记录条件「Temperature」换成 30，其他条件不变。'
+    proposals = {first: search(37, 'gt', 'C', 'new'), revised: search(30, op, unit, 'revision')}
+    with scenario_client(proposals, upstream) as client:
+        client.get('/assistant/capabilities')
+        initial = ask(client, 'initial', first)
+        assert initial['status'] == 'empty'
+        answer = ask(client, 'revised', revised, initial)
+    assert answer['status'] == 'empty'
+    assert answer['appliedQuery']['conditions'] == [
+        {'field': 'Temperature', 'op': 'gt', 'value': 30, 'scope': 'record', 'unit': 'C'}]
+    assert [(condition['value'], condition['unit']) for condition in conditions] == [(37, 'C'), (30, 'C')]
 
 
 @pytest.mark.parametrize('unit, status', [('C', 'empty'), ('h', 'clarification')])

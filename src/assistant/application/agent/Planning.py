@@ -170,7 +170,9 @@ async def plan(model, message, current, previous=None, *, language=None,
                 errors.append('Independently verify the requested changes and preserve all other verified filters.')
             if not errors:
                 normalize_hosts(proposal,question)
-                requested_fields = tuple(normalize_condition_fields(proposal, question, unit_reply=unit_reply))
+                requested_fields = tuple(normalize_condition_fields(
+                    proposal, question, unit_reply=unit_reply, previous=prior if isinstance(prior, SearchAction) else None,
+                ))
                 if prior is None:
                     return PlannedQuery(proposal, question, requested_fields)
                 try:
