@@ -528,6 +528,7 @@ def test_raw_measurement_wording_keeps_exact_record_from_current_experiment(reco
 
 @pytest.mark.parametrize('question', [
     '实验 12 里的记录 1_1 的测量名、保存的值、单位和来源是什么？',
+    '实验12里的记录1_1测的是什么？',
     '查实验12中记录1_1的测量名、数值、单位和来源。',
     '请给出实验 12 里面的记录 1_1 的测量名、原值、单位和来源。',
     '查实验 12 中的记录 1_1 的测量值。',
@@ -586,6 +587,48 @@ def test_record_read_requires_the_complete_record_and_its_parent(question, propo
     assert answer['status'] == 'clarification'
     assert answer['facts'] == answer['sources'] == []
     assert all(path == '/api/part/view' for path in reads)
+
+
+def test_record_read_resolves_an_exact_experiment_name():
+    reads = []
+
+    def upstream(request):
+        reads.append(request.url.path)
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        if request.url.path == '/api/experiment/view':
+            return httpx.Response(200, json={'items': [{'ID': 12, 'name': 'Run alpha'}]})
+        assert request.url.path == '/api/experiment/detail/12'
+        return httpx.Response(200, json={'ID': 12, 'name': 'Run alpha', 'records': [
+            {'ID': '1_20', 'name': 'Other', 'value': 9, 'unit': ''},
+            {'ID': '1_2', 'name': 'Saved value', 'value': 0, 'unit': ''},
+        ]})
+
+    proposal = {'action': {'tool': 'record_measurements', 'target': {
+                    'mode': 'name', 'type': 'experiment', 'value': 'Run alpha'}, 'recordId': '1_2'}}
+    with planned_client([proposal, proposal], upstream) as client:
+        answer = send(client, '实验「Run alpha」的记录 1_2 的原值。', pageObject={'type': 'experiment', 'id': '87'})
+    assert answer['status'] == 'answer'
+    assert [(fact['experimentId'], fact['recordId'], fact['value']) for fact in answer['facts']] == [('12', '1_2', 0)]
+    assert '/api/experiment/detail/87' not in reads
+
+
+def test_record_prefix_before_space_is_ambiguous_when_a_longer_id_exists():
+    def upstream(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        assert request.url.path == '/api/experiment/detail/12'
+        return httpx.Response(200, json={'ID': 12, 'name': 'Run alpha', 'records': [
+            {'ID': 'sample A', 'name': 'Short', 'value': 9, 'unit': ''},
+            {'ID': 'sample A run2', 'name': 'Long', 'value': 0, 'unit': ''},
+        ]})
+
+    proposal = {'action': {'tool': 'record_measurements', 'target': {
+                    'mode': 'id', 'type': 'experiment', 'id': '12'}, 'recordId': 'sample A'}}
+    with planned_client([proposal, proposal], upstream) as client:
+        answer = send(client, '实验 12 里的记录 sample A run2 测的是什么？')
+    assert answer['status'] == 'clarification'
+    assert not answer['facts']
 
 
 @pytest.mark.parametrize('question', [

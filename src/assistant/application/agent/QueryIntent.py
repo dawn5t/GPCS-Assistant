@@ -33,6 +33,10 @@ REVERSE_ID = re.compile(
     rf'\s*(?:号?的|号|of\s+|for\s+)?\s*(?P<kind>{ENTITY})', re.I,
 )
 
+NUMBERED_ENTITY = re.compile(
+    rf'(?<![0-9A-Za-z_.+\-/])(?P<id>[0-9]+)\s*号\s*(?:的\s*)?(?P<kind>{ENTITY})', re.I,
+)
+
 _RECORD_NOUN = r'(?:测量)?记录|\b(?:measurement\s+)?record\b'
 _RECORD_AFTER_EXPERIMENT = rf"(?:里(?:面)?的?|中的?|['’]s)\s*(?:{_RECORD_NOUN})"
 ENGLISH_ID_TAIL = re.compile(
@@ -58,13 +62,7 @@ _RECORD_LABEL = re.compile(
     rf'(?:{_RECORD_NOUN})\s*(?:(?:编号|号|(?:ID|number)\b|no\.)\s*(?:为|是|is)?\s*)?(?:[:：=#＃＝]\s*)?',
     re.I,
 )
-_RECORD_END = re.compile(
-    r'\s*(?:$|[，、。？！；：）】)]|[,.?!;:](?=\s|$)|'
-    r'(?:的\s*)?(?:测量|数值|原值|原始(?:测量|数)?值|值|保存(?:的)?|单位|来源|数据|是什么|和单位))|'
-    r'\s+(?:raw|original|stored|saved)\s+(?:measurement\s+)?values?\b|'
-    r'\s+(?:with|including|include|and|of|from|in|within|value|measurement|units?|source)\b',
-    re.I,
-)
+_RECORD_END = re.compile(r'(?=$|\s|[\u3400-\u9fff，、。？！；：）】)]|[,.?!;:](?=\s|$))')
 _PARENT_BEFORE_RECORD = re.compile(r"\s*(?:的|里(?:面)?的?|中的?|['’]s)?\s*", re.I)
 _PARENT_AFTER_RECORD = re.compile(r'\s+(?:of|from|in|within)\s+(?:the\s+)?', re.I)
 _TYPED_REFERENCES = (
@@ -123,9 +121,9 @@ def entity_kind(text: str) -> EntityKind:
 def numbered_mentions(question: str) -> list[tuple[ObjectRef, re.Match[str]]]:
     text = QUOTED_NAME.sub(lambda match: ' ' * len(match[0]), question).translate(ID_WIDTH)
     mentions = []
-    for pattern in (REVERSE_ID, FORWARD_ID):
+    for pattern in (REVERSE_ID, NUMBERED_ENTITY, FORWARD_ID):
         for match in pattern.finditer(text):
-            if pattern is REVERSE_ID and NON_ENTITY_NUMBER.search(text[:match.start()]):
+            if pattern is not FORWARD_ID and NON_ENTITY_NUMBER.search(text[:match.start()]):
                 continue
             kind = entity_kind(match['kind'])
             tail = text[match.end():]
@@ -141,8 +139,7 @@ def numbered_mentions(question: str) -> list[tuple[ObjectRef, re.Match[str]]]:
     return mentions
 
 
-def record_reference_matches(question: str, identity: str, experiment_id: str | None) -> bool:
-    """Match a complete record mention and any experiment explicitly attached to it."""
+def _record_mentions(question: str, identity: str) -> list[tuple[int, int, str]]:
     quotes = list(QUOTED_NAME.finditer(question))
     spans = []
     for label in _RECORD_LABEL.finditer(question):
@@ -152,18 +149,31 @@ def record_reference_matches(question: str, identity: str, experiment_id: str | 
         quoted = QUOTED_NAME.match(question, start)
         if quoted is not None:
             if quoted[0][1:-1] == identity:
-                spans.append((label.start(), quoted.end()))
+                spans.append((label.start(), quoted.end(), ''))
             continue
         end = start + len(identity)
         if identity and question.startswith(identity, start) and _RECORD_END.match(question, end):
-            spans.append((label.start(), end))
+            spans.append((label.start(), end, question[start:]))
+    return spans
+
+
+def record_operand_texts(question: str, identity: str) -> tuple[str, ...]:
+    """Supply unquoted operands for checking competing visible record IDs."""
+    return tuple(operand for _, _, operand in _record_mentions(without_format_examples(question), identity)
+                 if operand)
+
+
+def record_reference_matches(question: str, identity: str, experiment_id: str | None) -> bool:
+    """Match a complete record mention and any experiment explicitly attached to it."""
+    question = without_format_examples(question)
+    spans = _record_mentions(question, identity)
     if not spans:
         return False
     parents = set()
     for ref, mention in numbered_mentions(question):
         if ref.type != 'experiment':
             continue
-        for start, end in spans:
+        for start, end, _ in spans:
             if ((mention.end() <= start and _PARENT_BEFORE_RECORD.fullmatch(question, mention.end(), start))
                     or (end <= mention.start() and _PARENT_AFTER_RECORD.fullmatch(question, end, mention.start()))):
                 parents.add(ref.id)

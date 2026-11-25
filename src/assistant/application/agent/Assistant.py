@@ -26,7 +26,7 @@ from assistant.application.query.Measurements import record_measurements
 from assistant.application.query.Pagination import search_pages
 from assistant.application.agent.Summary import summarize
 from assistant.application.agent.QueryIntent import (
-    OVERALL, has_named_target, numbered_mentions, typed_reference,
+    OVERALL, has_named_target, numbered_mentions, record_operand_texts, typed_reference,
 )
 from assistant.application.query.Fields import visible_fields, method_body_search, catalog_fields
 from assistant.application.query.Methods import method_detail, method_search, experiment_method
@@ -265,7 +265,8 @@ class Assistant:
                 session.related=[{'type':'experiment','id':item['experimentId'],'name':item['name']} for item in result['experimentDetails']]
 
             elif action.tool=='record_measurements':
-                await record_measurements(gpcs,result,obj,action.recordId)
+                operands = record_operand_texts(question, action.recordId)
+                await record_measurements(gpcs,result,obj,action.recordId,operand_texts=operands)
             elif action.tool=='experiment_method':
                 await experiment_method(gpcs,result,obj['id'],expected_name=obj.get('name'),steps=action.content=='steps')
             elif action.tool=='object_details' and action.fields:

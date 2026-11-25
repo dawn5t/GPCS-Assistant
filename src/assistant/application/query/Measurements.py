@@ -2,8 +2,16 @@
 from assistant.application.query.Retrieval import experiment
 from assistant.contracts.Failure import Failure
 
-async def record_measurements(gpcs,result,obj,record_id):
+async def record_measurements(gpcs,result,obj,record_id,*,operand_texts: tuple[str, ...] = ()):
     data=await gpcs.detail('experiment',obj['id'],target_detail=True,expected_name=obj.get('name'))
+    for row in data['records']:
+        other = row.get('ID')
+        if (isinstance(other, str) and other != record_id and other.startswith(record_id)
+                and any(operand.startswith(other) for operand in operand_texts)):
+            result.update(status='clarification', summary=(
+                '有多个可能的记录，请用引号给出完整记录编号。' if result['answerLanguage']=='zh'
+                else 'Several record IDs could match. Please give the complete ID in quotes.'))
+            return
     rows=[row for row in data['records'] if row.get('ID')==record_id]
     if not rows:
         result.update(status='empty',summary='未找到指定记录。' if result['answerLanguage']=='zh' else 'The specified record was not found.')

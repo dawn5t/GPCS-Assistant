@@ -135,7 +135,8 @@ def validate_plan(plan: QueryPlan, message: str, *, reviewed: bool = False) -> l
         reference = typed_reference(message)
         if reference and not mentions and not has_named_target(message) and (target.mode != 'reference' or target.type != reference.type):
             errors.append('Use reference mode and the object type from the requested demonstrative. Do not invent an object name.')
-        if action.tool=='record_measurements' and target.mode!='id' and target.mode!='reference': errors.append('Record lookup requires an identified experiment.')
+        if action.tool=='record_measurements' and target.mode=='name' and target.match!='exact':
+            errors.append('Record lookup requires an exact experiment name, ID or reference.')
     if isinstance(action,SearchAction):
         if not action.hosts and not action.conditions: errors.append('At least one filter is required.')
         if action.combination!='and' or not action.sameRecord or action.resultKind!='experiments': errors.append('Only AND on the same record returning experiments is supported.')
