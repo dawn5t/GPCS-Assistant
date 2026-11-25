@@ -8,6 +8,7 @@ import re
 from assistant.contracts.Contracts import VisibleField, VisibleFields
 from assistant.contracts.Failure import Failure
 from assistant.infrastructure.VisibleData import public_field
+from assistant.application.query.Measurements import competing_record_id
 from assistant.application.query.Retrieval import literal
 
 FIELDS = {
@@ -58,7 +59,9 @@ def requested_fields(question: str, kind: str) -> list[str]:
             if any(re.search(re.escape(word), question, re.I) for word in words)]
 
 
-async def visible_fields(gpcs, result, obj, question: str, names: list[str], *, segment: int | None = None, expected_signature: str | None = None, record_id: str | None = None) -> None:
+async def visible_fields(gpcs, result, obj, question: str, names: list[str], *, segment: int | None = None,
+                         expected_signature: str | None = None, record_id: str | None = None,
+                         operand_texts: tuple[str, ...] = ()) -> None:
     data = await gpcs.detail(obj['type'], obj['id'], expected_name=obj.get('name'), target_detail=True)
     if 'sequenceLength' in names:
         if isinstance(data.get('sequence'), str):
@@ -78,6 +81,9 @@ async def visible_fields(gpcs, result, obj, question: str, names: list[str], *, 
             records = data.get('records')
             if not isinstance(records, list):
                 raise Failure(502, 'upstream_invalid', '实验记录缺失或未知，无法定位指定记录。')
+            if competing_record_id(records, selected_id, operand_texts):
+                result.update(status='clarification', summary=text(result['answerLanguage'], 'record_ambiguous'))
+                return
             data['records'] = [row for row in records if row.get('ID') == selected_id]
     if 'originals' in names:
         originals = await gpcs.originals(obj['id'])

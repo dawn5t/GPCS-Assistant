@@ -194,7 +194,8 @@ class Conversations:
                 # The browser waiter can be cancelled while this shielded task continues.
                 if exc.status in (401, 403):
                     self.revoke_all()
-                elif exc.code in ('source_changed', 'search_changed'):
+                elif (exc.code in ('source_changed', 'search_changed') and body.pageCursor
+                      and s.query.pending_page and body.pageCursor == s.query.pending_page.token):
                     s.query.pending_page = None
                 raise
             except TimeoutError:

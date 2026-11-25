@@ -155,16 +155,20 @@ class Assistant:
         else:
             dialogue=DIALOGUE.get(body.message.strip().casefold().rstrip('!?！？。.,，;；').strip())
             if dialogue:
+                session.pending = None
                 result.update(status='answer',summary=text(options.language,dialogue)[:self.config.chat_reply_chars])
                 return result
             clarification = session.clarification
             prepared = await plan(model, body.message, page, session.current, language=options.language,
                                   pending=clarification, last=session.last_query)
             if prepared is None:
+                if model.last_failure not in (None, 'ValidationError'):
+                    result.update(status='clarification', summary=text(options.language, 'plan_unavailable'))
+                    return result
                 association = association_intent(question)
                 prompt = _missing_target_prompt(question, page, session)
-                if not prompt and association:
-                    prompt = association.clarification or 'association_query'
+                if not prompt and association and association.clarification:
+                    prompt = association.clarification
                 summary = text(options.language, prompt or 'plan_unverified')
                 result.update(status='clarification',summary=summary)
                 return result
@@ -172,17 +176,22 @@ class Assistant:
             requested_fields = prepared.requested_fields
             if clarification and proposal.continuation == 'clarification':
                 page = (page or clarification.page) if clarification.missing == 'target' else clarification.page
-            session.pending = None
-            session.pending_page = None
-            session.clarification = None
+            if not (isinstance(proposal.action, DialogueAction) and proposal.action.tool=='conversation'):
+                session.pending = None
+                session.pending_page = None
+                session.clarification = None
         action=proposal.action
         columns=proposal.presentation.columns
         result['display']=dict(format=proposal.presentation.format,columns=columns,
             unavailableColumns=[c for c in columns if c not in SUPPORTED_COLUMNS.get(action.tool,set(columns))],columnIssues=[])
         if isinstance(action,DialogueAction):
-            result.update(status='unsupported' if action.tool=='unsupported' else 'clarification' if action.tool=='clarification' else 'answer',
-                          summary=text(options.language,'readonly' if action.tool=='unsupported' else 'target' if action.tool=='clarification' else action.reason if action.reason in ('greeting','thanks','help') else 'help'))
+            if action.tool == 'unsupported':
+                reason = action.reason if action.reason in ('condition_combination', 'method_body_exact',
+                                                            'association_context_measurements') else 'readonly'
+                result.update(status='unsupported', summary=text(options.language, reason))
+                return result
             if action.tool == 'clarification':
+                result.update(status='clarification', summary=text(options.language, 'target'))
                 missing = action.missingSlot or ('target' if action.missingTarget else None)
                 if missing:
                     session.clarification = PendingClarification(question[:2000], missing, action.missingTarget, page)
@@ -190,10 +199,18 @@ class Assistant:
                 association = association_intent(question)
                 if not prompt and association:
                     prompt = association.clarification
+                if not prompt and missing == 'result_kind':
+                    prompt = 'association_grain'
+                if not prompt and missing == 'target':
+                    prompt = 'target'
                 if prompt:
                     result['summary'] = text(options.language, prompt)
                 elif action.reason:
                     result['summary'] = literal(action.reason[:self.config.chat_reply_chars])
+            else:
+                session.pending = None
+                reason = action.reason if action.reason in ('greeting', 'thanks', 'help') else 'help'
+                result.update(status='answer', summary=text(options.language, reason))
             return result
         if isinstance(action,SearchAction):
             operators={'eq':'=','contains':'#','gt':'>','gte':'>=','lt':'<','lte':'<='}
@@ -301,7 +318,10 @@ class Assistant:
             elif action.tool=='experiment_method':
                 await experiment_method(gpcs,result,obj['id'],expected_name=obj.get('name'),steps=action.content=='steps')
             elif action.tool=='object_details' and action.fields:
-                await visible_fields(gpcs,result,obj,'',action.fields,segment=action.segment,expected_signature=pending.generation if body.pageCursor else None,record_id=action.recordId)
+                operands = record_operand_texts(question, action.recordId) if action.recordId else ()
+                await visible_fields(gpcs, result, obj, '', action.fields, segment=action.segment,
+                                     expected_signature=pending.generation if body.pageCursor else None,
+                                     record_id=action.recordId, operand_texts=operands)
                 signature=result.pop('_continuationGeneration',None)
                 fields=result.get('visibleFields')
                 query_id=pending.query_id if body.pageCursor else body.requestId

@@ -57,7 +57,8 @@ def part_and_experiment(request):
     raise AssertionError(path)
 
 
-def test_short_clarification_continues_the_pending_part_and_not_the_previous_one():
+@pytest.mark.parametrize('misread', ['revision', 'new'])
+def test_short_clarification_continues_the_pending_part_and_not_the_previous_one(misread):
     queries = []
 
     def upstream(request):
@@ -69,8 +70,10 @@ def test_short_clarification_continues_the_pending_part_and_not_the_previous_one
     ambiguous = '我想看元件 84 的关联数据。'
     clarification = {'action': {'tool': 'clarification', 'missingSlot': 'result_kind',
                                 'reason': '要看实验清单，还是逐条测量记录？'}}
+    wrong = {'continuation': misread, 'action': {'tool': 'part_experiments', 'target': {
+        'mode': 'reference', 'type': 'part', 'reference': 'previous'}}}
     proposals = {first: part_plan('58'), ambiguous: clarification,
-                 '实验清单': part_plan('84', continuation='clarification')}
+                 '实验清单': [wrong, part_plan('84', continuation='clarification')]}
     with scenario_client(proposals, upstream) as client:
         client.get('/assistant/capabilities')
         a = ask(client, 'first', first)
@@ -98,34 +101,113 @@ def test_change_of_one_condition_keeps_the_other_verified_filters(continuation, 
         return httpx.Response(200, json={'items': [], 'total': 0, 'hasMore': False,
                                         'nextCursor': None, 'generation': 'g1', 'conditionFieldChecks': fields})
 
-    first = '查宿主为 Host-A、培养基为 Before、记录条件 BatchCode = X 的实验。'
-    followup = '培养基改成“After”，其他照旧。'
-    medium = {'field': 'Medium', 'op': 'eq', 'value': 'Before'}
-    batch = {'field': 'BatchCode', 'op': 'eq', 'value': 'X'}
+    first = '查宿主为 Host-A、整体条件培养基为 Before、记录条件 BatchCode = X 的实验。'
+    followup = '培养基改成“After”，加一列匹配记录编号，其他照旧。'
+    medium = {'field': 'Medium', 'op': 'eq', 'value': 'Before', 'scope': 'experiment'}
+    batch = {'field': 'BatchCode', 'op': 'eq', 'value': 'X', 'scope': 'record'}
     initial = {'action': {'tool': 'experiment_search', 'hosts': [{'value': 'Host-A'}],
                           'conditions': [medium, batch]},
                'requirements': [{'role': 'filter', 'path': f'action.{path}', 'quote': quote}
                                 for path, quote in (('hosts[0].value', 'Host-A'),
                                                     ('conditions[0].value', 'Before'), ('conditions[1].value', 'X'))]}
-    changed = {'action': {'tool': 'experiment_search', 'conditions': [dict(medium, value='After')]},
+    changed = {'action': {'tool': 'experiment_search', 'conditions': [dict(medium, value='After', scope='record')]},
                'requirements': [{'role': 'filter', 'path': 'action.conditions[0].value', 'quote': 'After'}],
                'continuation': continuation}
     if echoes:
         changed['action']['hosts'] = [{'value': 'Host-A'}]
         changed['requirements'].append({'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'Host-A'})
+        changed['requirements'].append({'role': 'filter', 'path': 'action.conditions[0].scope', 'quote': '记录'})
     with scenario_client({first: initial, followup: changed}, upstream) as client:
         client.get('/assistant/capabilities')
         before = ask(client, 'first', first)
         after = ask(client, 'changed', followup, before)
     assert before['status'] == 'empty'
-    actual = [(hosts, [(value['field'], value['value']) for value in conditions]) for hosts, conditions in queries]
-    assert actual[0] == (['Host-A'], [('Medium', 'Before'), ('BatchCode', 'X')])
+    actual = [(hosts, [(value['field'], value['value'], value['scope']) for value in conditions])
+              for hosts, conditions in queries]
+    assert actual[0] == (['Host-A'], [('Medium', 'Before', 'experiment'), ('BatchCode', 'X', 'record')])
     if continuation == 'revision':
         assert after['status'] == 'empty'
-        assert actual[1:] == [(['Host-A'], [('Medium', 'After'), ('BatchCode', 'X')])]
+        assert actual[1:] == [(['Host-A'], [('Medium', 'After', 'experiment'), ('BatchCode', 'X', 'record')])]
     else:
         assert after['status'] == 'clarification'
         assert actual[1:] == []
+
+
+@pytest.mark.parametrize('old, requested, proposed, status', [
+    ('', 'Host-C', None, 'clarification'),
+    ('从 Host-A ', 'Host-C', 'Host-A', 'clarification'),
+    ('从 Host-A ', 'Host-AA', 'Host-A', 'clarification'),
+    ('从 Host-A ', 'Host-C', 'Host-C', 'empty'),
+])
+def test_explicit_host_change_cannot_rerun_unchanged_host(old, requested, proposed, status):
+    requests = []
+
+    def upstream(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        assert request.url.path == '/api/experiment/search'
+        requests.append(request.url.params.get_list('host'))
+        return httpx.Response(200, json={'items': [], 'total': 0, 'hasMore': False,
+                                        'nextCursor': None, 'generation': 'g1'})
+
+    first = '查宿主为“Host-A”的实验。'
+    change = f'把宿主{old}换成 {requested}，其他条件不变。'
+    proposals = {
+        first: {'action': {'tool': 'experiment_search', 'hosts': [{'value': 'Host-A'}]},
+                'requirements': [{'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'Host-A'}]},
+        change: {'continuation': 'revision', 'action': {'tool': 'experiment_search'}},
+    }
+    if proposed:
+        proposals[change]['action']['hosts'] = [{'value': proposed}]
+        proposals[change]['requirements'] = [{'role': 'filter', 'path': 'action.hosts[0].value', 'quote': proposed}]
+    with scenario_client(proposals, upstream) as client:
+        client.get('/assistant/capabilities')
+        original = ask(client, 'first', first)
+        response = ask(client, 'changed', change, original)
+    assert response['status'] == status
+    assert requests == ([['Host-A'], ['Host-C']] if status == 'empty' else [['Host-A']])
+
+
+@pytest.mark.parametrize('unit, status', [('C', 'empty'), ('h', 'clarification')])
+def test_short_unit_answer_is_bound_to_the_missing_unit(unit, status):
+    conditions = []
+
+    def upstream(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        assert request.url.path == '/api/experiment/search'
+        conditions.extend(json.loads(item) for item in request.url.params.get_list('condition'))
+        return httpx.Response(200, json={'items': [], 'total': 0, 'hasMore': False,
+            'nextCursor': None, 'generation': 'g1', 'conditionFieldChecks': [{'field': 'Temperature', 'state': 'present'}]})
+
+    question = '查记录温度高于 37 的实验。'
+    proposals = {
+        question: {'action': {'tool': 'clarification', 'missingSlot': 'unit', 'reason': '温度使用什么单位？'}},
+        '摄氏度': {'continuation': 'clarification',
+                'action': {'tool': 'experiment_search', 'conditions': [
+                    {'field': 'Temperature', 'op': 'gt', 'value': 37, 'unit': unit, 'scope': 'record'}]},
+                'requirements': [{'role': 'filter', 'path': 'action.conditions[0].value', 'quote': '37'}]},
+    }
+    with scenario_client(proposals, upstream) as client:
+        client.get('/assistant/capabilities')
+        pending = ask(client, 'initial', question)
+        answer = ask(client, 'unit', '摄氏度', pending)
+    assert pending['status'] == 'clarification'
+    assert answer['status'] == status
+    actual = [(field['field'], field['value'], field['unit'], field['scope']) for field in conditions]
+    assert actual == ([('Temperature', 37, 'C', 'record')] if unit == 'C' else [])
+
+
+def test_untyped_missing_target_gets_a_localized_actionable_question():
+    question = '它登记了什么方法？'
+    proposal = {'action': {'tool': 'clarification', 'missingSlot': 'target',
+                           'reason': 'The pronoun lacks a referent.'}}
+    with scenario_client({question: proposal}, part_and_experiment) as client:
+        client.get('/assistant/capabilities')
+        answer = ask(client, 'ambiguous', question)
+    assert answer['status'] == 'clarification'
+    assert '实验' in answer['summary'] and '编号' in answer['summary'] and '名称' in answer['summary']
+    assert answer['sources'] == []
 
 
 @pytest.mark.parametrize('switch_before_choice', [False, True])

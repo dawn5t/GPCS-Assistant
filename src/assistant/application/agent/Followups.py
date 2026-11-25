@@ -5,6 +5,7 @@ from typing import TypeVar
 from assistant.application.Query import Condition, Host
 from assistant.application.Query import CatalogAction, MethodAction, ObjectAction, PlannedQuery, QueryPlan, SearchAction
 from assistant.application.agent.AssociationIntent import association_intent
+from assistant.application.agent.ConditionFields import condition_change_evidence
 
 
 Filter = TypeVar('Filter', Host, Condition)
@@ -75,7 +76,9 @@ def revise_query(previous: PlannedQuery, change: QueryPlan, message: str,
             # An ordinary value change retains the earlier comparison and scope.
             changes = {'value': condition.value}
             for key in ('op', 'scope', 'unit'):
-                if _has_evidence(change, 'filter', f'action.conditions[{i}].{key}'):
+                path = f'conditions[{i}].{key}'
+                if any(item.role == 'filter' and item.path.removeprefix('action.') == path
+                       and condition_change_evidence(condition, key, item.quote, message) for item in change.requirements):
                     changes[key] = getattr(condition, key)
             replacement = action.conditions[index].model_copy(update=changes)
             if replacement.op not in ('eq', 'contains') and not isinstance(replacement.value, (int, float)):

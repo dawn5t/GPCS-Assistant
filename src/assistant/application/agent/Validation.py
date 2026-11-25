@@ -2,7 +2,10 @@
 import re
 from decimal import Decimal, InvalidOperation
 from assistant.application.Query import ObjectAction, SearchAction, MethodAction, CatalogAction, DialogueAction, QueryPlan
-from assistant.application.agent.QueryIntent import QUOTED_NAME, numbered_mentions, has_named_target, record_reference_matches, typed_reference
+from assistant.application.agent.QueryIntent import (
+    QUOTED_NAME, numbered_mentions, has_named_target, record_reference_matches, typed_reference,
+    without_format_examples,
+)
 from assistant.application.agent.ConditionFields import condition_errors
 from assistant.application.agent.AssociationIntent import association_errors
 from assistant.application.Query import CATALOG_FIELDS
@@ -12,6 +15,11 @@ SPECIES_ALIASES: dict[str, tuple[str, ...]] = {
     'Saccharomyces cerevisiae': ('酿酒酵母',),
     'Escherichia coli': ('大肠杆菌',),
 }
+_HOST_CLAUSE_END = re.compile(r'[，,。？！?!；;\r\n]|\band\b', re.I)
+_HOST_CHANGE = re.compile(
+    r'宿主(?:标签)?[^，,。？！?!；;\r\n]*?(?:改为|改成|换成|换为|换到|换作|设为|设置为)|'
+    r'\b(?:change|replace|switch|set|swap)\s+(?:the\s+)?host\b[^,?!;\r\n]*?\b(?:to|with)\b', re.I,
+)
 
 
 def normalize_hosts(plan: QueryPlan, message: str) -> None:
@@ -82,13 +90,21 @@ def supports_value(value, quote):
     return str(value).casefold() in quote.casefold()
 
 
-def filter_evidence(plan, path, value, unit=None, aliases=()):
+def _whole_label(label: str, text: str) -> bool:
+    return re.search(r'(?<![A-Za-z0-9_.-])' + re.escape(label) + r'(?![A-Za-z0-9_.-])', text, re.I) is not None
+
+
+def filter_evidence(plan, path, value, unit=None, aliases=(), *, within=None):
     requirements=[]
     for item in plan.requirements:
         mapped=item.path if item.path.startswith('action.') else 'action.'+item.path
         if item.role=='filter' and (mapped==path or mapped.startswith(path+'.') or mapped==path.rsplit('[',1)[0]):
             requirements.append(item)
     for item in requirements:
+        if within is not None and not (
+            _whole_label(item.quote, within) and any(_whole_label(option, item.quote) for option in (str(value), *aliases))
+        ):
+            continue
         if not supports_value(value,item.quote) and not any(alias in item.quote for alias in aliases): continue
         if unit is not None and not supports_value(unit,item.quote):
             aliases={'C':('摄氏度','°C'),'h':('小时',),'min':('分钟',)}
@@ -99,8 +115,8 @@ def filter_evidence(plan, path, value, unit=None, aliases=()):
 
 def validate_plan(plan: QueryPlan, message: str, *, reviewed: bool = False,
                   previous_action: ObjectAction | SearchAction | MethodAction | CatalogAction | DialogueAction | None = None,
-                  supplied_target: bool = False) -> list[str]:
-    errors=condition_errors(plan,message,reviewed=reviewed)
+                  supplied_target: bool = False, unit_reply: str | None = None) -> list[str]:
+    errors=condition_errors(plan,message,reviewed=reviewed,unit_reply=unit_reply)
     errors.extend(association_errors(plan, message))
     if plan.unresolvedRequirements and not isinstance(plan.action,DialogueAction):
         errors.append('Unresolved requirements: ' + '; '.join(plan.unresolvedRequirements))
@@ -143,11 +159,21 @@ def validate_plan(plan: QueryPlan, message: str, *, reviewed: bool = False,
             errors.append('Record lookup requires an exact experiment name, ID or reference.')
     if isinstance(action,SearchAction):
         previous_search = previous_action if isinstance(previous_action, SearchAction) else None
+        destination = None
+        if previous_search:
+            wording = QUOTED_NAME.sub(lambda quote: ' ' * len(quote[0]), without_format_examples(message))
+            change = _HOST_CHANGE.search(wording)
+            if change:
+                boundary = _HOST_CLAUSE_END.search(wording, change.end())
+                destination = message[change.end():boundary.start() if boundary else len(message)]
+                if not action.hosts:
+                    errors.append('The user asked to change the host. Supply the new host or ask for it.')
         if not (action.hosts or action.conditions or previous_search): errors.append('At least one filter is required.')
         if action.combination!='and' or not action.sameRecord or action.resultKind!='experiments': errors.append('Only AND on the same record returning experiments is supported.')
         for index,host in enumerate(action.hosts):
             aliases=() if re.search(r'标签|label',message,re.I) else SPECIES_ALIASES.get(host.value,())
-            if not filter_evidence(plan,f'action.hosts[{index}]',host.value,aliases=aliases): errors.append(f'action.hosts[{index}] requires a filter requirement quoting its exact value.')
+            if not filter_evidence(plan,f'action.hosts[{index}]',host.value,aliases=aliases,within=destination):
+                errors.append(f'action.hosts[{index}] requires a filter requirement quoting its exact requested value.')
             if host.match=='exact' and host.value not in message and not any(alias in message for alias in aliases): errors.append('Host label lacks question evidence.')
         if any(host.match=='group' and host.value.casefold() not in ('酵母','yeast') for host in action.hosts): errors.append('Unknown host group.')
         for condition in action.conditions:

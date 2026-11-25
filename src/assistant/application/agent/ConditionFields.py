@@ -22,7 +22,7 @@ _COMPARISON = re.compile(
     r'(?:with\s+)?(?:a\s+|its\s+)?value\s+)?'
     r'(?:(?P<gte>>=|≥|大于等于|至少|\bat\s+least\b|\bgreater\s+than\s+or\s+equal\s+to\b)|'
     r'(?P<lte><=|≤|小于等于|至多|\bat\s+most\b|\bless\s+than\s+or\s+equal\s+to\b)|'
-    r'(?P<gt>>|大于|超过|\bgreater\s+than\b|\babove\b)|'
+    r'(?P<gt>>|大于|高于|超过|\bgreater\s+than\b|\babove\b)|'
     r'(?P<lt><|小于|低于|\bless\s+than\b|\bbelow\b)|'
     r'(?P<contains>#|包含|含有|\bcontains?\b)|'
     r'(?P<eq>==?|＝|(?:(?:精确|严格|恰好)\s*)?等于|恰好是|为|是|'
@@ -39,6 +39,7 @@ _UNIT_ALIASES = {'C': ('摄氏度', '°C'), 'h': ('小时',), 'min': ('分钟',)
 _FIELD_SCOPES = {
     'experiment': re.compile(r'(?:整体|全局)\s*(?:的\s*)?(?:条件\s*)?$|\b(?:global|overall)\s+(?:condition\s+)?$', re.I),
     'record': re.compile(r'记录(?:内|里|中|的)?\s*(?:的\s*)?(?:条件\s*)?$|\brecord(?:\s+condition)?\s*$', re.I),
+    'effective': re.compile(r'有效(?:条件)?\s*$|\beffective(?:\s+condition)?\s*$', re.I),
 }
 _SAME_RECORD = re.compile(r'同一(?:条)?(?:测量)?记录|\bsame\s+(?:measurement\s+)?record\b', re.I)
 _CLAUSE_END = re.compile(r'[，、。；？！,;?!\r\n]|(?:并且|以及|并|且|或)|\b(?:and|or|but)\b', re.I)
@@ -56,6 +57,7 @@ class ConditionMention:
     op: str | None
     value_start: int
     scope: str | None
+    scope_text: str | None
     explicit: bool
     needs_review: bool
     comparison_text: str
@@ -128,8 +130,10 @@ def _condition_mentions(message: str, planned: list[Condition]) -> list[Conditio
         if _NEGATED.search(_CLAUSE_END.split(prefix)[-1]):
             op = 'unsupported'
         field = name if literal_name else FIELD_ALIASES.get(name, _FIELD_DESCRIPTIONS.get(name, name))
-        scope = next((key for key, pattern in _FIELD_SCOPES.items() if pattern.search(prefix)), default_scope)
-        mentions.append(ConditionMention(name, field, op, value_start, scope, explicit,
+        scope, scope_match = next(((key, match) for key, pattern in _FIELD_SCOPES.items()
+                                   if (match := pattern.search(prefix))), (default_scope, None))
+        mentions.append(ConditionMention(name, field, op, value_start, scope,
+                                         scope_match[0] if scope_match else None, explicit,
                                          comparison is None, comparison_text))
     return mentions
 
@@ -156,11 +160,31 @@ def _value_span(condition: Condition, message: str, start: int) -> tuple[int, in
     return number.span()
 
 
-def _matched_conditions(plan: QueryPlan, message: str, mentions: list[ConditionMention]) -> list[ConditionMention | None]:
+def _unit_matches(unit: str | None, quote: str) -> bool:
+    return unit is not None and quote.strip() in (unit, *_UNIT_ALIASES.get(unit, ()))
+
+
+def condition_change_evidence(condition: Condition, attribute: str, quote: str, message: str) -> bool:
+    if quote.strip() == str(condition.value):
+        return False
+    if attribute == 'scope':
+        return any(mention.field.casefold() == condition.field.casefold() and mention.scope == condition.scope
+                   and mention.scope_text and quote.strip() in mention.scope_text
+                   and _value_span(condition, message, mention.value_start) is not None
+                   for mention in _condition_mentions(message, [condition]))
+    if attribute == 'op':
+        comparison = _COMPARISON.fullmatch(quote)
+        return comparison is not None and comparison.lastgroup == condition.op
+    return _unit_matches(condition.unit, quote)
+
+
+def _matched_conditions(plan: QueryPlan, message: str, mentions: list[ConditionMention],
+                        unit_reply: str | None) -> list[ConditionMention | None]:
     if not isinstance(plan.action, SearchAction):
         return []
     available = mentions[:]
     matched = []
+    supplemented = []
     for index, condition in enumerate(plan.action.conditions):
         path = f'conditions[{index}]'
         quotes = [
@@ -182,15 +206,24 @@ def _matched_conditions(plan: QueryPlan, message: str, mentions: list[ConditionM
             ):
                 continue
             span = _value_span(condition, message, mention.value_start)
+            from_reply = span is None and unit_reply is not None and _unit_matches(condition.unit, unit_reply)
+            if from_reply:
+                span = _value_span(condition.model_copy(update={'unit': None}), message, mention.value_start)
             if span is not None and any(start <= span[0] and end >= span[1] for start, end in occurrences):
                 match = mention
                 available.remove(mention)
+                if from_reply:
+                    supplemented.append(index)
                 break
         matched.append(match)
+    if len(supplemented) > 1:
+        for index in supplemented:
+            matched[index] = None
     return matched
 
 
-def condition_errors(plan: QueryPlan, message: str, *, reviewed: bool = False) -> list[str]:
+def condition_errors(plan: QueryPlan, message: str, *, reviewed: bool = False,
+                     unit_reply: str | None = None) -> list[str]:
     action = plan.action
     if isinstance(action, DialogueAction) and (action.tool == 'unsupported' or (reviewed and action.tool == 'clarification')):
         return []
@@ -199,7 +232,7 @@ def condition_errors(plan: QueryPlan, message: str, *, reviewed: bool = False) -
         if any(mention.explicit for mention in mentions) and re.search(r'实验|\bexperiments?\b', message, re.I):
             return ['An explicit experiment condition filter requires experiment_search. Preserve the original condition and any host.']
         return []
-    matched = _matched_conditions(plan, message, mentions)
+    matched = _matched_conditions(plan, message, mentions, unit_reply)
     errors = [
         f'action.conditions[{i}] requires evidence for its paired field, comparison, exact value and any unit or scope.'
         for i, match in enumerate(matched) if match is None
@@ -212,12 +245,12 @@ def condition_errors(plan: QueryPlan, message: str, *, reviewed: bool = False) -
     return errors
 
 
-def normalize_condition_fields(plan: QueryPlan, message: str) -> list[str]:
+def normalize_condition_fields(plan: QueryPlan, message: str, *, unit_reply: str | None = None) -> list[str]:
     """Apply the known alias to the validated, request-owned search plan."""
     if not isinstance(plan.action, SearchAction):
         return []
     mentions = _condition_mentions(message, plan.action.conditions)
-    matches = _matched_conditions(plan, message, mentions)
+    matches = _matched_conditions(plan, message, mentions, unit_reply)
     requested_fields = []
     for condition, mention in zip(plan.action.conditions, matches, strict=True):
         requested_fields.append(mention.requested if mention is not None else condition.field)

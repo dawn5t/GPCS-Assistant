@@ -90,6 +90,42 @@ def test_missing_condition_cannot_execute_host_only_search():
     assert not any('experiment/search' in path for path in reads)
 
 
+def test_unsupported_condition_combination_explains_the_supported_query():
+    reads = []
+
+    def upstream(request):
+        reads.append(request.url.path)
+        return httpx.Response(200, json={'items': []})
+
+    proposal = {'action': {'tool': 'unsupported', 'reason': 'condition_combination'}}
+    with planned_client([proposal], upstream) as client:
+        answer = send(client, '查培养基为“LB”或者宿主是“Host-A”的实验。')
+    assert answer['status'] == 'unsupported'
+    assert '同一条记录' in answer['summary']
+    assert '同时满足' in answer['summary']
+    assert answer['sources'] == []
+    assert all(path == '/api/part/view' for path in reads)
+
+
+def test_temporary_model_error_prompts_retry_without_asking_for_known_fields():
+    def unavailable(request):
+        raise httpx.ReadTimeout('fixture model timeout')
+
+    def upstream(request):
+        assert request.url.path == '/api/part/view'
+        return httpx.Response(200, json={'items': []})
+
+    config = Settings(access_mode='shared', scope_confirmed=True, scope_key='fixture',
+                      gpcs_url='http://fixture', model_url='http://model/v1', model_name='fixture')
+    app = create_app(config, gpcs_transport=httpx.MockTransport(upstream),
+                     model_transport=httpx.MockTransport(unavailable))
+    with TestClient(app) as client:
+        answer = send(client, '元件84的关联实验有哪些？')
+    assert '重试' in answer['summary']
+    assert '实验清单还是' not in answer['summary']
+    assert answer['sources'] == []
+
+
 @pytest.mark.parametrize('message', [
     '列出宿主为 Host-A 且同一记录的培养基为 LB 的实验及来源。',
     '找同一记录里宿主“Host-A”、培养基“LB”的实验。两项都要完全匹配，附来源。',
@@ -937,6 +973,27 @@ def test_raw_records_field_requirement_is_executable_and_pageable():
         answer=send(client,'Show the raw records field of experiment 12. Please answer in English.')
     assert answer['status']=='partial'
     assert answer['visibleFields']['nextCursor']
+
+
+@pytest.mark.parametrize('mention, status', [('A7 run', 'clarification'), ('"A7"', 'answer')])
+def test_raw_records_field_checks_competing_complete_record_ids(mention, status):
+    def upstream(req):
+        if req.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        return httpx.Response(200, json={'ID': 12, 'name': 'E', 'records': [
+            {'ID': 'A7', 'value': 12}, {'ID': 'A7 run', 'value': 19},
+        ]})
+
+    proposal = {'action': {'tool': 'object_details', 'target': {'mode': 'id', 'type': 'experiment', 'id': '12'},
+                           'fields': ['records'], 'recordId': 'A7'}}
+    with planned_client([proposal, proposal], upstream) as client:
+        answer = send(client, f'Show raw records field for record {mention} in experiment 12.')
+    assert answer['status'] == status
+    if status == 'answer':
+        assert [row['ID'] for row in answer['visibleFields']['fields'][0]['value']] == ['A7']
+    else:
+        assert answer['visibleFields'] is None
+        assert answer['sources'] == []
 
 
 def test_experiment_id_followed_by_registration_verb_is_not_rejected():
