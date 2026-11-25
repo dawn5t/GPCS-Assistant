@@ -74,6 +74,8 @@ def scoped_rows(req, state):
      'context', ['3'], ['direct-records', 'context-records'], ['context-records']),
     ('List the experiments for part 58, with experiment IDs and sources.',
      'all', ['1', '3', '5'], ['direct-records'], ['direct-records', 'context-records']),
+    ('元件ID58在哪个实验里用过？',
+     'all', ['1', '3', '5'], ['direct-records'], ['direct-records', 'context-records']),
     ('只列元件 58 的「直接关联」实验，给出编号和来源。',
      'direct', ['1', '5'], ['direct-records', 'context-records'], ['direct-records']),
     ('List only the "context-associated" experiments for part 58.',

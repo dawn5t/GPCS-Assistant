@@ -18,17 +18,19 @@ QUOTED_NAME = re.compile(
 _FORMAT_EXAMPLE = re.compile(r'格式示例|\bformat(?:ting)?\s+examples?\b', re.I)
 _EXAMPLE_END = re.compile(r'[。？！；?!;\r\n]|\.(?=\s|$)')
 
-NUMBER_LABEL = r'(?:编号|\bID\b|\bno\.)\s*(?:为|\bis\b|[:=])?\s*'
+_NUMBER_LABEL_SUFFIX = r'\s*(?:为|\bis\b|[:=])?\s*'
 
 ID_END = r'(?![0-9A-Za-z_×+\-/]|\.[0-9])'
 
 FORWARD_ID = re.compile(
-    rf'(?P<kind>{ENTITY})\s*:?\s*(?:(?P<label>(?:的\s*|with\s+)?{NUMBER_LABEL})|(?P<hash>#)\s*)?'
+    rf'(?P<kind>{ENTITY})\s*:?\s*(?:'
+    rf'(?P<label>(?:的\s*|with\s+)?(?:编号|ID|\bno\.){_NUMBER_LABEL_SUFFIX})|(?P<hash>#)\s*)?'
     rf'(?P<id>[0-9]+){ID_END}', re.I,
 )
 
 REVERSE_ID = re.compile(
-    rf'{NUMBER_LABEL}#?\s*(?P<id>[0-9]+){ID_END}\s*(?:号?的|号|of\s+|for\s+)?\s*(?P<kind>{ENTITY})', re.I,
+    rf'(?:编号|\bID\b|\bno\.){_NUMBER_LABEL_SUFFIX}#?\s*(?P<id>[0-9]+){ID_END}'
+    rf'\s*(?:号?的|号|of\s+|for\s+)?\s*(?P<kind>{ENTITY})', re.I,
 )
 
 _RECORD_NOUN = r'(?:测量)?记录|\b(?:measurement\s+)?record\b'
