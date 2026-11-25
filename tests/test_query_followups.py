@@ -276,6 +276,51 @@ def test_untyped_missing_target_gets_a_localized_actionable_question():
     assert answer['sources'] == []
 
 
+@pytest.mark.parametrize('model_scope, continuation', [('page', 'new'), ('previous', 'revision')])
+@pytest.mark.parametrize('pronoun', ['它', '这个元件'])
+def test_ambiguous_page_and_previous_object_asks_and_resumes_selection(model_scope, continuation, pronoun):
+    retrieved = []
+
+    def upstream(request):
+        if request.url.path.endswith('/experiments'):
+            retrieved.append(request.url.path)
+        return part_and_experiment(request)
+
+    original = '元件 84 在哪里用过？'
+    unclear = f'用表格列出{pronoun}关联的实验编号和来源。'
+
+    def scoped(reference, followup):
+        return {'continuation': followup, 'action': {'tool': 'part_experiments', 'target': {
+            'mode': 'reference', 'type': 'part', 'reference': reference}}}
+
+    ambiguous = scoped(model_scope, continuation)
+    ambiguous['presentation'] = {'format': 'table', 'columns': ['experimentId', 'source']}
+    ambiguous['requirements'] = [{'role': 'presentation', 'path': 'presentation', 'quote': '用表格'}]
+    revision = scoped('previous', 'revision')
+    revision['action']['relationshipKinds'] = ['direct-records']
+    proposals = {original: part_plan('84'), unclear: ambiguous,
+                 '刚才那个': scoped('previous', 'clarification'),
+                 '列出当前元件的关联实验。': [scoped('previous', 'new'), scoped('page', 'new')],
+                 '刚才那个，只看直接关联。': revision}
+    page = {'pageObject': {'type': 'part', 'id': '85'}}
+    with scenario_client(proposals, upstream) as client:
+        client.get('/assistant/capabilities')
+        first = ask(client, 'initial', original, **page)
+        waiting = ask(client, 'ambiguous', unclear, first, **page)
+        assert waiting['status'] == 'clarification'
+        assert '84' in waiting['summary'] and '85' in waiting['summary'] and waiting['sources'] == []
+        previous = ask(client, 'previous', '刚才那个', waiting, **page)
+        assert previous['sources'][0]['sourceId'] == 'part:84'
+        assert previous['display']['format'] == 'table'
+        assert previous['display']['columns'] == ['experimentId', 'source']
+        narrower = ask(client, 'narrower', '刚才那个，只看直接关联。', previous, **page)
+        assert narrower['sources'][0]['sourceId'] == 'part:84'
+        assert narrower['appliedQuery']['relationshipKinds'] == ['direct-records']
+        current = ask(client, 'current', '列出当前元件的关联实验。', narrower, **page)
+        assert current['sources'][0]['sourceId'] == 'part:85'
+    assert retrieved == ['/api/part/84/experiments'] * 3 + ['/api/part/85/experiments']
+
+
 @pytest.mark.parametrize('switch_before_choice', [False, True])
 def test_missing_experiment_name_and_candidate_keep_the_record_identity(switch_before_choice):
     details = []

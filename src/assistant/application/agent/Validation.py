@@ -3,7 +3,7 @@ import re
 from decimal import Decimal, InvalidOperation
 from assistant.application.Query import ObjectAction, SearchAction, MethodAction, CatalogAction, DialogueAction, QueryPlan
 from assistant.application.agent.QueryIntent import (
-    QUOTED_NAME, numbered_mentions, has_named_target, record_reference_matches, typed_reference,
+    QUOTED_NAME, explicit_context_scope, numbered_mentions, has_named_target, record_reference_matches, typed_reference,
     without_format_examples,
 )
 from assistant.application.agent.ConditionFields import condition_errors, previous_condition
@@ -172,8 +172,12 @@ def validate_plan(plan: QueryPlan, message: str, *, reviewed: bool = False,
         if mentions and target.mode=='reference': errors.append('Use the explicit typed object identifier rather than a page reference.')
         if target.mode=='reference' and has_named_target(message): errors.append('The question explicitly names an object. Use that literal name with target mode=name, not the page or previous object.')
         reference = typed_reference(message)
-        if reference and not mentions and not has_named_target(message) and (target.mode != 'reference' or target.type != reference.type):
-            errors.append('Use reference mode and the object type from the requested demonstrative. Do not invent an object name.')
+        scope = explicit_context_scope(message)
+        if (reference or scope) and not mentions and not has_named_target(message) and (
+            target.mode != 'reference' or (reference and target.type != reference.type) or
+            (scope and target.reference != scope)
+        ):
+            errors.append('Use the referenced object type and scope explicitly stated by the user.')
         if action.tool=='record_measurements' and target.mode=='name' and target.match!='exact':
             errors.append('Record lookup requires an exact experiment name, ID or reference.')
     if isinstance(action,SearchAction):

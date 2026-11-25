@@ -6,7 +6,7 @@ from assistant.application.Query import DialogueAction, ObjectAction, PlannedQue
 from assistant.application.agent.ConditionFields import FIELD_ALIASES, normalize_condition_fields
 from assistant.application.agent.Followups import remove_search_echoes, revise_query
 from assistant.application.agent.QueryIntent import (
-    ENTITY, ID_WIDTH, QUOTED_NAME, entity_kind, numbered_mentions, typed_reference, without_format_examples,
+    ENTITY, ID_WIDTH, QUOTED_NAME, entity_kind, numbered_mentions, short_context_scope, typed_reference, without_format_examples,
 )
 from assistant.application.agent.Validation import normalize_hosts, validate_plan
 from assistant.application.query.Fields import FIELDS
@@ -14,13 +14,14 @@ from assistant.application.query.Fields import FIELDS
 INSTRUCTION = """
 Interpret the original GPCS question into the supplied typed QueryPlan. Return one JSON object.
 Use continuation="new" for a new request. A new request can still refer to a previous object when explicitly asked.
-Use continuation="clarification" only when the new message fills the pending clarification. Interpret the pending question and the new reply together. Keep that question's object and conditions. If the user changes topic, use "new".
+Use continuation="clarification" only when the new message fills the pending clarification. Interpret the pending question and the new reply together. Keep its conditions, result range and output requirements. If the user changes topic, use "new".
 Use continuation="revision" to edit the last executed query, only if lastQuery exists. Keep its tool. For an object revision use target.reference="previous". For experiment_search supply only newly stated hosts or conditions, not unchanged filters. Copy newly supplied values verbatim. A change of a value keeps its previous comparison, unit and scope unless you cite explicit changes in the corresponding requirements. For new formatting or columns bind the request to presentation or its specific field. The server retains earlier settings that were not changed.
 After a verified host-and-medium search, "培养基换成新值，其他不变" revises only the Medium value. After a part question waiting for result_kind, "实验清单" completes that part's query, even if another part was retrieved previously.
 When validationErrors are provided, first read the original question independently for its target, all filter pairs, comparisons, scopes and presentation. Check for omitted requirements, then repair previousPlan while retaining its valid parameters. Output the complete corrected plan.
 answerLanguage is resolved by the server; preserve it and do not infer a replacement from question language.
 Separate presentation requirements (table, IDs, names, sources, language) from database target and filters.
 Use reference mode for current/this page, previous for the previously queried object. Explicit typed IDs override page context.
+If the page and previous object have different IDs of the requested type, a bare pronoun like "它" or "it" is ambiguous. Ask which object, with missingSlot=target and the relevant missingTarget. Use an explicit page or previous reference when the user identifies which.
 An explicit entity name also overrides page context, even on a different object's detail page. Use mode=name and copy the requested literal name; never replace it with the current page's object.
 Example: pageObject={"type":"part","id":"901"}, question="Which experiments used the current part? List IDs and sources."
 action={"tool":"part_experiments","target":{"mode":"reference","reference":"page","type":"part"}}.
@@ -142,6 +143,13 @@ async def plan(model, message, current, previous=None, *, language=None,
                         if (not isinstance(action, ObjectAction) or action.tool != pending.plan.action.tool
                                 or action.recordId != pending.plan.action.recordId):
                             errors.append('Keep the original pending tool and full record identifier.')
+                        elif supplied_target or short_context_scope(message):
+                            retained = pending.plan.action
+                            action.fields = retained.fields.copy()
+                            action.relationshipKinds = retained.relationshipKinds.copy()
+                            action.segment = retained.segment
+                            action.content = retained.content
+                            proposal.presentation = pending.plan.presentation.model_copy(deep=True)
             elif proposal.continuation == 'revision':
                 reference = typed_reference(message)
                 if pending and (reference is None or reference.reference != 'previous'):

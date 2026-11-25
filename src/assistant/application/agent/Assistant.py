@@ -25,7 +25,8 @@ from assistant.application.query.Measurements import record_measurements
 from assistant.application.query.Pagination import search_pages
 from assistant.application.agent.Summary import summarize
 from assistant.application.agent.QueryIntent import (
-    OVERALL, has_named_target, numbered_mentions, record_operand_texts, typed_reference,
+    OVERALL, QUOTED_NAME, explicit_context_scope, has_named_target, numbered_mentions, record_operand_texts,
+    typed_reference, without_format_examples,
 )
 from assistant.application.query.Fields import visible_fields, method_body_search, catalog_fields
 from assistant.application.query.Methods import method_detail, method_search, experiment_method
@@ -81,6 +82,23 @@ def _missing_target_prompt(question: str, page, session: QueryState, hint: Targe
     if target and not numbered_mentions(question) and not has_named_target(question) and resolve_reference(target, page, session) is None:
         return _target_prompt(target.type)
     return None
+
+
+_UNQUALIFIED_OBJECT = re.compile(r'它|这(?:个|项)|那(?:个|项)|\b(?:it|this|that)\b', re.I)
+
+
+def _competing_objects(question: str, kind: TargetKind | None,
+                       page: SessionObject | None, current: SessionObject | None) -> bool:
+    return bool(page and current and page['type'] == current['type'] and page['id'] != current['id']
+                and (kind is None or kind == page['type']) and not numbered_mentions(question)
+                and not has_named_target(question) and explicit_context_scope(question) is None)
+
+
+def _ask_which_object(result, session: QueryState, page: SessionObject, question: str,
+                      plan: QueryPlan | None = None) -> None:
+    session.clarification = PendingClarification(question[:2000], 'target', page['type'], page, plan)
+    result.update(status='clarification', summary=text(result['answerLanguage'], 'target_page_or_previous',
+                  page_id=page['id'], previous_id=session.current['id']))
 
 
 async def _checked_detail(gpcs: GPCS, obj: SessionObject):
@@ -180,6 +198,15 @@ class Assistant:
                 session.pending = None
                 session.pending_page = None
                 session.clarification = None
+            if isinstance(proposal.action, ObjectAction):
+                deciding = body.message if proposal.continuation == 'revision' else question
+                wording = QUOTED_NAME.sub(' ', without_format_examples(deciding))
+                target = proposal.action.target
+                relative = (target.mode == 'reference' or proposal.continuation == 'revision')
+                if ((target.reference == 'demonstrative' or (relative and _UNQUALIFIED_OBJECT.search(wording)))
+                        and _competing_objects(deciding, proposal.action.target.type, page, session.current)):
+                    _ask_which_object(result, session, page, deciding, proposal)
+                    return result
         action=proposal.action
         columns=proposal.presentation.columns
         result['display']=dict(format=proposal.presentation.format,columns=columns,
@@ -193,6 +220,9 @@ class Assistant:
             if action.tool == 'clarification':
                 result.update(status='clarification', summary=text(options.language, 'target'))
                 missing = action.missingSlot or ('target' if action.missingTarget else None)
+                if missing == 'target' and _competing_objects(question, action.missingTarget, page, session.current):
+                    _ask_which_object(result, session, page, question)
+                    return result
                 if missing:
                     session.clarification = PendingClarification(question[:2000], missing, action.missingTarget, page)
                 prompt = _missing_target_prompt(question, page, session, action.missingTarget)
@@ -256,7 +286,7 @@ class Assistant:
             return result
         target=action.target
         reference = typed_reference(question) if target.mode == 'reference' else None
-        if reference and reference.type == target.type:
+        if reference and reference.type == target.type and explicit_context_scope(question) is None:
             target = reference
         obj=selected_obj if body.selection else resolve_reference(target,page,session)
         if target.mode=='name' and not body.selection:

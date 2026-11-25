@@ -742,7 +742,7 @@ def test_demonstrative_experiment_clarifies_when_page_and_previous_disagree():
             conversationId=first['conversationId'])).json()
     assert first['sources'][0]['sourceId'] == 'experiment:3'
     assert second['status'] == 'clarification'
-    assert '实验编号或名称' in second['summary']
+    assert '编号 4' in second['summary'] and '编号 3' in second['summary']
     assert second['sources'] == []
     assert third['sources'][0]['sourceId'] == 'experiment:4'
     assert [path for path in reads if '/detail/' in path] == ['/api/experiment/detail/3', '/api/experiment/detail/4']

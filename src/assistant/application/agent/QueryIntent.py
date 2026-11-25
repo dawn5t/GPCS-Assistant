@@ -188,3 +188,21 @@ def typed_reference(question: str) -> Target | None:
         if match:
             return Target(mode='reference', type=entity_kind(match['kind'] or match['english']), reference=reference)
     return None
+
+
+def short_context_scope(fragment: str) -> str | None:
+    reply = fragment.strip(' \t.。!！?？').casefold()
+    if reply in ('当前页', '当前页面', '本页', 'current page', 'this page'):
+        return 'page'
+    if reply in ('刚才那个', '刚才查的', '上一轮', 'previous one', 'the previous one'):
+        return 'previous'
+    return None
+
+
+def explicit_context_scope(question: str) -> str | None:
+    target = typed_reference(question)
+    if target and target.reference in ('page', 'previous'):
+        return target.reference
+    last_line = question.split('\n')[-1]
+    first_clause = re.split(r'[,，。；;]', last_line, maxsplit=1)[0]
+    return short_context_scope(first_clause)
