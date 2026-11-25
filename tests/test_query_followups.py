@@ -1,0 +1,218 @@
+import json
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from assistant.App import create_app
+from assistant.Settings import Settings
+from assistant.application.agent.Assistant import Assistant
+
+
+def scenario_client(proposals, upstream, **options):
+    def model(request):
+        payload = json.loads(json.loads(request.content)['messages'][-1]['content'])
+        proposal = proposals[payload['message']]
+        if isinstance(proposal, list):
+            proposal = proposal[1 if payload.get('validationErrors') else 0]
+        return httpx.Response(200, json={'choices': [
+            {'message': {'content': json.dumps(proposal)}, 'finish_reason': 'stop'},
+        ]})
+
+    config = Settings(access_mode='shared', scope_confirmed=True, scope_key='fixture',
+                      gpcs_url='http://fixture', model_url='http://model/v1', model_name='fixture')
+    return TestClient(create_app(config, gpcs_transport=httpx.MockTransport(upstream),
+                                 model_transport=httpx.MockTransport(model)), **options)
+
+
+def ask(client, request_id, message, prior=None, **fields):
+    request = dict(requestId=request_id, scopeKey='fixture', locale='zh', message=message, **fields)
+    if prior is not None:
+        request['conversationId'] = prior['conversationId']
+    response = client.post('/assistant/query', json=request)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def part_plan(identity, **fields):
+    return {'action': {'tool': 'part_experiments', 'target': {'mode': 'id', 'type': 'part', 'id': identity}},
+            **fields}
+
+
+def part_and_experiment(request):
+    path = request.url.path
+    if path == '/api/part/view':
+        return httpx.Response(200, json={'items': []})
+    if '/api/part/detail/' in path:
+        identity = int(path.rsplit('/', 1)[-1])
+        return httpx.Response(200, json={'ID': identity, 'name': f'part {identity}'})
+    if path.endswith('/experiments'):
+        part = int(path.split('/')[-2])
+        row = dict(experimentId=part + 1, name='Fixture experiment', relation='direct',
+                   methodId=None, methodName=None, methodState='unregistered', methodSourceState='null',
+                   evidence=dict(recordId='r1', recordIndex=0, contextId=None), missing=[])
+        return httpx.Response(200, json=dict(partId=part, generation='g1', items=[row], total=1,
+            counts=dict(directExperiments=1, contextExperiments=0, allExperiments=1),
+            partial=False, hasMore=False, nextCursor=None))
+    raise AssertionError(path)
+
+
+def test_short_clarification_continues_the_pending_part_and_not_the_previous_one():
+    queries = []
+
+    def upstream(request):
+        if request.url.path.endswith('/experiments'):
+            queries.append(request.url.path)
+        return part_and_experiment(request)
+
+    first = '列出元件 58 的关联实验。'
+    ambiguous = '我想看元件 84 的关联数据。'
+    clarification = {'action': {'tool': 'clarification', 'missingSlot': 'result_kind',
+                                'reason': '要看实验清单，还是逐条测量记录？'}}
+    proposals = {first: part_plan('58'), ambiguous: clarification,
+                 '实验清单': part_plan('84', continuation='clarification')}
+    with scenario_client(proposals, upstream) as client:
+        client.get('/assistant/capabilities')
+        a = ask(client, 'first', first)
+        b = ask(client, 'pending', ambiguous, a)
+        resolved = ask(client, 'follow-up', '实验清单', b)
+    assert a['status'] == 'answer'
+    assert b['status'] == 'clarification'
+    assert '实验清单' in b['summary']
+    assert resolved['status'] == 'answer'
+    assert [source['sourceId'] for source in resolved['sources']] == ['part:84', 'experiment:85']
+    assert queries == ['/api/part/58/experiments', '/api/part/84/experiments']
+
+
+@pytest.mark.parametrize('continuation, echoes', [('revision', False), ('revision', True), ('new', False)])
+def test_change_of_one_condition_keeps_the_other_verified_filters(continuation, echoes):
+    queries = []
+
+    def upstream(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        assert request.url.path == '/api/experiment/search'
+        queries.append((request.url.params.get_list('host'),
+                        [json.loads(value) for value in request.url.params.get_list('condition')]))
+        fields = [{'field': item['field'], 'state': 'present'} for item in queries[-1][1]]
+        return httpx.Response(200, json={'items': [], 'total': 0, 'hasMore': False,
+                                        'nextCursor': None, 'generation': 'g1', 'conditionFieldChecks': fields})
+
+    first = '查宿主为 Host-A、培养基为 Before、记录条件 BatchCode = X 的实验。'
+    followup = '培养基改成“After”，其他照旧。'
+    medium = {'field': 'Medium', 'op': 'eq', 'value': 'Before'}
+    batch = {'field': 'BatchCode', 'op': 'eq', 'value': 'X'}
+    initial = {'action': {'tool': 'experiment_search', 'hosts': [{'value': 'Host-A'}],
+                          'conditions': [medium, batch]},
+               'requirements': [{'role': 'filter', 'path': f'action.{path}', 'quote': quote}
+                                for path, quote in (('hosts[0].value', 'Host-A'),
+                                                    ('conditions[0].value', 'Before'), ('conditions[1].value', 'X'))]}
+    changed = {'action': {'tool': 'experiment_search', 'conditions': [dict(medium, value='After')]},
+               'requirements': [{'role': 'filter', 'path': 'action.conditions[0].value', 'quote': 'After'}],
+               'continuation': continuation}
+    if echoes:
+        changed['action']['hosts'] = [{'value': 'Host-A'}]
+        changed['requirements'].append({'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'Host-A'})
+    with scenario_client({first: initial, followup: changed}, upstream) as client:
+        client.get('/assistant/capabilities')
+        before = ask(client, 'first', first)
+        after = ask(client, 'changed', followup, before)
+    assert before['status'] == 'empty'
+    actual = [(hosts, [(value['field'], value['value']) for value in conditions]) for hosts, conditions in queries]
+    assert actual[0] == (['Host-A'], [('Medium', 'Before'), ('BatchCode', 'X')])
+    if continuation == 'revision':
+        assert after['status'] == 'empty'
+        assert actual[1:] == [(['Host-A'], [('Medium', 'After'), ('BatchCode', 'X')])]
+    else:
+        assert after['status'] == 'clarification'
+        assert actual[1:] == []
+
+
+@pytest.mark.parametrize('switch_before_choice', [False, True])
+def test_missing_experiment_name_and_candidate_keep_the_record_identity(switch_before_choice):
+    details = []
+
+    def upstream(request):
+        path = request.url.path
+        if path == '/api/experiment/view':
+            return httpx.Response(200, json={'items': [{'ID': 12, 'name': 'Run alpha'}, {'ID': 13, 'name': 'Run alpha'}]})
+        if '/api/experiment/detail/' in path:
+            details.append(path)
+            identity = int(path.rsplit('/', 1)[-1])
+            return httpx.Response(200, json={'ID': identity, 'name': 'Run alpha', 'records': [
+                {'ID': '1_2', 'name': 'Saved value', 'value': identity, 'unit': ''},
+            ]})
+        return part_and_experiment(request)
+
+    first = '记录 1_2 测了啥？'
+    name = '实验「Run alpha」'
+    new = '列出元件 58 的关联实验。'
+    proposals = {
+        first: {'action': {'tool': 'record_measurements', 'target': {
+            'mode': 'reference', 'type': 'experiment', 'reference': 'demonstrative'}, 'recordId': '1_2'}},
+        name: [{'action': {'tool': 'object_details', 'target': {
+            'mode': 'name', 'type': 'experiment', 'value': 'Run alpha'}, 'fields': ['ID']}},
+            {'continuation': 'clarification', 'action': {'tool': 'record_measurements', 'target': {
+                'mode': 'name', 'type': 'experiment', 'value': 'Run alpha'}, 'recordId': '1_2'}}],
+        new: part_plan('58'),
+    }
+    with scenario_client(proposals, upstream) as client:
+        client.get('/assistant/capabilities')
+        question = ask(client, 'record', first)
+        candidates = ask(client, 'name', name, question)
+        assert candidates['status'] == 'clarification'
+        assert candidates['facts'] == []
+        assert details == ['/api/experiment/detail/12', '/api/experiment/detail/13']
+        details.clear()
+        choice = next(item for item in candidates['candidates'] if item['id'] == '13')
+        if switch_before_choice:
+            assert ask(client, 'switch', new, candidates)['status'] == 'answer'
+        response = client.post('/assistant/query', json=dict(
+            requestId='select', scopeKey='fixture', message='选择实验',
+            conversationId=candidates['conversationId'], selection={'candidateId': choice['candidateId']}))
+    if switch_before_choice:
+        assert response.status_code == 422
+        assert details == []
+    else:
+        assert response.json()['status'] == 'answer'
+        assert [(item['experimentId'], item['recordId'], item['value']) for item in response.json()['facts']] == [
+            ('13', '1_2', 13)]
+        assert details == ['/api/experiment/detail/13']
+
+
+@pytest.mark.parametrize('failure, http_status', [('projection', 500), ('timeout', 504)])
+def test_failed_turn_does_not_replace_the_previous_query(monkeypatch, failure, http_status):
+    paths = []
+    first = '列出元件 58 的关联实验。'
+    different = '列出元件 84 的关联实验。'
+    followup = '只看直接关联。'
+    original = Assistant.execute
+
+    async def with_failure(self, body, cid, session, **options):
+        answer = await original(self, body, cid, session, **options)
+        if body.message == different:
+            if failure == 'timeout':
+                raise TimeoutError
+            answer['status'] = 'invalid_projection'
+        return answer
+
+    def upstream(request):
+        if request.url.path.endswith('/experiments'):
+            paths.append((request.url.path, request.url.params['relation']))
+        return part_and_experiment(request)
+
+    monkeypatch.setattr(Assistant, 'execute', with_failure)
+    revision = {'continuation': 'revision', 'action': {'tool': 'part_experiments', 'target': {
+        'mode': 'reference', 'type': 'part', 'reference': 'previous'}, 'relationshipKinds': ['direct-records']}}
+    with scenario_client({first: part_plan('58'), different: part_plan('84'), followup: revision},
+                         upstream, raise_server_exceptions=False) as client:
+        client.get('/assistant/capabilities')
+        initial = ask(client, 'first', first)
+        failed = client.post('/assistant/query', json={'requestId': 'different', 'scopeKey': 'fixture',
+            'message': different, 'conversationId': initial['conversationId']})
+        assert failed.status_code == http_status
+        narrowed = ask(client, 'follow-up', followup, initial)
+    assert narrowed['status'] == 'answer'
+    assert narrowed['partExperiments']['partId'] == '58'
+    assert paths == [('/api/part/58/experiments', 'all'), ('/api/part/84/experiments', 'all'),
+                     ('/api/part/58/experiments', 'direct')]

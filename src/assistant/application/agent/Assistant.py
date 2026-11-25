@@ -10,13 +10,12 @@ from uuid import uuid4
 from assistant.contracts.Failure import Failure
 from assistant.application.Reply import QueryError, ReplyOptions, reply_options, text, error_message
 from assistant.contracts.Contracts import ObjectRef
-from assistant.application.Conversation import PendingChoice, Session, SessionObject
+from assistant.application.Conversation import PendingChoice, PendingClarification, QueryState, SessionObject
 from assistant.infrastructure.GPCSClient import CatalogMatch, GPCS
 from assistant.infrastructure.ModelClient import Model
 from assistant.application.agent.Planning import plan
-from assistant.application.agent.ConditionFields import normalize_condition_fields
 from assistant.application.agent.AssociationIntent import association_intent
-from assistant.application.Query import ObjectAction, SearchAction, MethodAction, CatalogAction, DialogueAction, Target, TargetKind
+from assistant.application.Query import ObjectAction, SearchAction, MethodAction, CatalogAction, DialogueAction, PlannedQuery, QueryPlan, Target, TargetKind
 from assistant.application.agent.Validation import resolve_reference
 from assistant.application.Conversation import PendingQuery
 from assistant.application.Query import ExperimentSearch, SearchCondition, DataIntent, NameRef
@@ -48,7 +47,7 @@ DIALOGUE = {
 
 
 
-def _offer(result, session: Session, question: str, intent: DataIntent, objects: list[SessionObject]) -> None:
+def _offer(result, session: QueryState, question: str, intent: DataIntent, objects: list[SessionObject]) -> None:
     pending = PendingChoice(question, intent, {str(uuid4()): obj for obj in objects})
     pending.reply = ReplyOptions(language=result['answerLanguage'], style=result['responseStyle'],
                                  methodContent=reply_options(question).methodContent)
@@ -75,7 +74,7 @@ def _target_prompt(kind: TargetKind) -> str:
     return 'sample_parent' if kind == 'sample' else f'target_{kind}'
 
 
-def _missing_target_prompt(question: str, page, session: Session, hint: TargetKind | None = None) -> str | None:
+def _missing_target_prompt(question: str, page, session: QueryState, hint: TargetKind | None = None) -> str | None:
     target = typed_reference(question)
     if target is None and hint is not None:
         target = Target(mode='reference', type=hint, reference='demonstrative')
@@ -92,12 +91,29 @@ async def _checked_detail(gpcs: GPCS, obj: SessionObject):
                              sample_id=obj.get('sampleId'))
 
 
+def _remember_query(session: QueryState, result, plan: QueryPlan, question: str,
+                    fields: tuple[str, ...] = (), obj: SessionObject | None = None) -> None:
+    if result['status'] not in ('answer', 'empty', 'partial', 'sources_only'):
+        return
+    if not (result['sources'] or result.get('experimentSearch') is not None):
+        return
+    # Preserve the executed identity and parameters independently of tokens.
+    saved = plan.model_copy(deep=True)
+    if obj is not None and isinstance(saved.action, ObjectAction):
+        if obj['type'] == 'sample' or not (obj['id'].isascii() and obj['id'].isdecimal()):
+            session.last_query = None
+            return
+        saved.action.target = Target(mode='id', type=obj['type'], id=obj['id'])
+        saved.action.chooseRelated = None
+    session.last_query = PlannedQuery(saved, question, fields)
+
+
 class Assistant:
     def __init__(self,config,gpcs_transport=None,model_transport=None):
         self.config,self.gpcs_transport,self.model_transport=config,gpcs_transport,model_transport
         self.gpcs_semaphore=asyncio.Semaphore(config.gpcs_concurrency)
 
-    async def execute(self, body, cid, session: Session, *, gpcs=None):
+    async def execute(self, body, cid, session: QueryState, *, gpcs=None):
         options = reply_options(body.message, body.locale)
         result = empty_result(body,cid)
         result.update(answerLanguage=options.language,responseStyle=options.style)
@@ -109,6 +125,7 @@ class Assistant:
         model = Model(self.config,self.model_transport,gpcs.deadline,request_id=body.requestId)
         pending = session.pending_page
         question = body.message
+        requested_fields = ()
         if body.pageCursor:
             if pending is None or pending.token != body.pageCursor:
                 raise Failure(409,'page_expired','续查已失效，请重新提问。')
@@ -136,14 +153,14 @@ class Assistant:
             options=choice.reply
             result.update(answerLanguage=options.language,responseStyle=options.style)
         else:
-            session.pending=None
-            session.pending_page=None
             dialogue=DIALOGUE.get(body.message.strip().casefold().rstrip('!?！？。.,，;；').strip())
             if dialogue:
                 result.update(status='answer',summary=text(options.language,dialogue)[:self.config.chat_reply_chars])
                 return result
-            proposal=await plan(model,body.message,page,session.current,language=options.language)
-            if proposal is None:
+            clarification = session.clarification
+            prepared = await plan(model, body.message, page, session.current, language=options.language,
+                                  pending=clarification, last=session.last_query)
+            if prepared is None:
                 association = association_intent(question)
                 prompt = _missing_target_prompt(question, page, session)
                 if not prompt and association:
@@ -151,6 +168,13 @@ class Assistant:
                 summary = text(options.language, prompt or 'plan_unverified')
                 result.update(status='clarification',summary=summary)
                 return result
+            proposal, question = prepared.plan, prepared.question
+            requested_fields = prepared.requested_fields
+            if clarification and proposal.continuation == 'clarification':
+                page = (page or clarification.page) if clarification.missing == 'target' else clarification.page
+            session.pending = None
+            session.pending_page = None
+            session.clarification = None
         action=proposal.action
         columns=proposal.presentation.columns
         result['display']=dict(format=proposal.presentation.format,columns=columns,
@@ -159,6 +183,9 @@ class Assistant:
             result.update(status='unsupported' if action.tool=='unsupported' else 'clarification' if action.tool=='clarification' else 'answer',
                           summary=text(options.language,'readonly' if action.tool=='unsupported' else 'target' if action.tool=='clarification' else action.reason if action.reason in ('greeting','thanks','help') else 'help'))
             if action.tool == 'clarification':
+                missing = action.missingSlot or ('target' if action.missingTarget else None)
+                if missing:
+                    session.clarification = PendingClarification(question[:2000], missing, action.missingTarget, page)
                 prompt = _missing_target_prompt(question, page, session, action.missingTarget)
                 association = association_intent(question)
                 if not prompt and association:
@@ -169,7 +196,6 @@ class Assistant:
                     result['summary'] = literal(action.reason[:self.config.chat_reply_chars])
             return result
         if isinstance(action,SearchAction):
-            requested_fields = normalize_condition_fields(proposal, question)
             operators={'eq':'=','contains':'#','gt':'>','gte':'>=','lt':'<','lte':'<='}
             search = ExperimentSearch(
                 hosts=[host.value for host in action.hosts],
@@ -184,9 +210,11 @@ class Assistant:
                 session.pending_page.plan=proposal
                 session.pending_page.reply=options
             self._limit_continuation(session,result)
+            _remember_query(session, result, proposal, question, requested_fields)
             return result
         if isinstance(action,CatalogAction):
             await catalog_fields(gpcs,result,action)
+            _remember_query(session, result, proposal, question)
             return result
         if isinstance(action,MethodAction):
             if action.searchIn=='body':
@@ -206,6 +234,8 @@ class Assistant:
             else:
                 await method_search(gpcs,result,action.term,exact=action.match=='exact')
             self._limit_continuation(session,result)
+            if not body.pageCursor:
+                _remember_query(session, result, proposal, question)
             return result
         target=action.target
         reference = typed_reference(question) if target.mode == 'reference' else None
@@ -226,6 +256,7 @@ class Assistant:
             if obj is None: return result
         if obj is None:
             result.update(status='clarification',summary=text(options.language,_target_prompt(target.type)))
+            session.clarification = PendingClarification(question[:2000], 'target', target.type, page, proposal)
             return result
         if action.chooseRelated:
             await self._offer_related(gpcs,result,session,body.message,action.chooseRelated,obj)
@@ -295,6 +326,8 @@ class Assistant:
         session.pending=None
         session.current,session.page=obj,page
         self._limit_continuation(session,result)
+        if not body.pageCursor:
+            _remember_query(session, result, proposal, question, obj=obj)
         return result
 
     def _limit_continuation(self,session,result):

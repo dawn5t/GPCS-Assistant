@@ -75,10 +75,14 @@ class CatalogAction(QueryValue):
     value: str
     page: int = Field(default=1,ge=1)
 
+MissingSlot = Literal['target', 'result_kind', 'relationship', 'condition', 'unit']
+
+
 class DialogueAction(QueryValue):
     tool: Literal['clarification','conversation','unsupported']
     reason: str = ''
     missingTarget: TargetKind | None = None
+    missingSlot: MissingSlot | None = None
 
 class Presentation(QueryValue):
     language: Literal['zh','en'] | None = None
@@ -102,6 +106,14 @@ class QueryPlan(QueryValue):
     presentation: Presentation = Field(default_factory=Presentation)
     requirements: list[Requirement] = Field(default_factory=list)
     unresolvedRequirements: list[str] = Field(default_factory=list)
+    continuation: Literal['new', 'clarification', 'revision'] = 'new'
+
+
+@dataclass(frozen=True)
+class PlannedQuery:
+    plan: QueryPlan
+    question: str
+    requested_fields: tuple[str, ...] = ()
 
 @dataclass(frozen=True)
 class SearchCondition:

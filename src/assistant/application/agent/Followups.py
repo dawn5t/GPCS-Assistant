@@ -1,0 +1,110 @@
+"""Apply validated changes to the last actual query in this conversation."""
+import re
+from typing import TypeVar
+
+from assistant.application.Query import Condition, Host
+from assistant.application.Query import CatalogAction, MethodAction, ObjectAction, PlannedQuery, QueryPlan, SearchAction
+from assistant.application.agent.AssociationIntent import association_intent
+
+
+Filter = TypeVar('Filter', Host, Condition)
+
+
+def _remove_echoes(plan: QueryPlan, group: str, current: list[Filter], previous: list[Filter],
+                   message: str) -> list[Filter]:
+    pattern = re.compile(rf'(?:action\.)?{group}\[([0-9]+)\](.*)')
+    evidence = set()
+    paths = []
+    for item in plan.requirements:
+        match = pattern.fullmatch(item.path)
+        if match:
+            paths.append((item, int(match[1]), match[2]))
+            if item.role == 'filter' and item.quote and item.quote in message:
+                evidence.add(int(match[1]))
+    retained, indexes = [], {}
+    for index, value in enumerate(current):
+        if value not in previous or index in evidence:
+            indexes[index] = len(retained)
+            retained.append(value)
+    for item, index, suffix in paths:
+        if index in indexes:
+            item.path = f'action.{group}[{indexes[index]}]{suffix}'
+        elif 0 <= index < len(current):
+            plan.requirements.remove(item)
+    return retained
+
+
+def remove_search_echoes(plan: QueryPlan, previous: SearchAction, message: str) -> None:
+    """Copied filters retain their original proof and are not new changes."""
+    action = plan.action
+    if isinstance(action, SearchAction):
+        action.hosts = _remove_echoes(plan, 'hosts', action.hosts, previous.hosts, message)
+        action.conditions = _remove_echoes(plan, 'conditions', action.conditions, previous.conditions, message)
+
+
+def _has_evidence(plan: QueryPlan, role: str, path: str) -> bool:
+    return any(item.role == role and item.path == path for item in plan.requirements)
+
+
+def revise_query(previous: PlannedQuery, change: QueryPlan, message: str,
+                 requested_fields: tuple[str, ...]) -> PlannedQuery:
+    original = previous.plan.action
+    update = change.action
+    if type(original) is not type(update) or original.tool != update.tool:
+        raise ValueError('A revision must use the previous query tool. Use new for a different request.')
+
+    action = original.model_copy(deep=True)
+    fields = list(previous.requested_fields)
+    if isinstance(action, SearchAction) and isinstance(update, SearchAction):
+        if update.hosts:
+            action.hosts = update.hosts
+        for i, (condition, requested) in enumerate(zip(update.conditions, requested_fields, strict=True)):
+            indexes = [index for index, prior in enumerate(action.conditions)
+                       if prior.field.casefold() == condition.field.casefold()]
+            if len(indexes) > 1:
+                indexes = [index for index in indexes if action.conditions[index].scope == condition.scope]
+                if len(indexes) != 1:
+                    raise ValueError('Specify which condition scope to change.')
+            if not indexes:
+                if len(action.conditions) >= 3:
+                    raise ValueError('At most three conditions can be queried together.')
+                action.conditions.append(condition)
+                fields.append(requested)
+                continue
+            index = indexes[0]
+            # An ordinary value change retains the earlier comparison and scope.
+            changes = {'value': condition.value}
+            for key in ('op', 'scope', 'unit'):
+                if _has_evidence(change, 'filter', f'action.conditions[{i}].{key}'):
+                    changes[key] = getattr(condition, key)
+            replacement = action.conditions[index].model_copy(update=changes)
+            if replacement.op not in ('eq', 'contains') and not isinstance(replacement.value, (int, float)):
+                raise ValueError('The retained numeric comparison requires a numeric value.')
+            action.conditions[index] = replacement
+            fields[index] = requested
+        if _has_evidence(change, 'range', 'action.resultRange'):
+            action.resultRange = update.resultRange
+    elif isinstance(action, ObjectAction) and isinstance(update, ObjectAction):
+        if (update.target.type != action.target.type or update.target.mode == 'name'
+                or (update.target.mode == 'id' and update.target.id != action.target.id)
+                or (update.target.mode == 'reference' and update.target.reference != 'previous')):
+            raise ValueError('Keep the verified previous object or start a new query.')
+        relationship = association_intent(message, assumed_part=action.target.type == 'part')
+        if relationship and relationship.explicit_scope:
+            action.relationshipKinds = update.relationshipKinds
+        if update.fields and _has_evidence(change, 'presentation', 'action.fields'):
+            action.fields = update.fields
+        if update.recordId and update.recordId != action.recordId:
+            raise ValueError('A different record is a new query.')
+    elif isinstance(action, MethodAction) and update != original:
+        raise ValueError('A different method search is a new query.')
+    elif isinstance(action, CatalogAction) and update != original:
+        raise ValueError('A different catalog search is a new query.')
+
+    display = previous.plan.presentation.model_copy(deep=True)
+    for name, value in change.presentation.model_dump(exclude_unset=True).items():
+        if (_has_evidence(change, 'presentation', f'presentation.{name}')
+                or _has_evidence(change, 'presentation', 'presentation')):
+            setattr(display, name, value)
+    plan = QueryPlan(action=action, presentation=display, continuation='revision')
+    return PlannedQuery(plan, previous.question, tuple(fields))

@@ -12,7 +12,7 @@ from assistant.application.Access import authorize, capabilities
 from assistant.application.SourceAccess import verify_answers
 from assistant.contracts.Failure import Failure
 from assistant.infrastructure.GPCSClient import GPCS
-from assistant.application.Conversation import Session
+from assistant.application.Conversation import QueryState
 from assistant.application.Reply import reply_options, error_message
 from typing import Literal
 
@@ -132,7 +132,7 @@ def register_routes(app, config, assistant, conversations, history, *, gpcs_tran
             epoch = conversations.authorization_epoch
             await gpcs.probe()
             conversations.verify_authorization(epoch)
-            async def execute(query_body: Query, cid: str, session: Session) -> Answer:
+            async def execute(query_body: Query, cid: str, session: QueryState) -> Answer:
                 return Answer.model_validate(await assistant.execute(query_body, cid, session, gpcs=gpcs))
             async def verify_cached(answer: Answer) -> None:
                 # A public directory can remain readable after one source is revoked.

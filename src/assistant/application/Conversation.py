@@ -1,5 +1,6 @@
 """Single-process bounded sessions and idempotent in-flight tasks."""
 import asyncio
+from copy import deepcopy
 from dataclasses import dataclass, field
 from collections.abc import Awaitable, Callable
 from typing import Literal, NotRequired, TypedDict
@@ -8,7 +9,7 @@ from assistant.infrastructure.History import History
 from assistant.application.Query import DataIntent
 from assistant.application.Query import ExperimentSearch
 from assistant.Settings import Settings
-from assistant.application.Query import QueryPlan
+from assistant.application.Query import MissingSlot, PlannedQuery, QueryPlan, TargetKind
 from assistant.application.query.Associations import AssociationState
 from assistant.application.query.AssociationSummary import SummaryState
 from assistant.application.Reply import Language, ReplyOptions, reply_options, text
@@ -58,6 +59,26 @@ class PendingQuery:
 
 
 
+@dataclass(frozen=True)
+class PendingClarification:
+    question: str
+    missing: MissingSlot
+    target: TargetKind | None = None
+    page: SessionObject | None = None
+    plan: QueryPlan | None = None
+
+
+@dataclass
+class QueryState:
+    pending: PendingChoice | None = None
+    related: list[SessionObject] = field(default_factory=list)
+    current: SessionObject | None = None
+    page: SessionObject | None = None
+    pending_page: PendingPage | PendingQuery | None = None
+    clarification: PendingClarification | None = None
+    last_query: PlannedQuery | None = None
+
+
 @dataclass
 class Session:
     owner: str
@@ -65,12 +86,8 @@ class Session:
     touched: float
     turns: dict[str, tuple[str, asyncio.Task[Answer]]] = field(default_factory=dict)
     expired: set[str] = field(default_factory=set)
-    pending: PendingChoice | None = None
-    related: list[SessionObject] = field(default_factory=list)
-    current: SessionObject | None = None
-    page: SessionObject | None = None
     busy: bool = False
-    pending_page: PendingPage | PendingQuery | None = None
+    query: QueryState = field(default_factory=QueryState)
 
 class Conversations:
     def __init__(self, config: Settings, clock: Callable[[], float], history: History) -> None:
@@ -82,10 +99,11 @@ class Conversations:
     def reply_language(self, owner: str | None, body: Query) -> Language:
         session = self.sessions.get(body.conversationId) if body.conversationId else None
         if session and session.owner == owner and session.scope == body.scopeKey:
-            if body.selection and session.pending and body.selection.candidateId in session.pending.candidates:
-                return session.pending.reply.language
-            if body.pageCursor and session.pending_page and body.pageCursor == session.pending_page.token:
-                return session.pending_page.reply.language
+            query = session.query
+            if body.selection and query.pending and body.selection.candidateId in query.pending.candidates:
+                return query.pending.reply.language
+            if body.pageCursor and query.pending_page and body.pageCursor == query.pending_page.token:
+                return query.pending_page.reply.language
         return reply_options(body.message, body.locale).language
 
     def revoke_all(self) -> None:
@@ -111,7 +129,7 @@ class Conversations:
         self.sessions.pop(cid, None)
         self.initial = {key: value for key, value in self.initial.items() if value != cid}
 
-    async def run(self, owner: str, body: Query, execute: Callable[[Query,str,Session],Awaitable[Answer]], verify_cached: Callable[[Answer],Awaitable[None]]) -> Answer:
+    async def run(self, owner: str, body: Query, execute: Callable[[Query,str,QueryState],Awaitable[Answer]], verify_cached: Callable[[Answer],Awaitable[None]]) -> Answer:
         now = self.clock()
         for cid,s in list(self.sessions.items()):
             if not s.busy and now-s.touched >= self.config.session_ttl:
@@ -154,12 +172,18 @@ class Conversations:
         if len(s.turns)+len(s.expired)>=self.config.conversation_turns:
             raise Failure(409,'conversation_limit','请开始新会话。')
         s.busy = True
+        epoch = self.authorization_epoch
         async def work() -> Answer:
             try:
+                # Copy only query data. The active turn, idempotence state and
+                # history stay owned by the live session.
+                proposed = deepcopy(s.query)
                 async with asyncio.timeout(self.config.turn_timeout_seconds):
-                    answer = await execute(body,cid,s)
+                    answer = await execute(body,cid,proposed)
                 if self.sessions.get(cid) is not s:
                     raise Failure(409,'conversation_expired','会话授权已经失效。')
+                self.verify_authorization(epoch)
+                s.query = proposed
                 try:
                     self.history.append(owner, body, answer)
                 except Failure as exc:
@@ -170,6 +194,8 @@ class Conversations:
                 # The browser waiter can be cancelled while this shielded task continues.
                 if exc.status in (401, 403):
                     self.revoke_all()
+                elif exc.code in ('source_changed', 'search_changed'):
+                    s.query.pending_page = None
                 raise
             except TimeoutError:
                 raise Failure(504,'query_timeout','本轮检索超时。') from None

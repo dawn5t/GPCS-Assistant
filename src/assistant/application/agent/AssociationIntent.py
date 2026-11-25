@@ -64,6 +64,7 @@ class AssociationIntent:
     tool: Literal['part_experiments', 'measurements'] | None
     kinds: tuple[str, ...]
     target_ids: frozenset[str]
+    explicit_scope: bool
     clarification: str | None = None
 
 
@@ -121,7 +122,7 @@ def association_intent(message: str, *, assumed_part: bool = False) -> Associati
     )
     return AssociationIntent(
         'measurements' if records else 'part_experiments' if experiment_list else None,
-        tuple(kind for kind in _KINDS if kind in selected), explicit_ids, issue,
+        tuple(kind for kind in _KINDS if kind in selected), explicit_ids, bool(relation_words), issue,
     )
 
 

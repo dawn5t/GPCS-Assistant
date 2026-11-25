@@ -97,7 +97,9 @@ def filter_evidence(plan, path, value, unit=None, aliases=()):
     return False
 
 
-def validate_plan(plan: QueryPlan, message: str, *, reviewed: bool = False) -> list[str]:
+def validate_plan(plan: QueryPlan, message: str, *, reviewed: bool = False,
+                  previous_action: ObjectAction | SearchAction | MethodAction | CatalogAction | DialogueAction | None = None,
+                  supplied_target: bool = False) -> list[str]:
     errors=condition_errors(plan,message,reviewed=reviewed)
     errors.extend(association_errors(plan, message))
     if plan.unresolvedRequirements and not isinstance(plan.action,DialogueAction):
@@ -114,7 +116,7 @@ def validate_plan(plan: QueryPlan, message: str, *, reviewed: bool = False) -> l
         if target.mode=='id':
             if not target.id or not target.id.isdigit() or int(target.id)<1:
                 errors.append('Target ID must be positive.')
-            if not any(item.id==target.id and item.type==target.type for item, _ in mentions):
+            if not supplied_target and not any(item.id==target.id and item.type==target.type for item, _ in mentions):
                 errors.append('Explicit typed ID must be present in question; page references use reference mode.')
         elif target.mode=='name':
             if not target.value or not literal_entity_name(message,target.value) or re.search(r'请列|附来源|列成表|please list',target.value,re.I):
@@ -126,7 +128,9 @@ def validate_plan(plan: QueryPlan, message: str, *, reviewed: bool = False) -> l
             errors.append('Part measurements require nonempty, distinct relationshipKinds; retain the requested relationship filter.')
         if action.tool in ('record_measurements','experiment_method') and target.type!='experiment': errors.append('Experiment required.')
         if action.tool == 'record_measurements' or action.recordId is not None:
-            if not action.recordId or not record_reference_matches(message, action.recordId, target.id):
+            retained = (isinstance(previous_action, ObjectAction) and previous_action.recordId is not None
+                        and action.recordId in (None, previous_action.recordId))
+            if not retained and (not action.recordId or not record_reference_matches(message, action.recordId, target.id)):
                 errors.append('Copy the full record ID verbatim and use the experiment to which the original question attaches that record.')
         allowed_fields = ('recordId','measurementName','value','unit','source') if action.tool=='record_measurements' else ('ID','name',*FIELDS.get(target.type,{}))
         if action.fields and any(name not in allowed_fields for name in action.fields): errors.append('Unsupported object field. Valid fields for '+target.type+': '+', '.join(allowed_fields)+'.')
@@ -138,7 +142,8 @@ def validate_plan(plan: QueryPlan, message: str, *, reviewed: bool = False) -> l
         if action.tool=='record_measurements' and target.mode=='name' and target.match!='exact':
             errors.append('Record lookup requires an exact experiment name, ID or reference.')
     if isinstance(action,SearchAction):
-        if not action.hosts and not action.conditions: errors.append('At least one filter is required.')
+        previous_search = previous_action if isinstance(previous_action, SearchAction) else None
+        if not (action.hosts or action.conditions or previous_search): errors.append('At least one filter is required.')
         if action.combination!='and' or not action.sameRecord or action.resultKind!='experiments': errors.append('Only AND on the same record returning experiments is supported.')
         for index,host in enumerate(action.hosts):
             aliases=() if re.search(r'标签|label',message,re.I) else SPECIES_ALIASES.get(host.value,())
@@ -148,12 +153,13 @@ def validate_plan(plan: QueryPlan, message: str, *, reviewed: bool = False) -> l
         for condition in action.conditions:
             if condition.op not in ('eq','contains') and not isinstance(condition.value,(float,int)): errors.append('Numeric comparison requires a numeric value.')
             if condition.field.casefold() in ('temperature','time') and isinstance(condition.value,(float,int)) and not condition.unit: errors.append('Specify the unit of a numeric time or temperature filter.')
-        if re.search(r'宿主|host',message,re.I) and not action.hosts: errors.append('The host filter was omitted.')
+        if re.search(r'宿主|host',message,re.I) and not action.hosts and not (previous_search and previous_search.hosts):
+            errors.append('The host filter was omitted.')
     if isinstance(action,MethodAction):
-        if action.term not in message: errors.append('Search term must occur in question.')
+        if action.term not in message and action != previous_action: errors.append('Search term must occur in question.')
         if action.searchIn=='body' and action.match=='exact': errors.append('Exact method-body matching is not supported; ask for clarification rather than changing it to contains.')
     if isinstance(action,CatalogAction):
-        if action.value not in message: errors.append('Catalog value lacks question evidence.')
+        if action.value not in message and action != previous_action: errors.append('Catalog value lacks question evidence.')
         if action.field not in CATALOG_FIELDS[action.kind] or re.search(r'[,=<>@#\x00-\x1f]',action.value): errors.append('Unsupported catalog filter.')
     return errors
 
