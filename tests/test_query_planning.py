@@ -90,7 +90,13 @@ def test_missing_condition_cannot_execute_host_only_search():
     assert not any('experiment/search' in path for path in reads)
 
 
-def test_medium_alias_search_returns_same_record_evidence():
+@pytest.mark.parametrize('message', [
+    '列出宿主为 Host-A 且同一记录的培养基为 LB 的实验及来源。',
+    '找同一记录里宿主“Host-A”、培养基“LB”的实验。两项都要完全匹配，附来源。',
+    '找宿主为 Host-A、培养基 LB 的实验，按同一条记录匹配。',
+    '查宿主为 Host-A、培养基 LB 的实验并把来源列叫做「Reference」。',
+])
+def test_medium_alias_search_returns_same_record_evidence(message):
     captured = []
 
     def upstream(req):
@@ -110,8 +116,8 @@ def test_medium_alias_search_returns_same_record_evidence():
                            'conditions': [{'field': '培养基', 'op': 'eq', 'value': 'LB'}]},
                 'requirements': [{'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'Host-A'},
                                  {'role': 'filter', 'path': 'action.conditions[0].value', 'quote': 'LB'}]}
-    with planned_client([proposal], upstream) as client:
-        answer = send(client, '列出宿主为 Host-A 且同一记录的培养基为 LB 的实验及来源。')
+    with planned_client([proposal, proposal], upstream) as client:
+        answer = send(client, message)
     assert answer['status'] == 'answer'
     assert captured == [(['Host-A'], {'field': 'Medium', 'op': 'eq', 'value': 'LB', 'unit': None, 'scope': 'record'})]
     assert answer['appliedQuery']['conditions'][0]['field'] == 'Medium'
@@ -120,8 +126,104 @@ def test_medium_alias_search_returns_same_record_evidence():
 
 
 @pytest.mark.parametrize('message', [
+    '找同一记录里宿主“Host-A”、培养基“LB”的实验，两项都要匹配。',
+    '找宿主为 Host-A、培养基 LB 的实验，按同一条记录匹配。',
+    '找宿主为 Host-A 的实验，排除培养基 LB 的记录。',
+])
+def test_two_host_only_proposals_cannot_drop_a_spoken_condition(message):
+    searches = []
+
+    def upstream(request):
+        if request.url.path == '/api/experiment/search':
+            searches.append(request.url.params)
+            return httpx.Response(200, json={'items': [], 'total': 0, 'hasMore': False,
+                                            'nextCursor': None, 'generation': 'v1'})
+        return httpx.Response(200, json={'items': []})
+
+    proposal = {'action': {'tool': 'experiment_search', 'hosts': [{'value': 'Host-A'}]},
+                'requirements': [{'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'Host-A'}]}
+    with planned_client([proposal, proposal], upstream) as client:
+        answer = send(client, message)
+    assert answer['status'] == 'clarification'
+    assert answer['appliedQuery'] is None
+    assert not searches
+
+
+def test_excluding_a_condition_cannot_execute_its_positive_form():
+    searches = []
+
+    def upstream(request):
+        if request.url.path == '/api/experiment/search':
+            searches.append(request.url.params)
+            return httpx.Response(200, json={'items': [], 'total': 0, 'hasMore': False,
+                                            'nextCursor': None, 'generation': 'v1',
+                                            'conditionFieldChecks': [{'field': 'Medium', 'state': 'present'}]})
+        return httpx.Response(200, json={'items': []})
+
+    proposal = {'action': {'tool': 'experiment_search', 'hosts': [{'value': 'Host-A'}],
+                           'conditions': [{'field': 'Medium', 'op': 'eq', 'value': 'LB'}]},
+                'requirements': [{'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'Host-A'},
+                                 {'role': 'filter', 'path': 'action.conditions[0].value', 'quote': 'LB'}]}
+    with planned_client([proposal, proposal], upstream) as client:
+        answer = send(client, '找宿主为 Host-A 的实验，排除培养基 LB 的记录。')
+    assert answer['status'] == 'clarification'
+    assert answer['appliedQuery'] is None
+    assert not searches
+
+
+@pytest.mark.parametrize('op, expected', [('eq', 'empty'), ('contains', 'clarification')])
+def test_spoken_changed_condition_preserves_host_and_verifies_zero(op, expected):
+    searches = []
+
+    def upstream(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        assert request.url.path == '/api/experiment/search'
+        searches.append((request.url.params.get_list('host'), json.loads(request.url.params['condition'])))
+        return httpx.Response(200, json={'items': [], 'total': 0, 'hasMore': False, 'nextCursor': None,
+                                        'generation': 'v1', 'conditionFieldChecks': [
+                                            {'field': 'Medium', 'state': 'present'}]})
+
+    proposal = {'action': {'tool': 'experiment_search', 'hosts': [{'value': 'Host-A'}], 'conditions': [
+                    {'field': 'Medium', 'op': op, 'value': 'Not-There'}]},
+                'requirements': [{'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'Host-A'},
+                                 {'role': 'filter', 'path': 'action.conditions[0].value', 'quote': 'Not-There'}]}
+    with planned_client([proposal, proposal], upstream) as client:
+        answer = send(client, '培养基改成“Not-There”，宿主仍严格等于“Host-A”。查同一记录的实验。')
+    assert answer['status'] == expected
+    if expected == 'empty':
+        assert answer['experimentSearch']['coverage']['complete']
+        assert answer['appliedQuery']['conditions'][0]['value'] == 'Not-There'
+        assert searches == [(['Host-A'], {'field': 'Medium', 'op': 'eq', 'value': 'Not-There',
+                                        'unit': None, 'scope': 'record'})]
+    else:
+        assert answer['appliedQuery'] is None
+        assert not searches
+
+
+def test_renaming_a_medium_column_does_not_request_an_experiment_filter():
+    reads = []
+
+    def upstream(request):
+        reads.append(request.url.path)
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        assert request.url.path == '/api/experiment/detail/12'
+        return httpx.Response(200, json={'ID': 12, 'name': 'E12', 'records': []})
+
+    proposal = {'action': {'tool': 'object_details', 'target': {'mode': 'id', 'type': 'experiment', 'id': '12'},
+                           'fields': ['ID']}}
+    with planned_client([proposal, proposal], upstream) as client:
+        answer = send(client, 'Show experiment 12 and name the Medium column "Culture medium".')
+    assert answer['status'] == 'answer'
+    assert [source['sourceId'] for source in answer['sources']] == ['experiment:12']
+    assert '/api/experiment/search' not in reads
+
+
+@pytest.mark.parametrize('message', [
     '只按宿主 Host-A 查询实验。条件格式示例：『培养基』=LB。',
     '只按宿主 Host-A 查询实验。条件格式示例『培养基』=LB。',
+    '找宿主为 Host-A 的实验，表格中把培养基这一列命名为「LB」。',
     'Find experiments by host label Host-A only. Condition format example: "Medium"=LB.',
 ])
 @pytest.mark.parametrize('extra_filter', [False, True])

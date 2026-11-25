@@ -97,8 +97,8 @@ def filter_evidence(plan, path, value, unit=None, aliases=()):
     return False
 
 
-def validate_plan(plan: QueryPlan, message: str) -> list[str]:
-    errors=condition_errors(plan,message)
+def validate_plan(plan: QueryPlan, message: str, *, reviewed: bool = False) -> list[str]:
+    errors=condition_errors(plan,message,reviewed=reviewed)
     errors.extend(association_errors(plan, message))
     if plan.unresolvedRequirements and not isinstance(plan.action,DialogueAction):
         errors.append('Unresolved requirements: ' + '; '.join(plan.unresolvedRequirements))

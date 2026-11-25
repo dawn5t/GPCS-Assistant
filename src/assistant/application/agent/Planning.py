@@ -7,7 +7,7 @@ from assistant.application.query.Fields import FIELDS
 
 INSTRUCTION = """
 Interpret the original GPCS question into the supplied typed QueryPlan. Return one JSON object.
-When validationErrors are provided, repair the invalid parameters of previousPlan while retaining its valid tool and target. Output the complete corrected plan.
+When validationErrors are provided, first read the original question independently for its target, all filter pairs, comparisons, scopes and presentation. Check for omitted requirements, then repair previousPlan while retaining its valid parameters. Output the complete corrected plan.
 answerLanguage is resolved by the server; preserve it and do not infer a replacement from question language.
 Separate presentation requirements (table, IDs, names, sources, language) from database target and filters.
 Use reference mode for current/this page, previous for the previously queried object. Explicit typed IDs override page context.
@@ -40,7 +40,7 @@ Keep every requested output column in presentation.columns, including unavailabl
 For record measurements: recordId,measurementName,value,unit,source. fields in object_details are actual public field names.
 For measurements: experimentId,name,relationshipKinds,recordId,measurementName,value,unit,source.
 publicFields lists valid object_details fields by entity type. A request for the raw records field selects fields=["records"].
-Return requirements with verbatim quote, role and exactly ONE existing parameter path (e.g. action.conditions[0].value). Never join multiple paths with / or commas. Every host and condition MUST have its own filter requirement quoting its exact value, pointing to action.hosts[i].value or action.conditions[i].value. The original question must pair the condition field, comparison, value and any unit in the same expression. Prefer quoting that entire expression, or provide adjacent field/value/unit quotes for the same condition. Unexecutable requirements go in unresolvedRequirements.
+Return requirements with verbatim quote, role and exactly ONE existing parameter path (e.g. action.conditions[0].value). Never join multiple paths with / or commas. Every host and condition MUST have its own filter requirement quoting its exact value, pointing to action.hosts[i].value or action.conditions[i].value. User wording can state a field and its value without a formal comparison, or put the comparison in a separate clause. Interpret the wording and preserve the field, comparison, value, unit and scope. For an unusual comparison phrase also quote the whole condition or bind its wording to action.conditions[i].op. Unexecutable requirements go in unresolvedRequirements.
 For 'which sample?' after experiment measurements use measurements, reference previous experiment and chooseRelated=sample.
 For a list of matching entity names use a name target with match=contains; this yields choices.
 Use clarification when a reference cannot be resolved. If the missing object type is clear, set missingTarget to that type and ask for its ID or name. For missing filters or units use the specific clarification reason. Never invent a name from politeness or output text.
@@ -74,7 +74,7 @@ async def plan(model, message, current, previous=None, *, language=None):
                 start=normalized.find(requirement.quote.translate(delimiters))
                 if start>=0:
                     requirement.quote=message[start:start+len(requirement.quote)]
-            errors=validate_plan(proposal,message)
+            errors=validate_plan(proposal,message,reviewed=attempt>0)
             if not errors:
                 normalize_hosts(proposal,message)
                 return proposal
