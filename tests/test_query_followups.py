@@ -87,6 +87,71 @@ def test_short_clarification_continues_the_pending_part_and_not_the_previous_one
     assert queries == ['/api/part/58/experiments', '/api/part/84/experiments']
 
 
+@pytest.mark.parametrize('followup, evidence, widen_in_repair, relation', [
+    ('Keep the experiments whose records directly cite it.', None, False, 'direct'),
+    ('Keep just experiments that list it under their own components.', 'list it under their own components', False, 'direct'),
+    ('Keep just experiments that list it under their own components.', 'list it under their own components', True, None),
+])
+def test_association_revision_applies_grounded_scope_and_never_widens_it(followup, evidence, widen_in_repair, relation):
+    retrieved = []
+
+    def upstream(request):
+        if request.url.path.endswith('/experiments'):
+            retrieved.append(request.url.params['relation'])
+        return part_and_experiment(request)
+
+    initial = 'List experiments that used part 58.'
+    revision = {'continuation': 'revision', 'action': {
+        'tool': 'part_experiments', 'target': {'mode': 'reference', 'type': 'part', 'reference': 'previous'},
+        'relationshipKinds': ['direct-records'],
+    }}
+    if evidence:
+        revision['requirements'] = [{'quote': evidence, 'role': 'filter', 'path': 'action.relationshipKinds'}]
+    broadened = {'continuation': 'revision', 'action': {
+        **revision['action'], 'relationshipKinds': ['direct-records', 'context-records'],
+    }}
+    repair = broadened if widen_in_repair else revision
+    with scenario_client({initial: part_plan('58'), followup: [revision, repair]}, upstream) as client:
+        client.get('/assistant/capabilities')
+        first = ask(client, 'first', initial)
+        answer = ask(client, 'revise', followup, first)
+    assert first['status'] == 'answer'
+    if relation:
+        assert answer['status'] == 'answer'
+        assert answer['appliedQuery']['relationshipKinds'] == ['direct-records']
+        assert retrieved == ['all', relation]
+    else:
+        assert answer['status'] == 'clarification'
+        assert answer['sources'] == []
+        assert retrieved == ['all']
+
+
+@pytest.mark.parametrize('output_quote', ['experiment IDs', 'their own source links'])
+def test_output_column_quote_cannot_widen_a_verified_association(output_quote):
+    retrieved = []
+
+    def upstream(request):
+        if request.url.path.endswith('/experiments'):
+            retrieved.append(request.url.params['relation'])
+        return part_and_experiment(request)
+
+    initial = 'List the experiments directly associated with part 58.'
+    first = part_plan('58')
+    first['action']['relationshipKinds'] = ['direct-records']
+    followup = 'Put it in a table with experiment IDs and their own source links.'
+    update = {'continuation': 'revision',
+              'action': {'tool': 'part_experiments', 'target': {
+                  'mode': 'reference', 'type': 'part', 'reference': 'previous'}},
+              'requirements': [{'quote': output_quote, 'role': 'filter', 'path': 'action.relationshipKinds'}]}
+    with scenario_client({initial: first, followup: update}, upstream) as client:
+        client.get('/assistant/capabilities')
+        original = ask(client, 'first', initial)
+        answer = ask(client, 'revise', followup, original)
+    assert original['status'] == answer['status'] == 'answer'
+    assert answer['appliedQuery']['relationshipKinds'] == ['direct-records']
+    assert retrieved == ['direct', 'direct']
+
+
 @pytest.mark.parametrize('continuation, echoes', [('revision', False), ('revision', True), ('new', False)])
 def test_change_of_one_condition_keeps_the_other_verified_filters(continuation, echoes):
     queries = []

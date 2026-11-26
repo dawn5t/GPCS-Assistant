@@ -17,16 +17,37 @@ _EXPERIMENT_LIST_FOR_PART = re.compile(
 _DIRECT = re.compile(
     r'直接\s*(?:测量\s*)?(?:关联|引用|使用|出现)|'
     r'\bdirect(?:ly)?[-\s]+(?:associat\w*|relat\w*|referenc\w*|used|link\w*|records?|measurements?)\b|'
-    r'\b(?:referenced|used|linked|associated)\s+directly\b', re.I,
+    r'\b(?:referenced|used|linked|associated)\s+directly\b|'
+    r'\brecords?\s+(?:(?:that|which)\s+)?directly\s+(?:cites?|lists?|names?|mentions?)\b|'
+    r'\bdirectly\s+(?:cites?|names?|mentions?)\s+(?:(?:this|that|the)\s+)?(?:parts?|it)\b', re.I,
 )
 _CONTEXT = re.compile(
     r'(?:(?:经(?:由|过)?|通过|由)\s*)?(?:遗传|生物)?背景\s*(?:关联|联系)|'
-    r'\b(?:via|through)\s+(?:the\s+)?(?:(?:genetic|biological)\s+)?contexts?\b|'
+    r'\b(?:via|through)\s+(?:(?:a|the)\s+)?'
+    r'(?:(?:(?:genetic|biological)\s+)?contexts?|(?:genetic|biological)\s+backgrounds?)\b|'
     r'\b(?:context[-\s]+(?:records?|associat\w*|relat\w*|measurements?)|'
     r'contextually\s+(?:associated|related))\b', re.I,
 )
 _CONTEXT_TERM = r'(?:(?:genetic|biological)[-\s]+)?context(?:ual)?'
 _CONTEXT_TERM_ZH = r'(?:(?:经|通过)\s*)?(?:遗传|生物)?背景'
+_RELATION_LABELS = re.compile(
+    rf'(?:标明|标注|注明|区分|说明)\s*(?:'
+    rf'是否\s*(?:为|属于)?\s*(?:直接(?:测量)?关联|{_CONTEXT_TERM_ZH}(?:关联)?)|'
+    rf'(?:是)?(?:直接(?:关联)?\s*(?:还是|或)\s*{_CONTEXT_TERM_ZH}(?:关联)?|'
+    rf'{_CONTEXT_TERM_ZH}(?:关联)?\s*(?:还是|或)\s*直接(?:关联)?))|'
+    r'\b(?:indicat(?:e|ing)|show(?:ing)?|label(?:ing|ling)?|mark(?:ing)?|tell\s+me)\s+whether\s+'
+    r'(?:(?!\b(?:and|but)\s+(?:only|exclude|keep|include|restrict|limit|return|list)\b)[^,.?!;\r\n])+',
+    re.I,
+)
+_DIRECT_DISPLAY = re.compile(
+    r'直接\s*(?:列出|给出|展示)|\bdirectly\s+(?:list|show|display|give)'
+    r'(?=\s+(?:(?:all|the)\s+)*(?:experiments?|IDs?|sources?|results?|them)\b)', re.I,
+)
+_SCOPE_TERMS = re.compile(
+    r'直接|间接|背景|本身|自身|\b(?:direct(?:ly)?|indirect(?:ly)?|contextual(?:ly)?|'
+    r'(?:genetic|biological)[-\s]+(?:contexts?|backgrounds?)|(?:their|its)\s+own\s+(?:components?|records?))\b', re.I,
+)
+_SCOPE_PATH = re.compile(r'action\.relationshipKinds(?:\[[0-9]+\])?')
 _SHARED_RELATION = re.compile(
     rf'\b(?:direct\s+and\s+{_CONTEXT_TERM}|{_CONTEXT_TERM}\s+and\s+direct)[-\s]+(?:associat\w*|relation\w*|link\w*)\b|'
     rf'(?:直接\s*[和与及、]\s*{_CONTEXT_TERM_ZH}|{_CONTEXT_TERM_ZH}\s*[和与及、]\s*直接)\s*关联',
@@ -68,8 +89,15 @@ class AssociationIntent:
     clarification: str | None = None
 
 
-def _association_text(message: str) -> str:
+def _without_relation_labels(message: str) -> str:
     question = without_format_examples(message)
+    for pattern in (_RELATION_LABELS, _DIRECT_DISPLAY):
+        question = pattern.sub(lambda match: ' ' * len(match[0]), question)
+    return question
+
+
+def _association_text(message: str) -> str:
+    question = _without_relation_labels(message)
 
     def keep_quoted_predicate(quote: re.Match[str]) -> str:
         label = quote[0][1:-1]
@@ -126,26 +154,52 @@ def association_intent(message: str, *, assumed_part: bool = False) -> Associati
     )
 
 
-def association_errors(plan: QueryPlan, message: str) -> list[str]:
+def quoted_relationship_kinds(plan: QueryPlan, message: str) -> tuple[str, ...] | None:
+    """Return a model restriction with a literal quote in the query, independent of display."""
+    action = plan.action
+    if not (isinstance(action, ObjectAction) and action.target.type == 'part'
+            and action.tool in ('part_experiments', 'measurements')):
+        return None
+    question = _association_text(message)
+    if any(item.role == 'filter' and _SCOPE_PATH.fullmatch(item.path)
+           and _SCOPE_TERMS.search(item.quote) and item.quote in question for item in plan.requirements):
+        return tuple(action.relationshipKinds)
+    return None
+
+
+def association_errors(plan: QueryPlan, message: str, *, reviewed: bool = False,
+                       prior: ObjectAction | None = None, before_repair: tuple[str, ...] | None = None) -> list[str]:
     action = plan.action
     if isinstance(action, DialogueAction):
         return []
     part_action = isinstance(action, ObjectAction) and action.target.type == 'part'
     intent = association_intent(message, assumed_part=part_action)
-    if intent is None:
-        return []
-    if intent.clarification == 'association_scope':
-        return ['The original relationship restrictions conflict. Ask which relationship scope to use.']
-    if intent.clarification == 'association_context_measurements':
-        return ['Ask whether to list only-context experiments, read one specified experiment, or read context-associated records.']
-    expected_tool = intent.tool
-    if (expected_tool and action.tool != expected_tool) or not part_action:
-        return [f'The question requires {expected_tool or "a part association query"}. Keep the original part and output columns.']
     errors = []
-    if expected_tool == 'part_experiments' and set(plan.presentation.columns) & {'recordId', 'measurementName', 'value', 'unit'}:
-        errors.append('The original request is an experiment list. Keep only the requested list columns.')
-    if intent.target_ids and (len(intent.target_ids) != 1 or action.target.id not in intent.target_ids):
-        errors.append('Use the explicit part ID from the association request, not a part mentioned outside that request.')
-    if len(set(action.relationshipKinds)) == len(action.relationshipKinds) and set(action.relationshipKinds) != set(intent.kinds):
-        errors.append('The original association question requires action.relationshipKinds=' + ', '.join(intent.kinds) + '.')
+    if intent:
+        if intent.clarification == 'association_scope':
+            return ['The original relationship restrictions conflict. Ask which relationship scope to use.']
+        if intent.clarification == 'association_context_measurements':
+            return ['Ask whether to list only-context experiments, read one specified experiment, or read context-associated records.']
+        if (intent.tool and action.tool != intent.tool) or not part_action:
+            return [f'The question requires {intent.tool or "a part association query"}. Keep the original part and output columns.']
+        if intent.tool == 'part_experiments' and set(plan.presentation.columns) & {'recordId', 'measurementName', 'value', 'unit'}:
+            errors.append('The original request is an experiment list. Keep only the requested list columns.')
+        if intent.target_ids and (len(intent.target_ids) != 1 or action.target.id not in intent.target_ids):
+            errors.append('Use the explicit part ID from the association request, not a part mentioned outside that request.')
+        if intent.explicit_scope:
+            selected = set(action.relationshipKinds)
+            if len(selected) == len(action.relationshipKinds) and selected != set(intent.kinds):
+                errors.append('Keep action.relationshipKinds=' + ', '.join(intent.kinds) + ' as stated in the question.')
+            return errors
+    if part_action and action.tool in ('part_experiments', 'measurements'):
+        selected = set(action.relationshipKinds)
+        if len(selected) != len(action.relationshipKinds):
+            return errors
+        quoted = quoted_relationship_kinds(plan, message)
+        if before_repair and selected != set(before_repair):
+            errors.append('The quoted relationship restriction changed during repair. Keep the confirmed scope or ask one question.')
+        if quoted and not reviewed:
+            errors.append('Independently verify the quoted relationship scope against the question and retain it if confirmed.')
+        elif len(selected) == 1 and not quoted and not (prior and selected == set(prior.relationshipKinds)):
+            errors.append('Quote the requested relationship restriction as a filter. Use both kinds only for an unrestricted query.')
     return errors

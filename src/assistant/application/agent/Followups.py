@@ -4,7 +4,7 @@ from typing import TypeVar
 
 from assistant.application.Query import Condition, Host
 from assistant.application.Query import CatalogAction, MethodAction, ObjectAction, PlannedQuery, QueryPlan, SearchAction
-from assistant.application.agent.AssociationIntent import association_intent
+from assistant.application.agent.AssociationIntent import association_intent, quoted_relationship_kinds
 from assistant.application.agent.ConditionFields import condition_change_evidence
 from assistant.application.agent.Validation import SPECIES_ALIASES, host_change_operands, host_label_in
 
@@ -107,8 +107,8 @@ def revise_query(previous: PlannedQuery, change: QueryPlan, message: str,
                 or (update.target.mode == 'reference' and update.target.reference != 'previous')):
             raise ValueError('Keep the verified previous object or start a new query.')
         relationship = association_intent(message, assumed_part=action.target.type == 'part')
-        if relationship and relationship.explicit_scope:
-            action.relationshipKinds = update.relationshipKinds
+        if (relationship and relationship.explicit_scope) or quoted_relationship_kinds(change, message):
+            action.relationshipKinds = update.relationshipKinds.copy()
         if update.fields and _has_evidence(change, 'presentation', 'action.fields'):
             action.fields = update.fields
         if update.recordId and update.recordId != action.recordId:

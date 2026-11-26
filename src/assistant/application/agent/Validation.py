@@ -133,10 +133,13 @@ def filter_evidence(plan, path, value, unit=None, aliases=(), *, within=None):
 
 def validate_plan(plan: QueryPlan, message: str, *, reviewed: bool = False,
                   previous_action: ObjectAction | SearchAction | MethodAction | CatalogAction | DialogueAction | None = None,
-                  supplied_target: bool = False, unit_reply: str | None = None) -> list[str]:
+                  supplied_target: bool = False, unit_reply: str | None = None,
+                  earlier_scope: tuple[str, ...] | None = None) -> list[str]:
     previous_search = previous_action if isinstance(previous_action, SearchAction) else None
     errors=condition_errors(plan,message,reviewed=reviewed,unit_reply=unit_reply,previous=previous_search)
-    errors.extend(association_errors(plan, message))
+    previous_object = previous_action if isinstance(previous_action, ObjectAction) else None
+    errors.extend(association_errors(plan, message, reviewed=reviewed, prior=previous_object,
+                                     before_repair=earlier_scope))
     if plan.unresolvedRequirements and not isinstance(plan.action,DialogueAction):
         errors.append('Unresolved requirements: ' + '; '.join(plan.unresolvedRequirements))
     for requirement in plan.requirements:

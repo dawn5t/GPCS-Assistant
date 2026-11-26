@@ -144,8 +144,8 @@ def test_part_association_with_measurement_columns_reads_facts_on_first_question
 
 
 @pytest.mark.parametrize('kind,value',[('direct-records',11),('context-records',22)])
-@pytest.mark.parametrize('chinese',[False,True])
-def test_part_measurement_relation_filter_survives_tool_repair(kind,value,chinese):
+@pytest.mark.parametrize('wording',['codes','chinese','spoken'])
+def test_part_measurement_relation_filter_survives_tool_repair(kind,value,wording):
     reads=[]
     plans=[]
     relation='直接测量关联实验' if kind=='direct-records' else '经遗传背景关联实验'
@@ -165,13 +165,20 @@ def test_part_measurement_relation_filter_survives_tool_repair(kind,value,chines
     def model(req):
         plans.append(json.loads(req.content))
         proposal={'action':{'tool':'part_experiments' if len(plans)==1 else 'measurements','target':{'mode':'id','type':'part','id':'12'},'relationshipKinds':[kind]},'presentation':{'columns':['experimentId','measurementName','value','unit','source']}}
-        if chinese:
+        if wording == 'chinese':
             proposal['requirements']=[{'quote':'元件12','role':'target','path':'action.target.id'},{'quote':relation,'role':'filter','path':'action.relationshipKinds[0]'}]
         return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps(proposal)},'finish_reason':'stop'}]})
     config=Settings(_env_file=None,access_mode='shared',scope_confirmed=True,scope_key='fixture',gpcs_url='http://fixture',model_url='http://model/v1',model_name='fixture')
     with TestClient(create_app(config,gpcs_transport=httpx.MockTransport(upstream),model_transport=httpx.MockTransport(model))) as client:
         client.get('/assistant/capabilities')
-        message=f'只查询元件12{relation}的测量记录，给出实验编号、测量名、值、单位和来源。' if chinese else f'Only {kind} measurements for part 12; include values and units.'
+        if wording == 'chinese':
+            message=f'只查询元件12{relation}的测量记录，给出实验编号、测量名、值、单位和来源。'
+        elif wording == 'spoken':
+            source = ('whose record directly lists part #12' if kind == 'direct-records'
+                      else 'linked to part #12 solely via a genetic background')
+            message = f'List each measurement {source}; include values and units.'
+        else:
+            message = f'Only {kind} measurements for part 12; include values and units.'
         response=client.post('/assistant/query',json={'requestId':'filtered','scopeKey':'fixture','message':message})
     assert response.status_code==200,response.text
     answer=response.json()
