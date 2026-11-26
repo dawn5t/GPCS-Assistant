@@ -130,16 +130,29 @@ def register_routes(app, config, assistant, conversations, history, *, gpcs_tran
                 raise Failure(409, 'conversation_expired', '请先刷新访问范围。')
             gpcs = GPCS(config, gpcs_transport, assistant.gpcs_semaphore)
             epoch = conversations.authorization_epoch
-            await gpcs.probe()
-            conversations.verify_authorization(epoch)
             async def execute(query_body: Query, cid: str, session: QueryState) -> Answer:
+                await gpcs.probe()
+                conversations.verify_authorization(epoch)
                 return Answer.model_validate(await assistant.execute(query_body, cid, session, gpcs=gpcs))
-            async def verify_cached(answer: Answer) -> None:
+            async def verify_cached(answer: Answer | None) -> None:
                 # A public directory can remain readable after one source is revoked.
                 # Rechecks use this request's deadline and HTTP budget, never cache permission.
-                await verify_answers(gpcs, [answer], [], recheck_candidate_names=True)
+                try:
+                    await gpcs.probe()
+                    conversations.verify_authorization(epoch)
+                    if answer is not None:
+                        await verify_answers(gpcs, [answer], [], recheck_candidate_names=True)
+                except Failure as exc:
+                    if exc.code in ('gpcs_unavailable', 'query_timeout'):
+                        exc.recover_request = True
+                    raise
             return await conversations.run(owner, body, execute, verify_cached)
         except Failure as exc:
             if exc.status in (401,403):
                 conversations.revoke_all()
-            return JSONResponse(status_code=exc.status, content={'requestId':body.requestId,'code':exc.code,'message':error_message(exc.code, exc.message, language)})
+            content = {'requestId':body.requestId,'code':exc.code,'message':error_message(exc.code, exc.message, language)}
+            if exc.retry_conversation is not None:
+                content.update(retryable=True, conversationId=exc.retry_conversation)
+            if exc.recover_request:
+                content['recoverRequest'] = True
+            return JSONResponse(status_code=exc.status, content=content)

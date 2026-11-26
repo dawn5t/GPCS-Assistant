@@ -77,6 +77,9 @@ class QueryState:
     pending_page: PendingPage | PendingQuery | None = None
     clarification: PendingClarification | None = None
     last_query: PlannedQuery | None = None
+    failed_request: Query | None = None
+    failed_plan: PlannedQuery | None = None
+    attempting_plan: PlannedQuery | None = None
 
 
 @dataclass
@@ -129,7 +132,7 @@ class Conversations:
         self.sessions.pop(cid, None)
         self.initial = {key: value for key, value in self.initial.items() if value != cid}
 
-    async def run(self, owner: str, body: Query, execute: Callable[[Query,str,QueryState],Awaitable[Answer]], verify_cached: Callable[[Answer],Awaitable[None]]) -> Answer:
+    async def run(self, owner: str, body: Query, execute: Callable[[Query,str,QueryState],Awaitable[Answer]], verify_cached: Callable[[Answer | None],Awaitable[None]]) -> Answer:
         now = self.clock()
         for cid,s in list(self.sessions.items()):
             if not s.busy and now-s.touched >= self.config.session_ttl:
@@ -160,7 +163,17 @@ class Conversations:
             previous, task = s.turns[body.requestId]
             if previous != fingerprint:
                 raise Failure(409,'request_conflict','请求编号已用于不同内容。')
-            answer = await asyncio.shield(task)
+            try:
+                answer = await asyncio.shield(task)
+            except Failure as exc:
+                if exc.status in (401, 403):
+                    raise
+                if self.sessions.get(cid) is not s:
+                    raise Failure(409,'conversation_expired','会话授权已经失效。') from None
+                await verify_cached(None)
+                if self.sessions.get(cid) is not s:
+                    raise Failure(409,'conversation_expired','会话授权已经失效。') from None
+                raise
             if self.sessions.get(cid) is not s:
                 raise Failure(409,'conversation_expired','会话授权已经失效。')
             await verify_cached(answer)
@@ -174,15 +187,21 @@ class Conversations:
         s.busy = True
         epoch = self.authorization_epoch
         async def work() -> Answer:
+            proposed = deepcopy(s.query)
             try:
                 # Copy only query data. The active turn, idempotence state and
                 # history stay owned by the live session.
-                proposed = deepcopy(s.query)
-                async with asyncio.timeout(self.config.turn_timeout_seconds):
-                    answer = await execute(body,cid,proposed)
+                try:
+                    async with asyncio.timeout(self.config.turn_timeout_seconds):
+                        answer = await execute(body,cid,proposed)
+                except TimeoutError:
+                    raise Failure(504,'query_timeout','本轮检索超时。') from None
                 if self.sessions.get(cid) is not s:
                     raise Failure(409,'conversation_expired','会话授权已经失效。')
                 self.verify_authorization(epoch)
+                proposed.failed_request = None
+                proposed.failed_plan = None
+                proposed.attempting_plan = None
                 s.query = proposed
                 try:
                     self.history.append(owner, body, answer)
@@ -194,12 +213,16 @@ class Conversations:
                 # The browser waiter can be cancelled while this shielded task continues.
                 if exc.status in (401, 403):
                     self.revoke_all()
+                elif exc.code in ('query_timeout', 'gpcs_unavailable', 'model_unavailable'):
+                    self.verify_authorization(epoch)
+                    if self.sessions.get(cid) is s:
+                        s.query.failed_request = body
+                        s.query.failed_plan = proposed.attempting_plan
+                        exc.retry_conversation = cid
                 elif (exc.code in ('source_changed', 'search_changed') and body.pageCursor
                       and s.query.pending_page and body.pageCursor == s.query.pending_page.token):
                     s.query.pending_page = None
                 raise
-            except TimeoutError:
-                raise Failure(504,'query_timeout','本轮检索超时。') from None
             finally:
                 s.busy=False
                 s.touched=self.clock()

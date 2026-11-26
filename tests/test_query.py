@@ -105,7 +105,9 @@ def test_retry_conflict_cross_browser_expiry_and_evicted_request():
         assert ask(first,conversationId=one['conversationId'],requestId='r3').json()['code']=='conversation_expired'
 
 
-def test_duplicate_names_candidates_are_bound_to_session():
+@pytest.mark.parametrize('selection_mode', ['button', 'ordinal', 'after_out_of_range'])
+def test_duplicate_names_candidates_are_bound_to_session(selection_mode):
+    requested_parts = []
     def upstream(req):
         if req.url.path == '/api/part/view' and 'filter' not in req.url.params:
             return httpx.Response(200,json={'items':[]})
@@ -114,14 +116,24 @@ def test_duplicate_names_candidates_are_bound_to_session():
         if req.url.path.rsplit('/', 1)[-1] in ('12', '13'):
             return httpx.Response(200,json={'ID':int(req.url.path.rsplit('/', 1)[-1]),'name':'same'})
         if req.url.path.endswith('/relationships'):
-            return httpx.Response(200,json={'entityType':'part','entityID':'12','kind':req.url.params['kind'],'indexVersion':'v1','partial':False,'items':[], 'pagination':{'page':1,'pageSize':20,'total':0,'hasMore':False}})
+            part_id = req.url.path.split('/')[-2]
+            requested_parts.append(part_id)
+            return httpx.Response(200,json={'entityType':'part','entityID':part_id,'kind':req.url.params['kind'],'indexVersion':'v1','partial':False,'items':[], 'pagination':{'page':1,'pageSize':20,'total':0,'hasMore':False}})
         return fixture(req)
     with TestClient(create_app(configured(),gpcs_transport=httpx.MockTransport(upstream))) as client:
         one=ask(client,pageObject=None,message='元件 same 用于哪些实验').json()
         assert one['status']=='clarification'
         assert len(one['candidates'])==2
-        selected=ask(client,requestId='r2',conversationId=one['conversationId'],selection={'candidateId':one['candidates'][0]['candidateId']}).json()
+        if selection_mode == 'after_out_of_range':
+            invalid = ask(client, requestId='outside', conversationId=one['conversationId'],
+                          message='选第三个').json()
+            assert invalid['status'] == 'clarification' and '2' in invalid['summary']
+            assert not requested_parts
+        selection = ({'selection': {'candidateId': one['candidates'][1]['candidateId']}}
+                     if selection_mode == 'button' else {'message': '第 2 个' if selection_mode == 'after_out_of_range' else '选第二个'})
+        selected=ask(client,requestId='r2',conversationId=one['conversationId'],**selection).json()
         assert selected['status']=='empty'
+        assert set(requested_parts) == {'13'}
         assert ask(client,requestId='r3',conversationId=one['conversationId'],selection={'candidateId':'forged'}).status_code==422
 
 

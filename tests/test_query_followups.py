@@ -57,6 +57,83 @@ def part_and_experiment(request):
     raise AssertionError(path)
 
 
+@pytest.mark.parametrize('column_path', ['presentation.columns', 'presentation.columns[0]'])
+def test_unchanged_literal_target_and_display_followup_preserve_the_verified_scope(column_path):
+    initial = '列出元件 84 的关联实验。'
+    direct = '只看直接的'
+    display = '名字给我就行'
+    proposal = part_plan('84', continuation='revision',
+                         requirements=[dict(quote=direct, role='filter', path='action.relationshipKinds')])
+    proposal['action']['relationshipKinds'] = ['direct-records']
+    columns = dict(continuation='new', action=dict(tool='part_experiments',
+                   target=dict(mode='reference', reference='previous', type='part')),
+                   presentation=dict(columns=['name']),
+                   requirements=[dict(quote='名字', role='presentation', path=column_path)])
+    calls = []
+
+    def upstream(request):
+        if request.url.path.endswith('/experiments'):
+            calls.append((request.url.path, request.url.params['relation']))
+        return part_and_experiment(request)
+
+    with scenario_client({initial: part_plan('84'), direct: proposal, display: columns}, upstream) as client:
+        client.get('/assistant/capabilities')
+        a = ask(client, 'first', initial)
+        b = ask(client, 'second', direct, a)
+        c = ask(client, 'third', display, b)
+    assert [a['status'], b['status'], c['status']] == ['answer'] * 3
+    assert calls == [('/api/part/84/experiments', scope) for scope in ('all', 'direct', 'direct')]
+    assert c['display']['columns'] == ['name']
+
+
+@pytest.mark.parametrize('kinds, grounded', [
+    (['direct-records', 'context-records'], False), (['context-records'], True),
+])
+def test_short_scope_rejects_omitted_or_reversed_filter(kinds, grounded):
+    first, follow = '列出元件 84 的关联实验。', '只看直接的。'
+    changed = part_plan('84', continuation='revision')
+    changed['action']['relationshipKinds'] = kinds
+    if grounded:
+        changed['requirements'] = [dict(role='filter', quote='直接', path='action.relationshipKinds')]
+    calls = []
+    def upstream(request):
+        if request.url.path.endswith('/experiments'):
+            calls.append(request.url.params['relation'])
+        return part_and_experiment(request)
+    with scenario_client({first:part_plan('84'), follow:changed}, upstream) as client:
+        client.get('/assistant/capabilities')
+        initial = ask(client, 'first', first)
+        result = ask(client, 'change', follow, initial)
+    assert result['status'] == 'clarification'
+    assert calls == ['all']
+
+
+def test_record_identifier_needs_fresh_evidence_when_experiment_changes():
+    first = '查实验 8 的记录 2_9。'
+    replace = '改查实验 12，其他保持不变。'
+    def action(identity):
+        return dict(tool='record_measurements', target=dict(mode='id', type='experiment', id=identity),
+                    recordId='2_9')
+    read = []
+    def upstream(request):
+        if '/api/experiment/detail/' in request.url.path:
+            identity = int(request.url.path.rsplit('/', 1)[-1])
+            read.append(identity)
+            return httpx.Response(200, json=dict(ID=identity, name='Example', records=[
+                dict(ID='2_9', name='Saved value', value=1)]))
+        return part_and_experiment(request)
+    proposals = {first: dict(action=action('8')),
+                 replace: dict(continuation='revision', action=action('12'),
+                               requirements=[dict(quote='实验 12', role='target', path='action.target.id')])}
+    with scenario_client(proposals, upstream) as client:
+        client.get('/assistant/capabilities')
+        a = ask(client, 'first', first)
+        assert a['status'] == 'answer'
+        b = ask(client, 'second', replace, a)
+    assert b['status'] == 'clarification'
+    assert 12 not in read
+
+
 @pytest.mark.parametrize('misread', ['revision', 'new'])
 def test_short_clarification_continues_the_pending_part_and_not_the_previous_one(misread):
     queries = []
@@ -341,6 +418,65 @@ def test_untyped_missing_target_gets_a_localized_actionable_question():
     assert answer['sources'] == []
 
 
+def test_spoken_condition_value_fills_the_pending_field_then_can_change_again():
+    first = '筛实验时宿主标签必须精确是 Host-Fixture，培养基也要在同条记录里筛，我下一条给培养基值。'
+    reply = '就 Broth-A。'
+    change = '那用 Broth-B 吧。'
+    def search(value, continuation):
+        action = {'tool': 'experiment_search', 'conditions': [{'field': 'Medium', 'op': 'eq', 'value': value}]}
+        requirements = [{'quote': value, 'role':'filter', 'path':'action.conditions[0].value'}]
+        if continuation == 'clarification':
+            action['hosts'] = [{'value': 'Host-Fixture'}]
+            requirements.extend([{'quote':'Host-Fixture', 'role':'filter', 'path':'action.hosts[0].value'},
+                                 {'quote':'培养基', 'role':'filter', 'path':'action.conditions[0].field'}])
+        return {'continuation': continuation, 'action': action, 'requirements': requirements}
+    proposals = {first: {'action': {'tool':'clarification','missingSlot':'condition','reason':'培养基的值是什么？'}},
+                 reply: search('Broth-A', 'clarification'), change: search('Broth-B', 'revision')}
+    queries = []
+    def catalog(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items':[]})
+        assert request.url.path == '/api/experiment/search'
+        condition = json.loads(request.url.params['condition'])
+        queries.append((request.url.params['host'], condition['field'], condition['value'], condition['scope']))
+        return httpx.Response(200,json={'items':[], 'total':0, 'hasMore':False,'nextCursor':None,
+            'generation':'g1','conditionFieldChecks':[{'field':'Medium','state':'present'}]})
+    with scenario_client(proposals, catalog) as client:
+        client.get('/assistant/capabilities')
+        pending = ask(client, 'ask', first)
+        assert pending['summary'] == '培养基的值是什么？'
+        answer = ask(client, 'value', reply, pending)
+        assert answer['status'] == 'empty', answer['summary']
+        revised = ask(client, 'change', change, answer)
+        assert revised['status'] == 'empty', revised['summary']
+    assert queries == [('Host-Fixture','Medium','Broth-A','record'), ('Host-Fixture','Medium','Broth-B','record')]
+
+
+def test_switching_to_page_part_keeps_direct_scope_and_columns():
+    first = '列出元件 915 直接关联的实验，只要实验编号和名称。'
+    change = 'Use the part on this page instead.'
+    columns = ['experimentId', 'name']
+    initial = part_plan('915', presentation={'format': 'table', 'columns': columns})
+    initial['action']['relationshipKinds'] = ['direct-records']
+    revision = {'continuation': 'revision', 'action': {'tool': 'part_experiments',
+                'target': {'mode': 'reference', 'type': 'part', 'reference': 'page'}},
+                'requirements': [{'role': 'target', 'path': 'action.target', 'quote': 'the part on this page'}]}
+    calls = []
+
+    def catalog(request):
+        if request.url.path.endswith('/experiments'):
+            calls.append((request.url.path, request.url.params['relation']))
+        return part_and_experiment(request)
+
+    with scenario_client({first: initial, change: revision}, catalog) as client:
+        client.get('/assistant/capabilities')
+        previous = ask(client, 'first', first)
+        current = ask(client, 'switch', change, previous, pageObject={'type': 'part', 'id': '916'})
+    assert calls == [('/api/part/915/experiments', 'direct'), ('/api/part/916/experiments', 'direct')]
+    assert current['display']['columns'] == columns
+    assert {s['sourceId'] for s in current['sources']} == {'part:916', 'experiment:917'}
+
+
 @pytest.mark.parametrize('model_scope, continuation', [('page', 'new'), ('previous', 'revision')])
 @pytest.mark.parametrize('pronoun', ['它', '这个元件'])
 def test_ambiguous_page_and_previous_object_asks_and_resumes_selection(model_scope, continuation, pronoun):
@@ -439,7 +575,7 @@ def test_missing_experiment_name_and_candidate_keep_the_record_identity(switch_b
 
 
 @pytest.mark.parametrize('failure, http_status', [('projection', 500), ('timeout', 504)])
-def test_failed_turn_does_not_replace_the_previous_query(monkeypatch, failure, http_status):
+def test_revision_uses_retryable_failed_task_or_last_valid_result(monkeypatch, failure, http_status):
     paths = []
     first = '列出元件 58 的关联实验。'
     different = '列出元件 84 的关联实验。'
@@ -471,6 +607,7 @@ def test_failed_turn_does_not_replace_the_previous_query(monkeypatch, failure, h
         assert failed.status_code == http_status
         narrowed = ask(client, 'follow-up', followup, initial)
     assert narrowed['status'] == 'answer'
-    assert narrowed['partExperiments']['partId'] == '58'
+    expected_part = '84' if failure == 'timeout' else '58'
+    assert narrowed['partExperiments']['partId'] == expected_part
     assert paths == [('/api/part/58/experiments', 'all'), ('/api/part/84/experiments', 'all'),
-                     ('/api/part/58/experiments', 'direct')]
+                     (f'/api/part/{expected_part}/experiments', 'direct')]

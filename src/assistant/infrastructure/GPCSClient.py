@@ -368,7 +368,7 @@ class GPCS:
 
     async def _read(self, path, params=None, *, target_detail=False):
         if self.calls >= self.http_limit:
-            raise Failure(504, 'query_timeout', '本轮读取预算已用完。')
+            raise Failure(422, 'tool_budget', '本次读取超过允许的调用次数。')
         self.calls += 1
         remaining = self.deadline - perf_counter()
         if remaining <= 0:

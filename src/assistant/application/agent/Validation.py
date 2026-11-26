@@ -6,8 +6,7 @@ from assistant.application.agent.QueryIntent import (
     QUOTED_NAME, explicit_context_scope, numbered_mentions, has_named_target, record_reference_matches, typed_reference,
     without_format_examples,
 )
-from assistant.application.agent.ConditionFields import condition_errors, previous_condition
-from assistant.application.agent.AssociationIntent import association_errors
+from assistant.application.agent.ConditionFields import previous_condition, requested_removals
 from assistant.application.Query import CATALOG_FIELDS
 from assistant.application.query.Fields import FIELDS
 
@@ -60,7 +59,7 @@ def requirement_error(requirement, plan):
         path='action.'+path
     if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*|\[[0-9]+\])*',path):
         return f'Requirement path {path} must identify exactly one parameter.'
-    allowed={'target':('action.target','action.tool','action.resultKind','action.term','action.searchIn','action.match','action.fields','action.content','action.recordId'),'filter':('action.relationshipKinds','action.hosts','action.conditions','action.recordId','action.sameRecord','action.combination','action.term','action.searchIn','action.match','action.field','action.value','action.operator','action.fields','action.content'),
+    allowed={'target':('action.target','action.tool','action.resultKind','action.term','action.searchIn','action.match','action.fields','action.content','action.recordId'),'filter':('action.relationshipKinds','action.hosts','action.conditions','action.removeConditions','action.recordId','action.sameRecord','action.combination','action.term','action.searchIn','action.match','action.field','action.value','action.operator','action.fields','action.content'),
              'range':('action.resultRange','action.resultKind','action.page'),'presentation':('presentation','action.fields')}
     if not any(path==prefix or path.startswith(prefix+'.') or path.startswith(prefix+'[') for prefix in allowed[requirement.role]):
         return f'Requirement role {requirement.role} disagrees with single parameter path {path}.'
@@ -131,15 +130,11 @@ def filter_evidence(plan, path, value, unit=None, aliases=(), *, within=None):
     return False
 
 
-def validate_plan(plan: QueryPlan, message: str, *, reviewed: bool = False,
+def validate_plan(plan: QueryPlan, message: str, *,
                   previous_action: ObjectAction | SearchAction | MethodAction | CatalogAction | DialogueAction | None = None,
-                  supplied_target: bool = False, unit_reply: str | None = None,
-                  earlier_scope: tuple[str, ...] | None = None) -> list[str]:
+                  supplied_target: bool = False) -> list[str]:
     previous_search = previous_action if isinstance(previous_action, SearchAction) else None
-    errors=condition_errors(plan,message,reviewed=reviewed,unit_reply=unit_reply,previous=previous_search)
-    previous_object = previous_action if isinstance(previous_action, ObjectAction) else None
-    errors.extend(association_errors(plan, message, reviewed=reviewed, prior=previous_object,
-                                     before_repair=earlier_scope))
+    errors = []
     if plan.unresolvedRequirements and not isinstance(plan.action,DialogueAction):
         errors.append('Unresolved requirements: ' + '; '.join(plan.unresolvedRequirements))
     for requirement in plan.requirements:
@@ -147,14 +142,18 @@ def validate_plan(plan: QueryPlan, message: str, *, reviewed: bool = False,
             errors.append('Requirement quote must occur verbatim in the question.')
         if not isinstance(plan.action,DialogueAction):
             if error := requirement_error(requirement,plan): errors.append(error)
+    message = without_format_examples(message)
     action=plan.action
     if isinstance(action,ObjectAction):
         target=action.target
         mentions=numbered_mentions(message)
+        previous_object = previous_action if isinstance(previous_action, ObjectAction) else None
+        retained_target = bool(previous_object and target == previous_object.target and not mentions
+                               and not has_named_target(message) and not explicit_context_scope(message))
         if target.mode=='id':
             if not target.id or not target.id.isdigit() or int(target.id)<1:
                 errors.append('Target ID must be positive.')
-            if not supplied_target and not any(item.id==target.id and item.type==target.type for item, _ in mentions):
+            if not (supplied_target or retained_target) and not any(item.id==target.id and item.type==target.type for item, _ in mentions):
                 errors.append('Explicit typed ID must be present in question; page references use reference mode.')
         elif target.mode=='name':
             if not target.value or not literal_entity_name(message,target.value) or re.search(r'请列|附来源|列成表|please list',target.value,re.I):
@@ -166,9 +165,12 @@ def validate_plan(plan: QueryPlan, message: str, *, reviewed: bool = False,
             errors.append('Part measurements require nonempty, distinct relationshipKinds; retain the requested relationship filter.')
         if action.tool in ('record_measurements','experiment_method') and target.type!='experiment': errors.append('Experiment required.')
         if action.tool == 'record_measurements' or action.recordId is not None:
-            retained = (isinstance(previous_action, ObjectAction) and previous_action.recordId is not None
-                        and action.recordId in (None, previous_action.recordId))
-            if not retained and (not action.recordId or not record_reference_matches(message, action.recordId, target.id)):
+            retained = (previous_object and previous_object.recordId is not None
+                        and (target == previous_object.target or target.reference == 'previous')
+                        and action.recordId in (None, previous_object.recordId))
+            record_evidence = tuple(item.quote for item in plan.requirements
+                                    if item.path == 'action.recordId' and item.role in ('target', 'filter'))
+            if not retained and (not action.recordId or not record_reference_matches(message, action.recordId, target.id, record_evidence)):
                 errors.append('Copy the full record ID verbatim and use the experiment to which the original question attaches that record.')
         allowed_fields = ('recordId','measurementName','value','unit','source') if action.tool=='record_measurements' else ('ID','name',*FIELDS.get(target.type,{}))
         if action.fields and any(name not in allowed_fields for name in action.fields): errors.append('Unsupported object field. Valid fields for '+target.type+': '+', '.join(allowed_fields)+'.')
@@ -184,6 +186,16 @@ def validate_plan(plan: QueryPlan, message: str, *, reviewed: bool = False,
         if action.tool=='record_measurements' and target.mode=='name' and target.match!='exact':
             errors.append('Record lookup requires an exact experiment name, ID or reference.')
     if isinstance(action,SearchAction):
+        removed_fields = requested_removals(message, previous_search)
+        if removed_fields - {field.casefold() for field in action.removeConditions}:
+            errors.append('Apply each requested removal to the verified query or ask which condition to remove.')
+        for index, field in enumerate(action.removeConditions):
+            if field.casefold() not in removed_fields or not any(
+                item.role == 'filter' and item.path == f'action.removeConditions[{index}]'
+                and field.casefold() in requested_removals(item.quote, previous_search)
+                for item in plan.requirements
+            ):
+                errors.append('Remove a condition only when the user explicitly removes this verified filter.')
         _, destination = host_change_operands(message) if previous_search else (None, None)
         if destination is not None and not action.hosts:
             errors.append('The user asked to change the host. Supply the new host or ask for it.')
@@ -202,8 +214,6 @@ def validate_plan(plan: QueryPlan, message: str, *, reviewed: bool = False,
                 prior = previous_condition(condition, previous_search)
                 if prior is None or not prior.unit:
                     errors.append('Specify the unit of a numeric time or temperature filter.')
-        if re.search(r'宿主|host',message,re.I) and not action.hosts and not (previous_search and previous_search.hosts):
-            errors.append('The host filter was omitted.')
     if isinstance(action,MethodAction):
         if action.term not in message and action != previous_action: errors.append('Search term must occur in question.')
         if action.searchIn=='body' and action.match=='exact': errors.append('Exact method-body matching is not supported; ask for clarification rather than changing it to contains.')

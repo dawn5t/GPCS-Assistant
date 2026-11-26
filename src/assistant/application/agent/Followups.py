@@ -4,7 +4,6 @@ from typing import TypeVar
 
 from assistant.application.Query import Condition, Host
 from assistant.application.Query import CatalogAction, MethodAction, ObjectAction, PlannedQuery, QueryPlan, SearchAction
-from assistant.application.agent.AssociationIntent import association_intent, quoted_relationship_kinds
 from assistant.application.agent.ConditionFields import condition_change_evidence
 from assistant.application.agent.Validation import SPECIES_ALIASES, host_change_operands, host_label_in
 
@@ -45,11 +44,12 @@ def remove_search_echoes(plan: QueryPlan, previous: SearchAction, message: str) 
 
 
 def _has_evidence(plan: QueryPlan, role: str, path: str) -> bool:
-    return any(item.role == role and item.path == path for item in plan.requirements)
+    return any(item.role == role and (item.path == path or item.path.startswith(path + '['))
+               for item in plan.requirements)
 
 
 def revise_query(previous: PlannedQuery, change: QueryPlan, message: str,
-                 requested_fields: tuple[str, ...]) -> PlannedQuery:
+                 requested_fields: tuple[str, ...], *, relationship_changed: bool = False) -> PlannedQuery:
     original = previous.plan.action
     update = change.action
     if type(original) is not type(update) or original.tool != update.tool:
@@ -58,6 +58,14 @@ def revise_query(previous: PlannedQuery, change: QueryPlan, message: str,
     action = original.model_copy(deep=True)
     fields = list(previous.requested_fields)
     if isinstance(action, SearchAction) and isinstance(update, SearchAction):
+        action.removeConditions = update.removeConditions.copy()
+        for field in update.removeConditions:
+            matches = [i for i, item in enumerate(action.conditions) if item.field.casefold() == field.casefold()]
+            if len(matches) != 1 or any(item.field.casefold() == field.casefold() for item in update.conditions):
+                raise ValueError('Select one existing condition to remove, without replacing the same condition.')
+            index = matches[0]
+            del action.conditions[index]
+            del fields[index]
         if update.hosts:
             old_label, _ = host_change_operands(message)
             if old_label is None:
@@ -73,6 +81,7 @@ def revise_query(previous: PlannedQuery, change: QueryPlan, message: str,
                 action.hosts = [host for i, host in enumerate(merged) if host not in merged[:i]]
                 if len(action.hosts) > 20:
                     raise ValueError('Too many hosts for a single search.')
+        merged_indexes = {}
         for i, (condition, requested) in enumerate(zip(update.conditions, requested_fields, strict=True)):
             indexes = [index for index, prior in enumerate(action.conditions)
                        if prior.field.casefold() == condition.field.casefold()]
@@ -83,10 +92,12 @@ def revise_query(previous: PlannedQuery, change: QueryPlan, message: str,
             if not indexes:
                 if len(action.conditions) >= 3:
                     raise ValueError('At most three conditions can be queried together.')
+                merged_indexes[i] = len(action.conditions)
                 action.conditions.append(condition)
                 fields.append(requested)
                 continue
             index = indexes[0]
+            merged_indexes[i] = index
             # An ordinary value change retains the earlier comparison and scope.
             changes = {'value': condition.value}
             for key in ('op', 'scope', 'unit'):
@@ -99,16 +110,35 @@ def revise_query(previous: PlannedQuery, change: QueryPlan, message: str,
                 raise ValueError('The retained numeric comparison requires a numeric value.')
             action.conditions[index] = replacement
             fields[index] = requested
+        for requirement in change.requirements:
+            match = re.fullmatch(r'(action\.)?(conditions|hosts)\[([0-9]+)\](.*)', requirement.path)
+            if match:
+                i = int(match[3])
+                index = merged_indexes[i] if match[2] == 'conditions' else action.hosts.index(update.hosts[i])
+                requirement.path = f'action.{match[2]}[{index}]{match[4]}'
         if _has_evidence(change, 'range', 'action.resultRange'):
             action.resultRange = update.resultRange
+        if not action.conditions and not action.hosts:
+            raise ValueError('Choose at least one filter to keep.')
     elif isinstance(action, ObjectAction) and isinstance(update, ObjectAction):
-        if (update.target.type != action.target.type or update.target.mode == 'name'
-                or (update.target.mode == 'id' and update.target.id != action.target.id)
-                or (update.target.mode == 'reference' and update.target.reference != 'previous')):
-            raise ValueError('Keep the verified previous object or start a new query.')
-        relationship = association_intent(message, assumed_part=action.target.type == 'part')
-        if (relationship and relationship.explicit_scope) or quoted_relationship_kinds(change, message):
+        if update.target.type != action.target.type:
+            raise ValueError('Start a new query when changing the kind of object.')
+        if update.target != action.target and update.target.reference != 'previous':
+            if update.target.reference != 'demonstrative' and not any(item.role == 'target' and item.path in ('action.target', 'action.target.id',
+                       'action.target.value', 'action.target.reference', 'target') for item in change.requirements):
+                raise ValueError('Ground the change of object in this turn.')
+            if action.recordId and not update.recordId:
+                raise ValueError('Identify the record in the new experiment.')
+            action.target = update.target
+            action.segment = 1
+            action.chooseRelated = None
+            action.recordId = update.recordId
+        if relationship_changed:
             action.relationshipKinds = update.relationshipKinds.copy()
+        if _has_evidence(change, 'range', 'action.resultRange'):
+            action.resultRange = update.resultRange
+        if any(item.path == 'action.content' and item.role in ('target', 'filter') for item in change.requirements):
+            action.content = update.content
         if update.fields and _has_evidence(change, 'presentation', 'action.fields'):
             action.fields = update.fields
         if update.recordId and update.recordId != action.recordId:
@@ -123,5 +153,5 @@ def revise_query(previous: PlannedQuery, change: QueryPlan, message: str,
         if (_has_evidence(change, 'presentation', f'presentation.{name}')
                 or _has_evidence(change, 'presentation', 'presentation')):
             setattr(display, name, value)
-    plan = QueryPlan(action=action, presentation=display, continuation='revision')
-    return PlannedQuery(plan, previous.question, tuple(fields))
+    plan = change.model_copy(update={'action': action, 'presentation': display})
+    return PlannedQuery(plan, message, tuple(fields))

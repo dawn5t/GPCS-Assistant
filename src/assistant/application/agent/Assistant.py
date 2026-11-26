@@ -64,6 +64,28 @@ def _catalog_object(match: CatalogMatch) -> SessionObject:
     return {'type': match.kind, 'id': match.id, 'name': match.name}
 
 
+def _candidate_number(message: str) -> int | None:
+    """Read a standalone choice ordinal, including an index outside the offered list."""
+    reply = message.strip().strip('。.!！').strip().casefold()
+    words = ('first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth',
+             'ninth', 'tenth', 'eleventh', 'twelfth', 'thirteenth', 'fourteenth', 'fifteenth',
+             'sixteenth', 'seventeenth', 'eighteenth', 'nineteenth', 'twentieth')
+    numbers = '一 二 三 四 五 六 七 八 九 十 十一 十二 十三 十四 十五 十六 十七 十八 十九 二十'.split()
+    digits = re.fullmatch(r'(?:#|option\s+)?([0-9]+)', reply)
+    if digits:
+        return int(digits[1])
+    chinese = re.fullmatch(r'(?:我?选\s*)?第\s*([0-9]+|[一二三四五六七八九十百]+)\s*[个项]', reply)
+    if chinese:
+        value = chinese[1]
+        if value.isdecimal():
+            return int(value)
+        return numbers.index(value) + 1 if value in numbers else 0
+    english = re.fullmatch(r'(?:the )?([a-z]+)(?: one)?', reply)
+    if english and english[1] in words:
+        return words.index(english[1]) + 1
+    return None
+
+
 def _applied_search(result, action: SearchAction) -> None:
     if result.get('experimentSearch') is not None:
         result['appliedQuery'] = dict(hosts=[host.model_dump() for host in action.hosts],
@@ -144,6 +166,17 @@ class Assistant:
         pending = session.pending_page
         question = body.message
         requested_fields = ()
+        selection = body.selection.candidateId if body.selection else None
+        if not selection and session.pending and not body.pageCursor:
+            ordinal = _candidate_number(question)
+            if ordinal is not None:
+                candidates = list(session.pending.candidates)
+                if not 1 <= ordinal <= len(candidates):
+                    result.update(status='clarification', summary=text(session.pending.reply.language, 'choice_range',
+                                                                      count=len(candidates)),
+                                  answerLanguage=session.pending.reply.language)
+                    return result
+                selection = candidates[ordinal - 1]
         if body.pageCursor:
             if pending is None or pending.token != body.pageCursor:
                 raise Failure(409,'page_expired','续查已失效，请重新提问。')
@@ -159,9 +192,9 @@ class Assistant:
                     if session.pending_page: session.pending_page.plan=pending.plan
                 self._limit_continuation(session,result)
                 return result
-        elif body.selection:
+        elif selection:
             choice=session.pending
-            obj=choice.candidates.get(body.selection.candidateId) if choice else None
+            obj=choice.candidates.get(selection) if choice else None
             if obj is None or choice.plan is None:
                 raise Failure(422,'invalid_request','候选不属于当前查询。')
             proposal=choice.plan.model_copy(deep=True)
@@ -178,11 +211,11 @@ class Assistant:
                 return result
             clarification = session.clarification
             prepared = await plan(model, body.message, page, session.current, language=options.language,
-                                  pending=clarification, last=session.last_query)
+                                  pending=clarification, last=session.last_query,
+                                  failed_request=session.failed_request, failed_plan=session.failed_plan)
             if prepared is None:
                 if model.last_failure not in (None, 'ValidationError'):
-                    result.update(status='clarification', summary=text(options.language, 'plan_unavailable'))
-                    return result
+                    raise Failure(503, 'model_unavailable', '本次查询暂时无法规划，请重试本次查询。')
                 association = association_intent(question)
                 prompt = _missing_target_prompt(question, page, session)
                 if not prompt and association and association.clarification:
@@ -191,6 +224,10 @@ class Assistant:
                 result.update(status='clarification',summary=summary)
                 return result
             proposal, question = prepared.plan, prepared.question
+            session.attempting_plan = prepared
+            if proposal.basis == 'failed' and session.failed_request is not None:
+                original_page = session.failed_request.pageObject
+                page = original_page.model_dump() if original_page is not None else None
             requested_fields = prepared.requested_fields
             if clarification and proposal.continuation == 'clarification':
                 page = (page or clarification.page) if clarification.missing == 'target' else clarification.page
@@ -215,6 +252,10 @@ class Assistant:
             if action.tool == 'unsupported':
                 reason = action.reason if action.reason in ('condition_combination', 'method_body_exact',
                                                             'association_context_measurements') else 'readonly'
+                missing = {'condition_combination': 'condition', 'method_body_exact': 'condition',
+                           'association_context_measurements': 'relationship'}.get(reason)
+                if missing:
+                    session.clarification = PendingClarification(question[:2000], missing, None, page)
                 result.update(status='unsupported', summary=text(options.language, reason))
                 return result
             if action.tool == 'clarification':
@@ -225,14 +266,19 @@ class Assistant:
                     return result
                 if missing:
                     session.clarification = PendingClarification(question[:2000], missing, action.missingTarget, page)
-                prompt = _missing_target_prompt(question, page, session, action.missingTarget)
-                association = association_intent(question)
-                if not prompt and association:
-                    prompt = association.clarification
-                if not prompt and missing == 'result_kind':
+                if missing == 'target':
+                    prompt = _missing_target_prompt(question, page, session, action.missingTarget) or 'target'
+                elif missing == 'result_kind':
                     prompt = 'association_grain'
-                if not prompt and missing == 'target':
-                    prompt = 'target'
+                elif missing == 'relationship':
+                    prompt = 'association_scope'
+                elif missing in ('condition', 'unit'):
+                    prompt = None if action.reason else ('condition_unit' if missing == 'unit' else 'condition_required')
+                else:
+                    prompt = _missing_target_prompt(question, page, session, action.missingTarget)
+                    association = association_intent(question)
+                    if not prompt and association:
+                        prompt = association.clarification
                 if prompt:
                     result['summary'] = text(options.language, prompt)
                 elif action.reason:
@@ -285,11 +331,8 @@ class Assistant:
                 _remember_query(session, result, proposal, question)
             return result
         target=action.target
-        reference = typed_reference(question) if target.mode == 'reference' else None
-        if reference and reference.type == target.type and explicit_context_scope(question) is None:
-            target = reference
-        obj=selected_obj if body.selection else resolve_reference(target,page,session)
-        if target.mode=='name' and not body.selection:
+        obj=selected_obj if selection else resolve_reference(target,page,session)
+        if target.mode=='name' and not selection:
             intent={'part_experiments':'part_experiments','experiment_method':'experiment_method','measurements':'measurements'}.get(action.tool,'overview')
             if target.match=='contains': intent='find'
             try:
@@ -371,7 +414,7 @@ class Assistant:
         except Failure as exc:
             if exc.code!='object_not_found': raise
             session.pending=None
-            result.update(status='clarification' if body.selection else 'empty',summary=text(options.language,'match_changed') if body.selection else text(options.language,'object_empty',kind=obj['type'],identity=obj['id']))
+            result.update(status='clarification' if selection else 'empty',summary=text(options.language,'match_changed') if selection else text(options.language,'object_empty',kind=obj['type'],identity=obj['id']))
             return result
         session.pending=None
         session.current,session.page=obj,page

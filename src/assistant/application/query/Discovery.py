@@ -179,7 +179,7 @@ async def discover_experiments(gpcs: GPCS, result, search: ExperimentSearch) -> 
         else:
             await _condition_search(gpcs, result, search, state)
     except Failure as exc:
-        if exc.status in (401, 403) or exc.code not in ('query_timeout', 'object_not_found', 'gpcs_unavailable'):
+        if exc.status in (401, 403) or exc.code not in ('query_timeout', 'tool_budget', 'object_not_found', 'gpcs_unavailable'):
             raise
         state.complete = False
     lines = []

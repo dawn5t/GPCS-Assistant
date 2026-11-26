@@ -220,6 +220,10 @@ partOverview.partId 对应已验证的 part 来源，名称从该来源取得。
 
 GET capabilities 失败响应的 requestId 可为 null；POST 的 requestId 使用客户端请求值，格式不合法时由服务生成。首次 query 必须校验 capabilities 是否 available，false 时返回 503 scope_unresolved 或 gpcs_unavailable。
 
+当前活动会话确认本轮因 GPCS、模型暂不可用或超时而失败时，错误响应额外返回 `retryable: true` 和 `conversationId`。客户端可在该会话使用新 requestId 重试原问题、页面与展示偏好。未收到确定响应时，重发相同 requestId 和完整原请求。权限或范围失效时清理重试上下文。
+
+重复请求复核当前授权及缓存答案来源。临时无法复核时，错误返回 `recoverRequest: true`，客户端保留原 requestId，待恢复后取回既有结果。缓存的失败请求也须通过当前授权检查才可返回其重试信息。
+
 ## 4. 错误和预算
 
 错误响应为 {"requestId": "…", "code": "…", "message": "…"}，不带旧来源。code 和 HTTP 状态不随语言变化；查询错误使用本轮回答语言。capabilities 与历史 GET/DELETE 可带 locale=zh/en，仅控制系统提示，不参与身份、权限或 scopeKey 推导。参数校验失败时优先使用仍可读取的合法语言参数，否则采用缺省语言。历史正文始终保留各自 answerLanguage。
@@ -231,7 +235,9 @@ GET capabilities 失败响应的 requestId 可为 null；POST 的 requestId 使�
 | 409 | scope_changed、conversation_expired、turn_in_progress、request_conflict、request_expired、conversation_limit，分别刷新范围、开始新会话、等待当前轮、停止重复提交、提示重新提问、开始新会话。candidate_changed 表示恢复本轮候选时发现实体改名或消失，请重新查询 |
 | 422 | invalid_request，显示输入问题，保留用户文本 |
 | 429 | session_limit / service_busy，分别提示浏览器会话数或服务容量已达上限，稍后重试 |
-| 502 / 503 / 504 | upstream_invalid / gpcs_unavailable / query_timeout，提示本次检索未完成，提供重试；本机历史不可读或不可删除返回 503 history_unavailable |
+| 422 tool_budget | 固定读取次数耗尽，提示本次请求超过调用限额 |
+| 502 upstream_invalid | 上游返回内容或身份校验无效，提示本次结果无法核实 |
+| 503 / 504 | gpcs_unavailable、model_unavailable、query_timeout 表示 GPCS、规划服务暂不可用或超时，按响应给出的恢复方式操作；本机历史不可读或不可删除返回 503 history_unavailable |
 
 下列数值为初始配置，真实联调后按测量调整并记录。每轮执行一个经校验的数据查询，最多20次GPCS HTTP请求、2次模型请求，同一会话串行，GPCS并发最多3。模型第二次调用用于修正规划或可选摘要，不能同时超出总额。关系pageSize=20，默认有限批次；请求全部时在预算内续取，每响应最多核验10个实验详情，余下保留游标。连接超时5秒，GPCS单请求15秒，模型单请求60秒，全轮120秒。规划调用实际超时还需扣除一次GPCS请求和响应预留，避免模型用尽检索时间。网络重试沿用requestId，数据版本变化要求从头查询。
 
@@ -242,14 +248,14 @@ GET capabilities 失败响应的 requestId 可为 null；POST 的 requestId 使�
 | 2000 字输入、6 轮历史、每身份 5 会话、30 分钟闲置 | 限定单次输入与服务内存，控制模型上下文规模 | 超长输入返回 422；历史移除最早轮次；新会话超限时回收最久未使用且无在途请求的会话，全忙则返回 429 session_limit；过期返回 409。分别验证界限内、界限处与超限 |
 | 工具、HTTP、模型次数及并发 | 限定单轮工作量和上游负载 | 总预算取最先耗尽者，仍有未查内容时返回 partial；无可用结果时提示限制。验证调用错误及索引重取也计入预算 |
 | 两类关系分页与实验详情数量 | 控制元件关联扩展的规模 | 分类别累计 coverage，达到条数上限后停止扩展。验证跨页重复结果、总数未知及超过 10 个实验时的提示 |
-| 连接、单请求及全轮截止 | 限定等待时间，及时回收请求资源 | 下游请求使用单请求上限与剩余时间的较小值；规划超时明确澄清，摘要超时可返回 sources_only，检索超时按已完成范围返回 partial 或 query_timeout。使用受控时间验证临界情况 |
+| 连接、单请求及全轮截止 | 限定等待时间，及时回收请求资源 | 下游请求使用单请求上限与剩余时间的较小值；规划服务超时返回 model_unavailable，摘要超时可返回 sources_only，检索超时按已完成范围返回 partial 或 query_timeout。使用受控时间验证临界情况 |
 | 名称搜索每类默认 2 页，每轮最多展示 8 个候选 | 限定目录读取和候选复核成本 | 满页继续核对，未读完或候选超限提示 name_search_partial。测试覆盖短页、满页、跨页重名和上游故障 |
 | 元件备注摘录默认 240 字符 | 限定概览内容 | 长备注截断并显示省略号 |
 | 响应体与证据大小 | 限制读取内存和模型输入 | 响应体超限中止读取并返回 upstream_invalid；证据仅按完整记录裁剪，保留来源和覆盖提示。验证首条记录就超限时不会产生空证据结论 |
 
 历史容量另设每浏览器 100 个归档会话、服务总计 1000 个、逻辑正文 128 MiB；逻辑正文按各轮保存的 Query JSON 与 Answer JSON 的 UTF-8 字节合计，不等同 SQLite 文件大小。删除释放逻辑配额，SQLite 可复用空页。所有容量检查与本轮写入同属一个事务，不自动删除已有记录。数量满时已归档会话仍可追加，直至正文或会话轮数达到上限。满额及磁盘错误仍返回实时 Answer，并加入 history_not_saved。
 
-历史读取独立使用 history_http_limit=512 和 history_timeout_seconds=120，继续共享最多 3 个 GPCS 并发。512 覆盖一页 20 轮、每轮 20 个不同候选的 400 个实体，再留首轮标题及探测余量；跨轮重复实体只复核一次。自定义配置或更大证据集合超预算时返回整页 query_timeout，不复用单轮 20 次预算，也不返回半页旧证据。HTTP 预算、超限及截止时间均有公开请求边界测试。
+历史读取独立使用 history_http_limit=512 和 history_timeout_seconds=120，继续共享最多 3 个 GPCS 并发。512 覆盖一页 20 轮、每轮 20 个不同候选的 400 个实体，再留首轮标题及探测余量；跨轮重复实体只复核一次。自定义配置或更大证据集合耗尽调用次数时返回整页 tool_budget，达到时间期限时返回 query_timeout，不复用单轮 20 次预算，也不返回半页旧证据。HTTP 预算、超限及截止时间均有公开请求边界测试。
 
 以上初始数值均作为具名配置集中管理，实际配置随运行记录保存，后续调整保留原因与测量依据。
 

@@ -53,6 +53,7 @@ class SearchAction(QueryValue):
     tool: Literal['experiment_search']
     hosts: list[Host] = Field(default_factory=list,max_length=20)
     conditions: list[Condition] = Field(default_factory=list,max_length=3)
+    removeConditions: list[str] = Field(default_factory=list, max_length=3)
     combination: Literal['and','or'] = 'and'
     sameRecord: bool = True
     resultKind: Literal['experiments','records'] = 'experiments'
@@ -100,6 +101,8 @@ class Requirement(QueryValue):
     quote: str
     role: Literal['target','filter','range','presentation']
     path: str
+    source: Literal['current', 'context'] | None = None
+    start: int | None = Field(default=None, ge=0)
 
 class QueryPlan(QueryValue):
     action: Annotated[ObjectAction | SearchAction | MethodAction | CatalogAction | DialogueAction, Field(discriminator='tool')]
@@ -107,6 +110,7 @@ class QueryPlan(QueryValue):
     requirements: list[Requirement] = Field(default_factory=list)
     unresolvedRequirements: list[str] = Field(default_factory=list)
     continuation: Literal['new', 'clarification', 'revision'] = 'new'
+    basis: Literal['last', 'failed'] | None = None
 
 
 @dataclass(frozen=True)

@@ -121,9 +121,10 @@ def test_temporary_model_error_prompts_retry_without_asking_for_known_fields():
                      model_transport=httpx.MockTransport(unavailable))
     with TestClient(app) as client:
         answer = send(client, '元件84的关联实验有哪些？')
-    assert '重试' in answer['summary']
-    assert '实验清单还是' not in answer['summary']
-    assert answer['sources'] == []
+    assert answer['code'] == 'model_unavailable'
+    assert answer['retryable'] and answer['conversationId']
+    assert '重试' in answer['message']
+    assert 'sources' not in answer
 
 
 @pytest.mark.parametrize('message', [

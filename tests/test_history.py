@@ -256,8 +256,9 @@ def test_history_uses_its_own_page_budget_and_deduplicates_entities(unique_candi
         assert len(response.json()['turns']) == 20
         config.history_http_limit = 160 if unique_candidates else 8
         over_budget = history(client, cid)
-        assert over_budget.status_code == 504
-        assert over_budget.json()['code'] == 'query_timeout'
+        assert over_budget.status_code == 422
+        assert over_budget.json()['code'] == 'tool_budget'
+        assert 'retryable' not in over_budget.json()
         assert 'turns' not in over_budget.json() and 'facts' not in over_budget.json()
         config.history_http_limit = limit
         assert history(client, cid).json()['resumable'] is True

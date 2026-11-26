@@ -35,7 +35,7 @@ async def summary_page(gpcs, result, part, *, query_id, relationship_kinds, stat
         try:
             page = await gpcs.association_summary(identity, relation, current.cursor)
         except Failure as exc:
-            if exc.code == 'query_timeout' and items:
+            if exc.code in ('query_timeout', 'tool_budget') and items:
                 break
             raise
         if current.generation is not None and (page.generation != current.generation or page.total != current.total):

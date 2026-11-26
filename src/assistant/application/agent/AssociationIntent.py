@@ -15,14 +15,14 @@ _EXPERIMENT_LIST_FOR_PART = re.compile(
     r'experiments\s+for\s+(?:(?:this|that|the\s+current)\s+)?part\b', re.I,
 )
 _DIRECT = re.compile(
-    r'直接\s*(?:测量\s*)?(?:关联|引用|使用|出现)|'
+    r'直接\s*(?:测量\s*)?(?:关联|引用|使用|出现)|直接(?=的(?:[，。！？、,!?\s]|$))|\bdirect\s+ones?\b|'
     r'\bdirect(?:ly)?[-\s]+(?:associat\w*|relat\w*|referenc\w*|used|link\w*|records?|measurements?)\b|'
     r'\b(?:referenced|used|linked|associated)\s+directly\b|'
     r'\brecords?\s+(?:(?:that|which)\s+)?directly\s+(?:cites?|lists?|names?|mentions?)\b|'
     r'\bdirectly\s+(?:cites?|names?|mentions?)\s+(?:(?:this|that|the)\s+)?(?:parts?|it)\b', re.I,
 )
 _CONTEXT = re.compile(
-    r'(?:(?:经(?:由|过)?|通过|由)\s*)?(?:遗传|生物)?背景\s*(?:关联|联系)|'
+    r'(?:(?:经(?:由|过)?|通过|由)\s*)?(?:遗传|生物)?背景\s*(?:关联|联系)|(?:背景|间接)(?=的(?:[，。！？、,!?\s]|$))|\b(?:contextual|indirect)\s+ones?\b|'
     r'\b(?:via|through)\s+(?:(?:a|the)\s+)?'
     r'(?:(?:(?:genetic|biological)\s+)?contexts?|(?:genetic|biological)\s+backgrounds?)\b|'
     r'\b(?:context[-\s]+(?:records?|associat\w*|relat\w*|measurements?)|'
@@ -74,7 +74,7 @@ _RECORD_IN_EXPERIMENT_SET = re.compile(
     r'(?:solely|only)\s+(?:via|through)\s+(?:the\s+)?(?:genetic\s+)?context)\b', re.I,
 )
 _ONLY = re.compile(r'(?:只|仅|唯)\s*$|\b(?:only|solely)\s*$', re.I)
-_EXCLUDE = re.compile(r'(?:不要|排除|不包括)\s*(?:列出|查找|查询)?\s*$|\b(?:exclude|excluding|without|not)\s*$', re.I)
+_EXCLUDE = re.compile(r'(?:不要|排除|不包括|不看)\s*(?:看|列出|查找|查询)?\s*$|\b(?:exclude|excluding|without|not)\s*$', re.I)
 _DISAVOWED_LOOKUP = re.compile(r'(?:不(?:是|用|需要)查|无需查|不查)[^。？！；\r\n]*')
 _SENTENCE = re.compile(r'[^。？！?!；;\r\n]+')
 _KINDS = ('direct-records', 'context-records')
@@ -167,13 +167,12 @@ def quoted_relationship_kinds(plan: QueryPlan, message: str) -> tuple[str, ...] 
     return None
 
 
-def association_errors(plan: QueryPlan, message: str, *, reviewed: bool = False,
+def association_errors(plan: QueryPlan, intent: AssociationIntent | None, quoted: tuple[str, ...] | None, *, reviewed: bool = False,
                        prior: ObjectAction | None = None, before_repair: tuple[str, ...] | None = None) -> list[str]:
     action = plan.action
     if isinstance(action, DialogueAction):
         return []
     part_action = isinstance(action, ObjectAction) and action.target.type == 'part'
-    intent = association_intent(message, assumed_part=part_action)
     errors = []
     if intent:
         if intent.clarification == 'association_scope':
@@ -195,7 +194,6 @@ def association_errors(plan: QueryPlan, message: str, *, reviewed: bool = False,
         selected = set(action.relationshipKinds)
         if len(selected) != len(action.relationshipKinds):
             return errors
-        quoted = quoted_relationship_kinds(plan, message)
         if before_repair and selected != set(before_repair):
             errors.append('The quoted relationship restriction changed during repair. Keep the confirmed scope or ask one question.')
         if quoted and not reviewed:
