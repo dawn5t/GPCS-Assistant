@@ -3,7 +3,7 @@ import re
 from decimal import Decimal, InvalidOperation
 from assistant.application.Query import ObjectAction, SearchAction, MethodAction, CatalogAction, DialogueAction, QueryPlan
 from assistant.application.agent.QueryIntent import (
-    QUOTED_NAME, explicit_context_scope, numbered_mentions, has_named_target, record_reference_matches, typed_reference,
+    ENTITY, QUOTED_NAME, explicit_context_scope, numbered_mentions, has_named_target, record_reference_matches, typed_reference,
     without_format_examples,
 )
 from assistant.application.agent.ConditionFields import previous_condition, requested_removals
@@ -49,6 +49,33 @@ def literal_entity_name(message, name):
         before=re.search(r'([A-Za-z0-9_+./-]+)[ \t]+$',message[:match.start()])
         after=re.match(r'[ \t]+([A-Za-z0-9_+./-]+)',message[match.end():])
         if all(not word or word[1].casefold() in query_words for word in (before,after)):
+            return True
+    return False
+
+
+def identifies_successful_task(question, previous, proposed) -> bool:
+    """Require user evidence before switching a revision away from its failed task."""
+    target = (previous.target if isinstance(previous, ObjectAction) and isinstance(proposed, ObjectAction)
+              and previous.target == proposed.target else None)
+    for clause in re.split(r'[,，。;；!?！？\n]', without_format_examples(question)):
+        clause = re.split(r'表头|列名|标题|示例|\b(?:header|column label|caption|example)\b', clause, maxsplit=1, flags=re.I)[0]
+        wording = QUOTED_NAME.sub(' ', clause)
+        directive = re.match(r'^\s*(?:请(?:你)?|那就|现在|please\b)?\s*(?:回到|返回|换回|改查|重查|再(?:看|查)|'
+                             r'继续|沿用|选择|(?:return|go back|switch)\s+to\b|resume\b|use\b|revisit\b|continue\b)', wording, re.I)
+        if not directive or re.search(r"不[是要]|别(?:回|用|选|看)|\b(?:not|never|don't)\b", wording, re.I):
+            continue
+        operand = re.sub(r'^\s*(?:(?:the|my|our)\s+)?', '', clause[directive.end():], flags=re.I)
+        if re.match(r'(?:上次|上一个|之前|先前|刚才|前面|最后一[次个])(?:曾经)?(?:查到|查出|成功|有结果)|'
+                     r'成功(?:返回|完成|查到)?的(?:那[次个](?:查询|结果)|查询|结果)|'
+                     r'\b(?:last|previous|earlier|first)\s+(?:successful|completed)\s+(?:query|search|request|result)|'
+                     r'\b(?:query|search|request|one)\s+that\s+(?:worked|succeeded)\b', operand, re.I):
+            return True
+        if target and target.mode == 'id' and any(match.start() == 0 and ref.type == target.type and ref.id == target.id
+                                                 for ref, match in numbered_mentions(operand)):
+            return True
+        if target and target.mode == 'name' and literal_entity_name(operand, target.value) and re.match(
+            rf'(?:(?:{ENTITY})\s*)?["“‘「『]?{re.escape(target.value)}', operand, re.I
+        ):
             return True
     return False
 
