@@ -45,6 +45,8 @@ class ExperimentReply(QueryValue):
 
 _INSTRUCTION = """You asked which experiment owns the saved record. Interpret only the user's latest message.
 Use supply for an affirmative experiment ID or exact name, including a standalone number or name.
+A standalone title can be an exact name even if you do not recognize it. The server verifies it against the catalog.
+Keep punctuation inside the title. Omit punctuation added only to end the reply.
 Copy the evidence verbatim in quote. Preserve the saved record by omitting recordId and recordQuote.
 If the user explicitly corrects the record, supply its complete new ID and a separate verbatim recordQuote.
 Use correct for a record correction. If this message also identifies the experiment include its ID or name and quote.
@@ -58,13 +60,16 @@ _AFFIRMATION = re.compile(r"\s*(?:(?:它|这个|那个|编号|名称|名字|实�
                           r"(?:it(?:'s| is)|that(?:'s| is)|(?:the )?(?:name|ID) is|(?:the )?experiment (?:named|called)))", re.I)
 _OTHER_SLOT = re.compile(r'样本|元件|温度|浓度|\b(?:sample|part|temperature|concentration)\b', re.I)
 _RECORD_LABEL = re.compile(r'记录|\brecord\b', re.I)
+_CORRECTION_ASIDE = re.compile(
+    r'(?:刚才(?:的)?)?(?:我)?(?:记录(?:号|编号)?)?(?:我)?(?:说|写)错了'
+    r'|(?:我)?(?:要)?(?:更正|纠正)(?:一下)?|按(?:更正|纠正)后(?:的)?查')
 _VERIFICATION_ASIDE = re.compile(
     r"(?:I(?:\s+(?:have|just|already))?\s+(?:checked|confirmed|verified)(?:\s+(?:my|the)\s+(?:notes|records))?"
     r"|(?:我)?(?:刚(?:刚|才)?|已经)?(?:查|核对|确认|翻)(?:过|了)?(?:笔记|记录)?了?"
     r"|(?:我)?(?:还)?不知道(?:它的)?(?:名字|名称))", re.I)
 _CHANGE_TOPIC = re.compile(r'^\s*(?:算了|换(?:个|一个)问题|换个话题|先不查(?:这|那)|(?:请)?改查|'
                            r'(?:never mind|forget that|new question|different question)\b)', re.I)
-_QUESTION = re.compile(r'(?:^|[,，。;；]\s*)(?:请(?:帮我)?(?:查|找|列)|(?:列出|查询|查一下)|'
+_QUESTION = re.compile(r'(?:^|[,，。;；!?！？]\s*|\.\s+)(?:请(?:帮我)?(?:查|找|列)|(?:列出|查询|查一下)|'
                        r'(?:what|which|how|where|who)\b)|\b(?:show|find|list|look up)\s+|'
                        r'(?:是什么|有哪些|怎么做|用在哪些)', re.I)
 
@@ -129,8 +134,9 @@ def _confirmed_target(reply: ExperimentReply, message: str) -> Target | None:
             # A second substantive clause must be accounted for as a record
             # correction. Its new value and evidence are validated before execution.
             correction = reply.recordId and (
-                reply.recordQuote and (clause in reply.recordQuote or reply.recordQuote in clause)
-                or _RECORD_LABEL.search(clause) or re.fullmatch(r'(?:刚才)?(?:我)?(?:说|写)错了', clause))
+                _CORRECTION_ASIDE.fullmatch(clause)
+                or (reply.recordId in clause and reply.recordQuote
+                    and (clause in reply.recordQuote or reply.recordQuote in clause)))
             if not correction:
                 return None
     return target if confirmed else None
@@ -221,6 +227,19 @@ async def resume_record(model, message: str, pending: PendingClarification) -> P
                     len(explicit) == 1 and explicit[0][0].type == 'experiment'
                     and not _UNCERTAIN.search(message) and not _EXCLUDED.search(message)):
                 payload['validationErrors'] = ['Check the explicit experiment in the current reply.']
+                continue
+            # Recheck a possible full title once. Only a bound name proposal
+            # can reach the catalog, and resolution still requires an exact match.
+            name = visible.strip().rstrip('。.!！').rstrip()
+            if (model.calls < model.config.model_calls and 'validationErrors' not in payload
+                    and visible == message and 0 < len(name) <= 200
+                    and not _RECORD_LABEL.search(request) and not _CLAUSE_END.search(name)
+                    and not _UNCERTAIN.search(request) and not _EXCLUDED.search(request)
+                    and not _OTHER_SLOT.search(request) and not explicit):
+                payload['validationErrors'] = [
+                    'If the whole reply is an experiment title, copy the complete name and quote and use supply. '
+                    'The catalog verifies names you do not recognize. Keep unclear if it is not an affirmative title.'
+                ]
                 continue
             return pending
         target = _confirmed_target(reply, message)

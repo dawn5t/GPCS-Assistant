@@ -839,9 +839,12 @@ def test_partial_parent_proposal_cannot_trigger_the_superseded_measurement(reply
         assert not reads and not answer.json().get('facts')
 
 
-def test_polite_method_question_with_an_experiment_id_is_planned_as_a_new_request():
+@pytest.mark.parametrize('changed', [
+    'Could you show me the registered method for experiment 77?',
+    'Leave that reading for now. Which Methods entry was registered in experiment 77? Give the source.',
+])
+def test_method_question_with_an_experiment_id_is_planned_as_a_new_request(changed):
     first = '查记录 B-5 的测量值。'
-    changed = 'Could you show me the registered method for experiment 77?'
     record = {'action':{'tool':'record_measurements','recordId':'B-5','target':{
         'type':'experiment','mode':'reference','reference':'demonstrative'}}}
     def proposal(payload):
