@@ -82,7 +82,8 @@ _MEASUREMENT_FACTS = re.compile(
     r'saved\s+values?|units?)\b(?!\s+records?\b)|\b(?:include|give|show|list)\s+(?:the\s+)?values?\b', re.I,
 )
 _MEASUREMENT_RELATION_LABEL = re.compile(
-    r'\b(?:direct|contextual)\s+measurement\s+(?=(?:associations?|links?|relationships?|references?)\b)', re.I,
+    r'\b(?:direct|contextual)\s+measurement\s+(?=(?:associations?|links?|relationships?|references?)\b)|'
+    r'\bmeasurement-(?=(?:linked|associated|related)\s+experiments?\b)', re.I,
 )
 _RECORD_IN_EXPERIMENT_SET = re.compile(
     r'(?:仅|只)(?:经|由|通过)?(?:遗传|生物)?背景关联(?:的)?实验'

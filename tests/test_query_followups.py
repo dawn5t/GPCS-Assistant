@@ -878,6 +878,29 @@ def test_possessive_reference_after_page_change_waits_before_reading_either_part
         assert set(requests) <= {'/api/part/view'}
 
 
+def test_measurement_link_description_keeps_an_experiment_list():
+    question = ('For part 84, show directly measurement-linked experiments. '
+                'Table: names only. Place the citations underneath.')
+    proposal = part_plan('84', presentation=dict(format='table', columns=['name'], sourcePlacement='afterTable'))
+    proposal['action']['relationshipKinds'] = ['direct-records']
+    reads = []
+
+    def catalog(request):
+        reads.append((request.url.path, request.url.params.get('relation')))
+        return part_and_experiment(request)
+
+    with scenario_client({question: [proposal, {'changes': []}]}, catalog) as client:
+        client.get('/assistant/capabilities')
+        answer = ask(client, 'experiment-grain', question)
+    assert answer['appliedQuery']['resultKind'] == 'experiments'
+    assert answer['appliedQuery']['relationshipKinds'] == ['direct-records']
+    assert answer['display']['columns'] == ['name'] and answer['display']['sourcePlacement'] == 'afterTable'
+    assert answer['partExperiments']['experiments'][0]['experimentId'] == '85'
+    assert 'experiment:85' in {source['sourceId'] for source in answer['sources']}
+    assert ('/api/part/84/experiments', 'direct') in reads
+    assert all(not path.endswith('/relationships') for path, _ in reads)
+
+
 @pytest.mark.parametrize('instruction,model_columns,expected,unavailable', [
     ('Give the measurement name, value, unit, and source link.',
      [], ['measurementName', 'value', 'unit', 'source'], []),
