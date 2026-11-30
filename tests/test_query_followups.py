@@ -90,7 +90,8 @@ def test_record_parent_reply_completes_the_original_measurement(known_record):
     supplied = {'continuation': 'clarification', 'action': {'tool': 'object_details', 'target': parent}}
     reconstructed = {'continuation': 'clarification', 'action': dict(record, target=parent),
                      'requirements': [dict(record_quote, source='context')]}
-    with scenario_client({first: initial, reply: supplied if known_record else [supplied, reconstructed]},
+    with scenario_client({first: initial, reply: {'decision':'supply','experimentId':'77','quote':reply}
+                          if known_record else [supplied, reconstructed]},
                          upstream) as client:
         client.get('/assistant/capabilities')
         waiting = ask(client, 'record', first)
@@ -719,10 +720,7 @@ def test_missing_experiment_name_and_candidate_keep_the_record_identity(switch_b
     proposals = {
         first: {'action': {'tool': 'record_measurements', 'target': {
             'mode': 'reference', 'type': 'experiment', 'reference': 'demonstrative'}, 'recordId': '1_2'}},
-        name: [{'action': {'tool': 'object_details', 'target': {
-            'mode': 'name', 'type': 'experiment', 'value': 'Run alpha'}, 'fields': ['ID']}},
-            {'continuation': 'clarification', 'action': {'tool': 'record_measurements', 'target': {
-                'mode': 'name', 'type': 'experiment', 'value': 'Run alpha'}, 'recordId': '1_2'}}],
+        name: {'decision':'supply','experimentName':'Run alpha','quote':name},
         new: part_plan('58'),
     }
     with scenario_client(proposals, upstream) as client:
@@ -747,6 +745,121 @@ def test_missing_experiment_name_and_candidate_keep_the_record_identity(switch_b
         assert [(item['experimentId'], item['recordId'], item['value']) for item in response.json()['facts']] == [
             ('13', '1_2', 13)]
         assert details == ['/api/experiment/detail/13']
+
+
+@pytest.mark.parametrize('message,identity,record', [
+    ('我查过了，就是 77 那个', '77', 'QA-2_5'),
+    ("I checked, it's 77.", '77', 'QA-2_5'),
+    ('我不知道名字，但实验编号是77。', '77', 'QA-2_5'),
+    ('不是实验77，是实验78。', '78', 'QA-2_5'),
+    ('Experiment 77.', '77', 'QA-2_5'),
+    ('实验 77，刚才说错了，记录是 QA-2_6。', '77', 'QA-2_6'),
+    ('实验 77，刚才的记录号写错了，应当是 QA-2_6。', '77', 'QA-2_6'),
+    ('实验 77，刚才的记录号写错了，应当是 QA-2_50。', '77', 'QA-2_50'),
+])
+def test_verified_parent_reply_preserves_or_explicitly_corrects_the_record(message, identity, record):
+    question = '记录 QA-2_5 测了什么？'
+    first = {'action':{'tool':'record_measurements','recordId':'QA-2_5','target':{
+        'type':'experiment','mode':'reference','reference':'demonstrative'}}}
+    proposal = {'decision':'supply','experimentId':identity,'quote':identity}
+    if message == 'Experiment 77.':
+        proposal = {'decision':'new'}
+    if record != 'QA-2_5':
+        if record == 'QA-2_50':
+            proposal = {'decision':'correct', 'experimentId':'77', 'experimentName':None,
+                        'quote':message, 'recordId':'QA-2_50', 'recordQuote':'应当是 QA-2_50'}
+        elif '应当' in message:
+            proposal = {'decision':'correct', 'recordId':record, 'recordQuote':'刚才的记录号写错了，应当是 QA-2_6'}
+        else:
+            proposal.update(recordId=record, recordQuote='记录是 QA-2_6')
+    reads = []
+    def catalog(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items':[]})
+        reads.append(request.url.path)
+        return httpx.Response(200, json={'ID':int(identity),'name':'Fixture experiment','records':[
+            {'ID':'QA-2_5','name':'First','value':0,'unit':''}, {'ID':'QA-2_6','name':'Revised','value':6,'unit':'AU'},
+            {'ID':'QA-2_50','name':'Revised','value':50,'unit':'AU'}]})
+    with scenario_client({question:first,message:proposal}, catalog) as client:
+        client.get('/assistant/capabilities')
+        waiting = ask(client, 'question', question)
+        answer = ask(client, 'answer', message, waiting)
+    assert reads == ['/api/experiment/detail/' + identity]
+    assert [(r['experimentId'],r['recordId']) for r in answer['facts']] == [(identity,record)]
+
+
+def test_record_can_be_corrected_before_the_experiment_is_known():
+    question, change = '记录 B-5 的值？', '不是 B-5，记录是 B-50，实验号我再查。'
+    initial = {'action':{'tool':'record_measurements','target':{
+        'type':'experiment','mode':'reference','reference':'demonstrative'}, 'recordId':'B-5'}}
+    corrected = {'decision':'correct', 'recordId':'B-50', 'recordQuote':'记录是 B-50'}
+    def supply(payload):
+        assert payload['missingExperiment']['recordId'] == 'B-50'
+        return {'decision':'supply','experimentId':'77','quote':'77'}
+    reads = []
+    def catalog(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items':[]})
+        reads.append(request.url.path)
+        return httpx.Response(200, json={'ID':77,'name':'Fixture','records':[
+            {'ID':'B-5','name':'Older','value':5,'unit':''}, {'ID':'B-50','name':'Correct','value':50,'unit':''}]})
+    with scenario_client({question:initial, change:corrected, '77':supply}, catalog) as client:
+        client.get('/assistant/capabilities')
+        first = ask(client, 'first', question)
+        waiting = ask(client, 'change', change, first)
+        assert waiting['status'] == 'clarification' and reads == []
+        answer = ask(client, 'parent', '77', waiting)
+    assert reads == ['/api/experiment/detail/77']
+    assert [(r['recordId'],r['value']) for r in answer['facts']] == [('B-50',50)]
+
+
+@pytest.mark.parametrize('reply,decision', [('先别查实验 77', 'supply'), ('请改查实验 77 的登记方法', 'supply'),
+    ('Experiment 77, I am not sure.', 'supply'), ('实验 77，记录要换成 B-50', 'supply'),
+    ('Experiment 77, I am not sure.', 'new'), ('What is the registered method for experiment 77?', 'supply'),
+    ('My interest is the registration on experiment 77.', 'supply'),
+    ('Experiment 77. My interest is its registration.', 'supply')])
+def test_partial_parent_proposal_cannot_trigger_the_superseded_measurement(reply, decision):
+    first = '查记录 B-5 的测量值。'
+    record = {'action':{'tool':'record_measurements','recordId':'B-5','target':{
+        'type':'experiment','mode':'reference','reference':'demonstrative'}}}
+    reads = []
+    def catalog(request):
+        if request.url.path != '/api/part/view':
+            reads.append(request.url.path)
+        return httpx.Response(200, json={'items':[]})
+    def proposal(payload):
+        if 'missingExperiment' in payload or reply.startswith(('请', 'What')):
+            return {'decision':decision,'experimentId':'77' if decision == 'supply' else '88','quote':'77'}
+        return {'action':{'tool':'object_details','target':{'type':'experiment','mode':'id','id':'77'},'fields':['name']}}
+    with scenario_client({first:record, reply:proposal},catalog) as client:
+        client.get('/assistant/capabilities')
+        waiting = ask(client, 'first', first)
+        answer = client.post('/assistant/query', json={'conversationId':waiting['conversationId'],
+            'requestId':'parent', 'scopeKey':'fixture', 'message':reply})
+        assert not reads and not answer.json().get('facts')
+
+
+def test_polite_method_question_with_an_experiment_id_is_planned_as_a_new_request():
+    first = '查记录 B-5 的测量值。'
+    changed = 'Could you show me the registered method for experiment 77?'
+    record = {'action':{'tool':'record_measurements','recordId':'B-5','target':{
+        'type':'experiment','mode':'reference','reference':'demonstrative'}}}
+    def proposal(payload):
+        if 'missingExperiment' in payload:
+            return {'decision':'supply','experimentId':'77','quote':'77'}
+        return {'action':{'tool':'experiment_method','target':{'type':'experiment','mode':'id','id':'77'}}}
+    def catalog(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items':[]})
+        assert request.url.path == '/api/experiment/detail/77'
+        return httpx.Response(200, json={'ID':77, 'name':'Fixture', 'methodID':None,
+                              'records':[{'ID':'B-5','name':'Old task','value':8,'unit':''}]})
+    with scenario_client({first:record, changed:proposal},catalog) as client:
+        client.get('/assistant/capabilities')
+        waiting = ask(client, 'first', first)
+        answer = ask(client, 'new', changed, waiting)
+    assert not answer['facts']
+    assert answer['experimentMethod']['registrationState'] == 'unregistered'
 
 
 @pytest.mark.parametrize('failure, http_status', [('projection', 500), ('timeout', 504)])

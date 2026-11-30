@@ -202,14 +202,14 @@ def validate_plan(plan: QueryPlan, message: str, *, repair_fields: set[str],
             if not target.id or not target.id.isdigit() or int(target.id)<1:
                 errors.append('Target ID must be positive.')
             identities = requested_object_ids(mentions, target.type)
-            if len(identities) > 1:
+            if len(identities) > 1 and not supplied_target:
                 repair_fields.add('action.target')
                 errors.append('This operation reads one object. Resolve the conflicting IDs of the same type.')
             elif not (supplied_target or retained_target) and target.id not in identities:
                 repair_fields.add('action.target')
                 errors.append('Explicit typed ID must be present in question; page references use reference mode.')
         elif target.mode=='name':
-            if not target.value or not literal_entity_name(message,target.value) or re.search(r'请列|附来源|列成表|please list',target.value,re.I):
+            if not target.value or (not supplied_target and not literal_entity_name(message,target.value)) or re.search(r'请列|附来源|列成表|please list',target.value,re.I):
                 repair_fields.add('action.target')
                 errors.append('Target name must be a literal entity name, not output instructions.')
         elif target.reference is None:

@@ -29,7 +29,7 @@ def test_greeting_between_failed_parent_read_and_retry_preserves_the_bound_recor
         'type':'experiment', 'mode':'reference', 'reference':'previous'})}
     proposals = {
         '列出元件 84 的关联实验。':part_plan('84'), first:{'action':original},
-        parent:{'continuation':'clarification','action':dict(original, target={'type':'experiment','mode':'id','id':'77'})},
+        parent:{'decision':'supply','experimentId':'77','quote':parent},
         '重试刚才失败的查询':retry,
     }
     with scenario_client(proposals, catalog) as client:

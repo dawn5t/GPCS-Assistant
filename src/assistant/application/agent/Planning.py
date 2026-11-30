@@ -14,8 +14,9 @@ from assistant.application.agent.ConditionFields import (
     requested_removals, standalone_bound,
 )
 from assistant.application.agent.Followups import remove_search_echoes, revise_query
+from assistant.application.agent.RecordResume import resume_record
 from assistant.application.agent.QueryIntent import (
-    ENTITY, ID_WIDTH, QUOTED_NAME, entity_kind, explicit_context_scope, has_named_target, numbered_mentions,
+    QUOTED_NAME, standalone_target, explicit_context_scope, has_named_target, numbered_mentions,
     short_context_scope, typed_reference, without_format_examples,
 )
 from assistant.application.agent.Validation import identifies_successful_task, normalize_hosts, resolve_reference, validate_plan
@@ -96,29 +97,6 @@ _SINGLE_COLUMN = re.compile(r'(?:(?:我)?只(?:看|要|列出|显示|给我)|(?:
                             r'(?:(?:给我)?(?:就行|即可|就好)|\s+only)?', re.I)
 
 
-def _only_supplies_target(message: str, target: Target, pending: PendingClarification) -> bool:
-    if pending.missing != 'target' or target.type != pending.target:
-        return False
-    reply = message.strip(_REPLY_PUNCTUATION)
-    if target.mode == 'id':
-        digits = reply.translate(ID_WIDTH)
-        if digits.isascii() and digits.isdecimal() and digits.lstrip('0') == target.id:
-            return True
-        return any(item.type == target.type and item.id == target.id
-                   and re.fullmatch(r'(?:在|属于|in(?:\s+the)?)?', reply[:match.start()].strip(), re.I)
-                   and reply[match.end():].strip() in ('', '里', '中', '里面')
-                   for item, match in numbered_mentions(reply))
-    if target.mode == 'name':
-        if reply == target.value:
-            return True
-        for quote in QUOTED_NAME.finditer(reply):
-            prefix = reply[:quote.start()].strip()
-            if (quote.end() == len(reply) and quote[0][1:-1] == target.value
-                    and (not prefix or (re.fullmatch(ENTITY, prefix, re.I) and entity_kind(prefix) == target.type))):
-                return True
-    return False
-
-
 async def plan(model, message, current, previous=None, *, language=None,
                pending: PendingClarification | None = None,
                last: PlannedQuery | None = None, failed_request: Query | None = None,
@@ -133,9 +111,18 @@ async def plan(model, message, current, previous=None, *, language=None,
             field = base.plan.action.conditions[next(iter(removed))].field
             change = QueryPlan(continuation='revision', action=SearchAction(tool='experiment_search', removeConditions=[field]))
             return revise_query(base, change, question, ())
-    prepared = await _propose(model, message, current, previous, language=language, pending=pending,
-                              last=last, failed_request=failed_request, failed_plan=failed_plan,
-                              selected_scope=selected_scope, failed_draft=failed_draft)
+    prepared = None
+    if (pending and pending.missing == 'target' and pending.target == 'experiment' and not pending.previous
+            and pending.plan and isinstance(pending.plan.action, ObjectAction)
+            and pending.plan.action.tool == 'record_measurements' and pending.plan.action.recordId
+            and (failed_plan is None or failed_request is not None and failed_request.message == message)):
+        prepared = await resume_record(model, message, pending)
+        if prepared is None:
+            pending = None
+    if prepared is None:
+        prepared = await _propose(model, message, current, previous, language=language, pending=pending,
+                                  last=last, failed_request=failed_request, failed_plan=failed_plan,
+                                  selected_scope=selected_scope, failed_draft=failed_draft)
     if selected_scope:
         return replace(prepared, page=current, bound_target=current if selected_scope == 'page' else previous)
     if isinstance(prepared, PendingClarification):
@@ -217,6 +204,8 @@ async def _propose(model, message, current, previous=None, *, language=None,
             payload.update(validationErrors=saved_draft.issues, allowed=sorted(allowed), repair=True,
                            previousPlan=repair_draft.model_dump())
     for attempt in range(int(saved_draft is not None), 2):
+        if model.calls >= model.config.model_calls:
+            raise PlanUnverified(saved_draft)
         remaining=model.deadline-perf_counter()-model.config.gpcs_timeout-model.config.response_reserve_seconds
         if remaining<=0:
             raise Failure(504, 'query_timeout', '本轮查询规划超时。')
@@ -306,7 +295,8 @@ async def _propose(model, message, current, previous=None, *, language=None,
                     and not numbered_mentions(without_format_examples(message)) and not explicit_context_scope(message)):
                 proposal.continuation = 'revision'
             supplied_target = bool(pending and isinstance(proposal.action, ObjectAction)
-                                   and _only_supplies_target(message, proposal.action.target, pending))
+                                   and pending.missing == 'target' and proposal.action.target.type == pending.target
+                                   and standalone_target(message, proposal.action.target))
             if (edit_base and isinstance(edit_base.plan.action, SearchAction) and len(edit_base.plan.action.conditions) > 1
                     and UNSPECIFIED_REMOVAL.fullmatch(message.strip())):
                 return PendingClarification(message, 'condition', page=current, revision_base=edit_base)

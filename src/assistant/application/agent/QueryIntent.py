@@ -179,6 +179,27 @@ def requested_object_ids(mentions: list[tuple[ObjectRef, re.Match[str]]], kind: 
     return selected - excluded if ids <= selected | excluded else set()
 
 
+def standalone_target(message: str, target: Target) -> bool:
+    reply = message.strip(' \t\r\n.。，、?!？！')
+    if target.mode == 'id':
+        digits = reply.translate(ID_WIDTH)
+        if digits.isascii() and digits.isdecimal() and digits.lstrip('0') == target.id:
+            return True
+        return any(item.type == target.type and item.id == target.id
+                   and re.fullmatch(r'(?:在|属于|in(?:\s+the)?)?', reply[:match.start()].strip(), re.I)
+                   and reply[match.end():].strip() in ('', '里', '中', '里面')
+                   for item, match in numbered_mentions(reply))
+    if target.mode == 'name':
+        if reply == target.value:
+            return True
+        for quote in QUOTED_NAME.finditer(reply):
+            prefix = reply[:quote.start()].strip()
+            if (quote.end() == len(reply) and quote[0][1:-1] == target.value
+                    and (not prefix or (re.fullmatch(ENTITY, prefix, re.I) and entity_kind(prefix) == target.type))):
+                return True
+    return False
+
+
 def _record_mentions(question: str, identity: str) -> list[tuple[int, int, str]]:
     quotes = list(QUOTED_NAME.finditer(question))
     spans = []

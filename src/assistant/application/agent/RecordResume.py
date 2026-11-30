@@ -1,0 +1,251 @@
+"""Complete the missing experiment on a previously validated record lookup."""
+import re
+from dataclasses import replace
+from time import perf_counter
+from typing import Literal
+
+from pydantic import Field, model_validator
+
+from assistant.application.Conversation import PendingClarification
+from assistant.application.Query import PlannedQuery, PlanUnverified, QueryValue, Requirement, Target
+from assistant.application.agent.QueryIntent import (
+    ID_WIDTH, QUOTED_NAME, numbered_mentions, record_reference_matches, standalone_target, without_format_examples,
+)
+from assistant.application.agent.Validation import validate_plan
+from assistant.contracts.Failure import Failure
+
+
+class ExperimentReply(QueryValue):
+    decision: Literal['supply', 'correct', 'new', 'unclear']
+    experimentId: str | None = Field(default=None, pattern=r'^[1-9][0-9]{0,19}$')
+    experimentName: str | None = Field(default=None, min_length=1, max_length=200)
+    quote: str | None = None
+    recordId: str | None = None
+    recordQuote: str | None = None
+
+    @model_validator(mode='before')
+    @classmethod
+    def ignore_unconfirmed_experiment(cls, value):
+        if isinstance(value, dict) and value.get('decision') in ('new', 'unclear'):
+            # A guessed identity echoed with an abstention cannot become an executable target.
+            return {key: item for key, item in value.items() if key not in ('experimentId', 'experimentName', 'quote')}
+        return value
+
+    @model_validator(mode='after')
+    def check_evidence(self):
+        if self.decision == 'supply':
+            if (self.experimentId is None) == (self.experimentName is None) or not self.quote:
+                raise ValueError('Supply one experiment ID or name and quote its evidence.')
+            if bool(self.recordId) != bool(self.recordQuote):
+                raise ValueError('A record correction needs the new record and its quote.')
+        elif self.decision == 'correct' and not (self.recordId and self.recordQuote):
+            raise ValueError('A record-only correction needs its new record ID and verbatim evidence.')
+        return self
+
+
+_INSTRUCTION = """You asked which experiment owns the saved record. Interpret only the user's latest message.
+Use supply for an affirmative experiment ID or exact name, including a standalone number or name.
+Copy the evidence verbatim in quote. Preserve the saved record by omitting recordId and recordQuote.
+If the user explicitly corrects the record, supply its complete new ID and a separate verbatim recordQuote.
+Use correct for a record correction. If this message also identifies the experiment include its ID or name and quote.
+Use unclear for uncertain, excluded, conflicting or absent experiment identities. A sample ID is not an experiment.
+Use new only for an independent question. Return the compact decision, not a query plan."""
+
+_UNCERTAIN = re.compile(r'不(?:确定|知道|清楚)|可能|也许|要么|或者|\b(?:maybe|perhaps|either|unsure|uncertain|not sure|or)\b', re.I)
+_EXCLUDED = re.compile(r'不是|不对|排除|(?:先)?(?:别|不要|不用|暂缓|暂停)查|\b(?:not|never|exclude\w*)\b', re.I)
+_CLAUSE_END = re.compile(r'[,，;；。!?！？\n]|\.(?=\s|$)')
+_AFFIRMATION = re.compile(r"\s*(?:(?:它|这个|那个|编号|名称|名字|实验)?(?:就是|是|叫|叫做|名为)|"
+                          r"(?:it(?:'s| is)|that(?:'s| is)|(?:the )?(?:name|ID) is|(?:the )?experiment (?:named|called)))", re.I)
+_OTHER_SLOT = re.compile(r'样本|元件|温度|浓度|\b(?:sample|part|temperature|concentration)\b', re.I)
+_RECORD_LABEL = re.compile(r'记录|\brecord\b', re.I)
+_VERIFICATION_ASIDE = re.compile(
+    r"(?:I(?:\s+(?:have|just|already))?\s+(?:checked|confirmed|verified)(?:\s+(?:my|the)\s+(?:notes|records))?"
+    r"|(?:我)?(?:刚(?:刚|才)?|已经)?(?:查|核对|确认|翻)(?:过|了)?(?:笔记|记录)?了?"
+    r"|(?:我)?(?:还)?不知道(?:它的)?(?:名字|名称))", re.I)
+_CHANGE_TOPIC = re.compile(r'^\s*(?:算了|换(?:个|一个)问题|换个话题|先不查(?:这|那)|(?:请)?改查|'
+                           r'(?:never mind|forget that|new question|different question)\b)', re.I)
+_QUESTION = re.compile(r'(?:^|[,，。;；]\s*)(?:请(?:帮我)?(?:查|找|列)|(?:列出|查询|查一下)|'
+                       r'(?:what|which|how|where|who)\b)|\b(?:show|find|list|look up)\s+|'
+                       r'(?:是什么|有哪些|怎么做|用在哪些)', re.I)
+
+
+def _confirmed_target(reply: ExperimentReply, message: str) -> Target | None:
+    wording = without_format_examples(message).strip()
+    quote = reply.quote
+    if quote not in wording:
+        return None
+    literal = reply.experimentId or reply.experimentName
+    if reply.experimentId:
+        pattern = r'(?<![\w./+|-])0*' + literal + r'(?![\w|/+\-]|\.\d)'
+    else:
+        if literal.isdecimal() or _OTHER_SLOT.search(literal):
+            return None
+        pattern = r'(?<![\w./+|-])' + re.escape(literal) + r'(?![\w/+|-])'
+    operand = re.compile(pattern, re.ASCII)
+    if not operand.search(quote.translate(ID_WIDTH) if reply.experimentId else quote):
+        return None
+    target = (Target(type='experiment', mode='id', id=literal) if reply.experimentId else
+              Target(type='experiment', mode='name', value=literal))
+    confirmed = False
+    boundaries = QUOTED_NAME.sub(lambda m: ' ' * len(m[0]), wording)
+    start = 0
+    for end in [m.start() for m in _CLAUSE_END.finditer(boundaries)] + [len(wording)]:
+        clause = wording[start:end].strip()
+        start = end + 1
+        plain = QUOTED_NAME.sub(' ', clause)
+        mentions = {ref.id for ref, _ in numbered_mentions(clause) if ref.type == 'experiment'}
+        value = operand.search(clause.translate(ID_WIDTH) if reply.experimentId else clause)
+        if _UNCERTAIN.search(plain) and (mentions or value or re.search(r'\d|实验|\bexperiment\b', plain, re.I)
+                                         or re.fullmatch(r'(?:我|还|我还)?不确定|(?:I(?: am|\x27m) )?(?:unsure|not sure)', plain, re.I)):
+            return None
+        if _EXCLUDED.search(plain):
+            if value:
+                return None
+            continue
+        if mentions:
+            if mentions != {reply.experimentId}:
+                return None
+            # Check whether this phrase actually supplies the slot. An experiment
+            # appearing as the object of a request for something else is insufficient.
+            assertion = re.sub(r'^(?:但是|但|不过|but\b)\s*', '', clause, flags=re.I)
+            prefix = _AFFIRMATION.match(assertion)
+            if prefix:
+                assertion = assertion[prefix.end():]
+            if standalone_target(assertion, target):
+                confirmed = True
+            else:
+                return None
+        elif value:
+            prefix = clause[:value.start()].strip(' 「『“"')
+            suffix = clause[value.end():].strip(' 」』”"')
+            standalone = wording.strip(' 。.!！?？「」『』“”"') == clause.strip(' 「」『』“”"') and not prefix
+            typed_name = not reply.experimentId and re.fullmatch(r'(?:实验(?:名称|名)?(?:是|为|叫)?|experiment(?: named| called)?)', prefix, re.I)
+            if (standalone or typed_name or (_AFFIRMATION.fullmatch(prefix) and not _OTHER_SLOT.search(wording)
+                                            and not _RECORD_LABEL.search(clause))) and suffix in ('', '那个', '这个'):
+                confirmed = True
+            else:
+                return None
+        elif clause and not _VERIFICATION_ASIDE.fullmatch(clause):
+            # A second substantive clause must be accounted for as a record
+            # correction. Its new value and evidence are validated before execution.
+            correction = reply.recordId and (
+                reply.recordQuote and (clause in reply.recordQuote or reply.recordQuote in clause)
+                or _RECORD_LABEL.search(clause) or re.fullmatch(r'(?:刚才)?(?:我)?(?:说|写)错了', clause))
+            if not correction:
+                return None
+    return target if confirmed else None
+
+
+async def resume_record(model, message: str, pending: PendingClarification) -> PlannedQuery | PendingClarification | None:
+    saved = pending.plan
+    visible = without_format_examples(message)
+    request = QUOTED_NAME.sub(' ', visible)
+    if _CHANGE_TOPIC.match(request) or _QUESTION.search(request):
+        return None
+    payload = {'message':message, 'missingExperiment':{'question':pending.question, 'tool':saved.action.tool,
+               'recordId':saved.action.recordId, 'presentation':saved.presentation.model_dump(exclude_defaults=True)}}
+    question = pending.question + '\n' + message
+    while model.calls < model.config.model_calls:
+        remaining = model.deadline - perf_counter() - model.config.gpcs_timeout - model.config.response_reserve_seconds
+        if remaining <= 0:
+            raise Failure(504, 'query_timeout', '本轮查询规划超时。')
+        reply = await model.structured(_INSTRUCTION, payload, ExperimentReply, timeout_seconds=remaining,
+                        max_output_tokens=model.config.local_model_plan_tokens if model.config.model_provider=='local' else None)
+        if reply is None:
+            if model.last_failure not in ('ValidationError','JSONDecodeError'):
+                raise Failure(503, 'model_unavailable', '本次查询暂时无法规划。')
+            payload['validationErrors'] = model.validation_errors
+            continue
+        if reply.decision in ('new', 'unclear'):
+            # The last question explicitly asked for this slot. A standalone ID
+            # cannot reassign the stored record task to a generic overview.
+            bare = message.strip(' 。.!！?？').translate(ID_WIDTH)
+            mentions = numbered_mentions(message)
+            identity = bare.lstrip('0') if re.fullmatch(r'[0-9]{1,20}', bare) else None
+            if len(mentions) == 1 and mentions[0][0].type == 'experiment':
+                identity = mentions[0][0].id
+            if identity and standalone_target(message, Target(type='experiment', mode='id', id=identity)):
+                reply = ExperimentReply(decision='supply', experimentId=identity, quote=message)
+            elif reply.decision == 'new':
+                if _UNCERTAIN.search(request) or _EXCLUDED.search(request):
+                    return pending
+                return None
+        if reply.decision == 'correct':
+            # The change decision describes the record. The same sentence can
+            # independently and explicitly identify the experiment as well.
+            if not (reply.experimentId or reply.experimentName):
+                parents = [(ref, match) for ref, match in numbered_mentions(message) if ref.type == 'experiment']
+                if len(parents) == 1:
+                    ref, match = parents[0]
+                    reply = reply.model_copy(update={'experimentId':ref.id, 'quote':message[match.start():match.end()]})
+            if bool(reply.experimentId) != bool(reply.experimentName) and reply.quote and _confirmed_target(reply, message):
+                reply = reply.model_copy(update={'decision':'supply'})
+        updated_record = False
+        plan = saved.model_copy(deep=True)
+        if reply.recordId and reply.recordId != saved.action.recordId:
+            clauses = _CLAUSE_END.split(visible)
+            record_clause = ''
+            for index, clause in enumerate(clauses):
+                if reply.recordId not in clause or _EXCLUDED.search(clause) or _UNCERTAIN.search(clause):
+                    continue
+                record_clause = clause
+                if index and _RECORD_LABEL.search(clauses[index-1]) and re.match(
+                        r'\s*(?:应(?:当|该)?是|(?:应该)?为|是|(?:it )?should be|(?:it is|use)\b)', clause, re.I):
+                    record_clause = clauses[index-1] + '，' + clause
+                break
+            if (not record_clause or not reply.recordQuote or reply.recordQuote not in visible
+                    or reply.recordId not in reply.recordQuote
+                    or not _RECORD_LABEL.search(record_clause + ' ' + reply.recordQuote)
+                    or _OTHER_SLOT.search(record_clause)
+                    or not record_reference_matches(record_clause, reply.recordId, None, (reply.recordId,))):
+                if reply.decision == 'unclear':
+                    return pending
+                payload['validationErrors'] = ['Quote only the positively identified replacement record.']
+                continue
+            updated_record = True
+            plan.action.recordId = reply.recordId
+            plan.requirements = [item for item in plan.requirements if item.path != 'action.recordId']
+            plan.requirements.append(Requirement(role='target', path='action.recordId', quote=reply.recordQuote,
+                                                 source='current', start=message.index(reply.recordQuote)))
+        if reply.decision in ('unclear','correct'):
+            if updated_record:
+                # Once this reply becomes retained context its offsets address the joined question.
+                plan.requirements[-1].source = 'context'
+                plan.requirements[-1].start += len(pending.question) + 1
+                return replace(pending, question=question, plan=plan)
+            if reply.decision == 'correct':
+                return pending
+            explicit = numbered_mentions(message)
+            bare = message.strip(' 。.!！').translate(ID_WIDTH)
+            if bare.isascii() and bare.isdecimal() or (
+                    len(explicit) == 1 and explicit[0][0].type == 'experiment'
+                    and not _UNCERTAIN.search(message) and not _EXCLUDED.search(message)):
+                payload['validationErrors'] = ['Check the explicit experiment in the current reply.']
+                continue
+            return pending
+        target = _confirmed_target(reply, message)
+        if target is None:
+            return pending
+        if not updated_record:
+            # An identified experiment cannot authorize dropping a change to the record in another clause.
+            record_clauses = [clause for clause in _CLAUSE_END.split(without_format_examples(message))
+                              if _RECORD_LABEL.search(clause)]
+            if any(re.search(r'改|换|错|纠正|\b(?:change|switch|correct|instead|wrong)\b', clause, re.I)
+                   or (re.search(r'[A-Za-z0-9]+[_.|-][A-Za-z0-9_|-]+', clause)
+                       and not record_reference_matches(clause, saved.action.recordId, target.id, (saved.action.recordId,)))
+                   for clause in record_clauses):
+                payload['validationErrors'] = ['Bind the record change in the current reply before reading the experiment.']
+                continue
+        plan.continuation = 'clarification'
+        plan.action.target = target
+        plan.requirements = [item if updated_record and item.path == 'action.recordId'
+                             else item.model_copy(update={'source':'context'}) for item in plan.requirements
+                             if not item.path.startswith('action.target')]
+        path = 'action.target.id' if target.mode == 'id' else 'action.target.value'
+        plan.requirements.append(Requirement(role='target', path=path, quote=reply.quote, source='current',
+                                             start=message.index(reply.quote)))
+        errors = validate_plan(plan, question, repair_fields=set(), supplied_target=True)
+        if not errors:
+            return PlannedQuery(plan, question)
+        payload['validationErrors'] = errors
+    raise PlanUnverified()
