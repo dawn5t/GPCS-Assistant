@@ -1,6 +1,6 @@
 # GPCS Assistant
 
-GPCS Assistant is a read-only research service for GPCS-Web. It answers questions about parts, experiments, measurements, and methods with links to the underlying GPCS records.
+GPCS Assistant answers questions about parts, experiments, measurements, and methods with links to the underlying GPCS records. An opt-in local preview also supports experiment upload and readback QC from the GPCS-Web panel. [Experiment upload setup](docs/deployment.md#实验录入-v1-本机预览)
 
 ## Getting started
 

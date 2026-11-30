@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "gpcs-assistant"
 version = "0.1.0"
-description = "Read-only research assistant for GPCS"
+description = "Research assistant and opt-in experiment upload for GPCS"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -16,6 +16,9 @@ dependencies = [
     "pydantic-settings>=2,<3",
     "uvicorn>=0.30,<1",
     "httpx>=0.27,<1",
+    "python-multipart>=0.0.22,<1",
+    "openpyxl>=3.1.5,<4",
+    "defusedxml>=0.7,<1",
 ]
 
 [project.optional-dependencies]

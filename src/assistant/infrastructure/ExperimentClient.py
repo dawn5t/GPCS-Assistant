@@ -1,0 +1,178 @@
+"""The fixed-target experiment registration and verification protocol."""
+
+import json
+from typing import Literal, TypeVar
+
+import httpx
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+
+from assistant.contracts.Upload import ExperimentData, PositiveID, TargetObject, UploadProfile
+
+
+MetadataValue = bool | int | str | list[str]
+ModelType = TypeVar('ModelType')
+
+
+class UploadUpstreamError(RuntimeError):
+    def __init__(self, message: str, *, rejected: bool = False):
+        super().__init__(message)
+        self.rejected = rejected
+
+
+class MetadataSpec(BaseModel):
+    model_config = ConfigDict(strict=True)
+    ID: PositiveID
+    name: str
+    type: str
+    mandatory: bool
+
+
+class MetadataEntry(BaseModel):
+    ID: PositiveID
+    value: MetadataValue
+
+
+class CsvFileFormat(BaseModel):
+    model_config = ConfigDict(strict=True)
+    name: str
+    multipleFiles: bool
+    acceptedSuffixes: list[list[str]]
+
+
+class FileSpecs(BaseModel):
+    fileFormats: list[CsvFileFormat]
+
+
+class Template(BaseModel):
+    fileName: str
+
+
+class CatalogItem(BaseModel):
+    model_config = ConfigDict(strict=True)
+    ID: PositiveID
+    name: str
+
+
+class Pagination(BaseModel):
+    model_config = ConfigDict(strict=True)
+    pageIndex: int = Field(ge=1)
+    pageCount: int = Field(ge=0)
+    itemCount: int = Field(ge=0)
+
+
+class CatalogPage(BaseModel):
+    pagination: Pagination
+    items: list[CatalogItem]
+
+
+class Detail(ExperimentData):
+    ID: PositiveID
+
+
+class Registration(BaseModel):
+    model_config = ConfigDict(strict=True)
+    experimentID: PositiveID
+
+
+class ExperimentClient:
+    def __init__(self, http: httpx.AsyncClient, max_response_bytes: int, max_pages: int):
+        self.http = http
+        self.max_response_bytes = max_response_bytes
+        self.max_pages = max_pages
+
+    async def _request(self, path: str, schema: type[ModelType] | object, *, method: str = 'GET',
+                       params=None, data=None, files=None) -> ModelType:
+        try:
+            async with self.http.stream(method, path, params=params, data=data, files=files) as response:
+                if response.status_code != 200:
+                    raise UploadUpstreamError(
+                        f'GPCS {path} returned HTTP {response.status_code}.',
+                        rejected=method == 'POST' and response.status_code in (400, 401, 422),
+                    )
+                payload = bytearray()
+                async for chunk in response.aiter_bytes(chunk_size=65536):
+                    payload.extend(chunk)
+                    if len(payload) > self.max_response_bytes:
+                        raise UploadUpstreamError(f'GPCS {path} exceeded the response limit.')
+                return TypeAdapter(schema).validate_json(payload)
+        except httpx.HTTPError as exc:
+            raise UploadUpstreamError(f'GPCS {path} could not be reached.') from exc
+        except ValidationError as exc:
+            raise UploadUpstreamError(f'GPCS {path} returned an unverified response.') from exc
+
+    async def metadata(self, profile: UploadProfile) -> list[MetadataEntry]:
+        specs = await self._request('experiment/specs/file', FileSpecs)
+        formats = [value for value in specs.fileFormats if value.name == 'CSV']
+        if len(formats) != 1 or formats[0].multipleFiles or formats[0].acceptedSuffixes != [['.csv']]:
+            raise UploadUpstreamError('The target must enable single-file CSV registration.')
+        templates = await self._request('experiment/templates/CSV', list[Template])
+        if sum(item.fileName == profile.templateFile for item in templates) != 1:
+            raise UploadUpstreamError('The approved target CSV template is unavailable or ambiguous.')
+        entries = await self._request('experiment/specs/metadata/CSV', list[MetadataSpec])
+        # The API returns translated labels. IDs and types are the registration contract.
+        values: dict[int, MetadataValue] = {
+            1: profile.name, 2: profile.date.isoformat(), 3: profile.author, 4: profile.method.id,
+            8: False, 10: False, 13: '', 14: 'ID', 15: 'Sample', 16: list(profile.measures),
+            17: profile.partColumns, 19: 'Context', 21: list(profile.recordConditions),
+            22: list(profile.globalConditions),
+        }
+        by_id = {entry.ID: entry for entry in entries}
+        if len(by_id) != len(entries) or values.keys() - by_id.keys():
+            raise UploadUpstreamError('The target CSV metadata fields are incomplete or ambiguous.')
+        if any(entry.mandatory and entry.ID not in values for entry in entries):
+            raise UploadUpstreamError('The target requires an unsupported metadata field.')
+        result = []
+        for identity, value in values.items():
+            spec = by_id[identity]
+            if spec.type != type(value).__name__:
+                raise UploadUpstreamError(f'The target CSV metadata type for field {identity} has changed.')
+            result.append(MetadataEntry(ID=spec.ID, value=value))
+        return sorted(result, key=lambda item: item.ID)
+
+    async def verify_objects(self, objects: dict[str, dict[str, TargetObject]], limit: int) -> None:
+        for kind, aliases in objects.items():
+            targets = {(target.id, target.name) for target in aliases.values()}
+            if len(targets) > limit:
+                raise UploadUpstreamError(f'Too many {kind} references for one upload.')
+            for identity, name in sorted(targets):
+                item = await self._request(f'{kind}/detail/{identity}', CatalogItem)
+                if item.ID != identity or item.name != name:
+                    raise UploadUpstreamError(f'Target {kind} {identity} does not match its approved name.')
+
+    async def candidates(self, name: str) -> list[int]:
+        page_size = 100
+        seen = set()
+        selected = []
+        expected_pages = None
+        for index in range(1, self.max_pages + 1):
+            result = await self._request('experiment/view', CatalogPage,
+                                         params={'pageIndex': index, 'pageSize': page_size})
+            page = result.pagination
+            if expected_pages is None:
+                expected_pages = (page.pageCount, page.itemCount)
+            if (expected_pages != (page.pageCount, page.itemCount) or page.pageIndex != index
+                    or page.pageCount != (page.itemCount + page_size - 1) // page_size
+                    or len(result.items) != min(page_size, max(0, page.itemCount - len(seen)))):
+                raise UploadUpstreamError('Experiment listing is incomplete or changed during preflight.')
+            for item in result.items:
+                if item.ID in seen:
+                    raise UploadUpstreamError('Experiment listing returned duplicate IDs.')
+                seen.add(item.ID)
+                if item.name == name:
+                    selected.append(item.ID)
+            if index >= page.pageCount:
+                return selected
+        raise UploadUpstreamError('Experiment listing exceeded the target page limit.')
+
+    async def register(self, csv: bytes, metadata: list[MetadataEntry]) -> int:
+        payload = {'fileType': 'CSV', 'metadata': [entry.model_dump() for entry in metadata]}
+        receipt = await self._request('experiment/register', Registration, method='POST',
+                                      data={'data': json.dumps(payload)},
+                                      files={'files': ('experiment.csv', csv, 'text/csv')})
+        return receipt.experimentID
+
+    async def detail(self, experiment_id: int) -> ExperimentData:
+        result = await self._request(f'experiment/detail/{experiment_id}', Detail)
+        if result.ID != experiment_id:
+            raise UploadUpstreamError('The readback experiment ID does not match the receipt.')
+        return result

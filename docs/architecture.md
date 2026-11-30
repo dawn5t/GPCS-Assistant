@@ -25,6 +25,8 @@ graph LR
 | `application/Access.py`、`application/Conversation.py`、`application/SourceAccess.py` | 管理访问范围与会话，并复核已有回答的来源权限。 |
 | `infrastructure/` | 封装 GPCS 和模型的请求协议，以及 SQLite 历史读写。 |
 
+实验录入 v1 是单独启用的本机预览能力。星汇科研助手面板的明确上传动作经可信入口访问 `service/UploadRoutes.py`。应用层统一预检输入，编排登记、恢复与核对。实验客户端使用单独配置的固定 GPCS API。原始上传内容、正式 CSV、元数据与恢复回执存入专用 SQLite；同一目标库的实验键占用与回执一起保存。查询模型和会话历史不持有写凭据。报告渲染只使用回执中的校验信息，可在现有浏览器打开。 [上传接口](api.md#实验录入-v1)
+
 ## 一次查询的流程
 
 1. HTTP 层校验请求，核对当前访问范围与会话。

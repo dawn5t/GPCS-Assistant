@@ -1,4 +1,4 @@
-# 首版接口及对话约定
+# 接口及对话约定
 
 本文件定义首版只读接口与会话行为，配合 [架构说明](architecture.md) 和 [运行部署](deployment.md) 使用。唯一数据源为 GPCS。这里定义网页与助手的交互；实际访问身份由目标部署的可信认证入口确定。
 
@@ -21,7 +21,24 @@ GET /assistant/capabilities 的成功响应示例使用合成范围标识。
 
 scopeKey 为服务端给当前访问范围的非敏感标识，不能包含凭据。它用来检测客户端状态是否过期；每轮查询仍独立验证访问身份。accessMode 取 shared 或 authenticated。服务端尚未确定允许范围时 available 为 false，reasonCode 为 scope_unresolved；上游暂时不可达时为 gpcs_unavailable。此接口无需调用模型。
 
+实验录入权限通过单独的能力接口取得。下面的查询范围和聊天 Cookie 继续用于读取和会话。 [实验录入 v1](#实验录入-v1)
+
 authenticated 尚未接入可信身份适配，当前保持不可用；shared 模式的数据权限固定为获准共享的同一数据集，会话隔离另用服务端签发的随机浏览器 Cookie。Cookie 名为 gpcs_assistant_browser，capabilities 保留既有随机值并续期 Max-Age=31536000（一年），采用 HttpOnly、SameSite=Lax，正式 HTTPS 环境设置 Secure；它只隔离聊天状态。每个浏览器最多 5 个会话，不同浏览器不能凭 conversationId 读取对方对话。身份或授权版本变化时生成新的 scopeKey。共享模式下全服务最多 100 个活动会话，达到上限返回 429 service_busy，会话过期释放名额后可重试。100 为控制单进程总内存的初始上限，须测试到界限处和超限行为。
+
+## 实验录入 v1
+
+请求经本机同源认证代理发起。代理确认操作者后注入上传凭据。POST 另校验配置的 Origin。
+
+| 请求 | 输入与结果 |
+| --- | --- |
+| GET /assistant/experiment-uploads | 返回 `available`，可用时附 `targetLabel` |
+| POST /assistant/experiment-uploads/{request_id} | 客户端先保存 UUID，再发送 multipart 的单个 `file` 字段 |
+| GET /assistant/experiment-uploads/{request_id} | 读取原任务状态，待核对时查询 GPCS |
+| GET /assistant/experiment-uploads/{request_id}/report | 在同一操作者范围内返回可保存的 UTF-8 HTML |
+
+任务响应包含 `requestId`、`status`、`experimentId`（适用时）和同源 `reportUrl`。`verified` 表示本次取得登记编号且回读一致。`existing` 表示已有记录一致，若本次写入未证实，报告会说明。`processing` 代表预检或跟随同一实验，`awaiting_readback` 代表已有编号且详情暂不可用，`uncertain` 表示登记结果待核对。其余状态为 `blocked`、`reservation_conflict`、`rejected` 或 `mismatch`，各自在报告中给出原因。相同 UUID 收到不同输入返回 409。
+
+输入为 UTF-8 CSV 或一张 `Measurements` 工作表的 XLSX。第 1 行是字段。使用公式时须保存计算结果。必填列是 `ID`、`Sample`、`Context`、`SourceQC` 和配置指定的测量、Part、条件列。记录与样本使用以字母或下划线开头的稳定文本 ID，避开 Core 保留的 `None` 与 `none`。SourceQC 填 `include` 或 `exclude:原因`。测量使用保真的有限数值，可附配置中指定的单位。源称由固定配置解析为已审核的目标数字编号。 [配置示例](deployment.md#实验录入-v1-本机预览)
 
 ## 2. 会话与请求
 

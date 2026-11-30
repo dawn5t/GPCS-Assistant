@@ -76,6 +76,41 @@ class Settings(BaseSettings):
 
     response_reserve_seconds: float = Field(default=0.25, gt=0, allow_inf_nan=False)
 
+    # Opt-in isolated experiment registration. Query settings confer no write access.
+    upload_profile: Path | None = None
+    upload_url: HttpUrl | None = None
+    upload_authorization: SecretStr | None = None
+    upload_token: SecretStr | None = None
+    upload_origin: HttpUrl | None = None
+    upload_directory: Path | None = None
+    upload_target_key: str = Field(default='isolated-preview', pattern=r'^[A-Za-z0-9_-]{1,80}$')
+    upload_operator_key: str = Field(default='operator', pattern=r'^[A-Za-z0-9_-]{1,80}$')
+    upload_max_bytes: int = Field(default=1024 * 1024, ge=1024, le=5 * 1024 * 1024)
+    upload_unpacked_bytes: int = Field(default=16 * 1024 * 1024, ge=1024, le=64 * 1024 * 1024)
+    upload_rows: int = Field(default=512, ge=1, le=2500)
+    upload_objects: int = Field(default=32, ge=1, le=100)
+    upload_catalog_pages: int = Field(default=50, ge=1, le=100)
+    upload_deadline: float = Field(default=25, gt=0, le=35, allow_inf_nan=False)
+
+    @model_validator(mode='after')
+    def validate_upload_preview(self):
+        if self.upload_profile is None:
+            return self
+        if not all((self.upload_url, self.upload_token, self.upload_origin, self.upload_directory)):
+            raise ValueError('Enabled uploads need the fixed target, trusted proxy token, origin and receipt directory.')
+        if (self.upload_url.host not in ('127.0.0.1', '[::1]')
+                or self.upload_origin.host not in ('127.0.0.1', '[::1]')):
+            raise ValueError('The v1 upload preview requires loopback origins.')
+        if (self.upload_origin.path not in ('', '/')
+                or self.upload_origin.username or self.upload_origin.password
+                or self.upload_origin.query or self.upload_origin.fragment
+                or self.upload_url.username or self.upload_url.password
+                or self.upload_url.query or self.upload_url.fragment):
+            raise ValueError('Upload target or origin contains unsupported URL components.')
+        if len(self.upload_token.get_secret_value()) < 32:
+            raise ValueError('The trusted upload proxy token must have at least 32 characters.')
+        return self
+
     @model_validator(mode='after')
     def resolve_model_provider(self):
         if self.model_provider is None:

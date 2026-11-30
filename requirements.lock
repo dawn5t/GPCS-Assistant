@@ -4,6 +4,8 @@ anyio==4.16.0
 certifi==2026.10.23
 click==8.5.0
 colorama==0.4.6
+defusedxml==0.7.1
+et-xmlfile==2.0.0
 fastapi==0.162.0
 h11==0.16.0
 httpcore==1.0.9
@@ -11,6 +13,7 @@ httpx==0.28.1
 idna==3.20
 iniconfig==2.3.1
 opentelemetry-api==1.45.2
+openpyxl==3.1.5
 packaging==26.3
 pip==24.0
 pluggy==1.7.0
@@ -20,6 +23,7 @@ pydantic_core==2.50.4
 Pygments==2.21.0
 pytest==9.2.0
 python-dotenv==1.2.4
+python-multipart==0.0.34
 setuptools==79.0.1
 starlette==1.10.0
 typing-inspection==0.4.5
