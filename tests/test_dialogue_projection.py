@@ -3,7 +3,56 @@ import json
 import httpx
 import pytest
 
+from test_query_followups import ask, scenario_client
 from test_query_planning import planned_client, send
+
+
+@pytest.mark.parametrize('question,quote,option', [
+    ('先按元件 ID 9901 的背景关联找到实验，然后把这些实验中的所有测量记录都列出来，包含不关联这个元件的记录。',
+     '背景关联', '实验编号'),
+    ('Use genetic context for part #9901 to select experiments. Return all measurements in those experiments, including rows unrelated to that part.',
+     'genetic context', 'one experiment by ID'),
+    ('Use genetic context for part #9901 to select experiments. For each selected experiment, return every measurement, including rows unrelated to that part.',
+     'genetic context', 'one experiment by ID'),
+])
+def test_whole_experiment_measurements_do_not_become_part_associated_record_reads(question, quote, option):
+    reads = []
+
+    def upstream(req):
+        if req.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(req.url.path)
+        if req.url.path == '/api/experiment/detail/77':
+            return httpx.Response(200, json={'ID': 77, 'name': 'Run 77', 'records': [
+                {'ID': 'C_2', 'name': 'Readout', 'value': 0, 'unit': ''}]})
+        return httpx.Response(404, json={'detail': 'Not Found'})
+
+    proposed = dict(action=dict(tool='measurements', target=dict(type='part', mode='id', id='9901'),
+                                relationshipKinds=['context-records']),
+                    requirements=[dict(role='filter', path='action.relationshipKinds', quote=quote)])
+    confirmed = dict(continuation='clarification',
+                     action=dict(tool='measurements', target=dict(type='experiment', mode='id', id='77')))
+    choice = '那就查看实验 77 的所有测量值。'
+
+    def after_clarification(payload):
+        assert not payload.get('validationErrors'), payload['validationErrors']
+        return confirmed
+
+    with scenario_client({question: [proposed, {'changes': []}], choice: after_clarification}, upstream) as client:
+        client.get('/assistant/capabilities')
+        reply_language = 'en' if question.startswith('Use') else 'zh'
+        first = client.post('/assistant/query', json=dict(requestId='first', scopeKey='fixture',
+                            message=question, locale=reply_language))
+        answer = first.json()
+        assert reads == []
+        assert answer.get('status') == 'clarification', answer
+        assert option in answer['summary']
+        assert answer['facts'] == [] and answer['sources'] == []
+        chosen = ask(client, 'confirmed', choice, answer)
+    assert reads == ['/api/experiment/detail/77']
+    assert chosen['status'] in ('answer', 'sources_only')
+    assert [(fact['recordId'], fact['value']) for fact in chosen['facts']] == [('C_2', 0)]
+    assert [source['sourceId'] for source in chosen['sources']] == ['experiment:77']
 
 
 @pytest.mark.parametrize('first_tool, first_scope, misplaced', [

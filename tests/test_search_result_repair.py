@@ -59,6 +59,54 @@ def test_experiment_rows_preserve_both_record_filters_and_zero_matches():
     assert queries == [(['Host-X'], dict(condition, unit=None, scope='record'))]
 
 
+@pytest.mark.parametrize('question,host_quote,condition_quote,result_quote', [
+    ('请查找同时满足宿主标签 Host-X 和 Condition 为 Run-X 的记录。它们属于哪些实验？',
+     '宿主标签 Host-X', 'Condition 为 Run-X', '它们属于哪些实验'),
+    ('List experiment IDs for records with host label Host-X and Condition = Run-X. Do not list records.',
+     'host label Host-X', 'Condition = Run-X', 'List experiment IDs'),
+])
+def test_experiment_result_grain_is_not_a_display_column(question, host_quote, condition_quote, result_quote):
+    reads = []
+
+    def upstream(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        assert request.url.path == '/api/experiment/search'
+        reads.append((request.url.params.get_list('host'), json.loads(request.url.params['condition'])))
+        return httpx.Response(200, json=dict(items=[dict(experimentId=77, name='Run 77',
+            methodId=None, contextIds=[], recordIds=['R-A'], conditions=[])],
+            total=1, nextCursor=None, hasMore=False, generation='fixture'))
+
+    proposal = dict(action=dict(tool='experiment_search', hosts=[dict(value='Host-X', match='exact')],
+        conditions=[dict(field='Condition', op='eq', value='Run-X')], resultKind='experiments'),
+        requirements=[
+            dict(role='filter', path='action.hosts[0].value', quote=host_quote),
+            dict(role='filter', path='action.conditions[0].value', quote=condition_quote),
+            dict(role='presentation', path='action.resultKind', quote=result_quote),
+        ])
+    with planned_client([proposal, {'changes': []}], upstream) as client:
+        answer = send(client, question)
+    assert answer.get('status') == 'answer', answer
+    assert [row['experimentId'] for row in answer['experimentSearch']['items']] == ['77']
+    assert [source['sourceId'] for source in answer['sources']] == ['experiment:77']
+    assert reads == [(['Host-X'], dict(field='Condition', op='eq', value='Run-X', unit=None, scope='record'))]
+
+
+def test_record_rows_cannot_be_replaced_with_experiments_because_of_an_id_column():
+    def upstream(request):
+        assert request.url.path == '/api/part/view'
+        return httpx.Response(200, json={'items': []})
+
+    question = 'List records with host label Host-X; show experiment IDs in a column.'
+    proposal = dict(action=dict(tool='experiment_search', hosts=[dict(value='Host-X', match='exact')],
+        resultKind='experiments'), requirements=[
+            dict(role='filter', path='action.hosts[0].value', quote='host label Host-X'),
+            dict(role='presentation', path='action.resultKind', quote='show experiment IDs'),
+        ])
+    with planned_client([proposal, {'changes': []}], upstream) as client:
+        expect_plan_unverified(client, 'record-rows-id-column', question)
+
+
 @pytest.mark.parametrize('edit', ['evidence', 'same_match', 'broaden', 'wrong_mode_evidence', 'narrow'])
 def test_repair_method_match_role_keeps_exact_title(edit):
     reads = []

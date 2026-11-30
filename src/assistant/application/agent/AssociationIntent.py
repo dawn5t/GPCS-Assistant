@@ -62,6 +62,12 @@ _RECORD_GRAIN = re.compile(
     r'\b(?:associated|linked)\s+(?:measurement\s+)?records\b|'
     r'\b(?:list|show|return)\s+(?:(?:all|the)\s+)?(?:measurement\s+)?records\b', re.I,
 )
+_RECORD_LIST_REQUEST = re.compile(
+    r'(?:^|[，,。；;？！?!\n]|\.(?=\s))\s*(?:请)?'
+    r'(?:逐条(?:列出|返回|显示)?|(?:列出|返回|显示|给我)(?:逐条|每(?:一)?条|所有|全部)?)\s*(?:测量)?记录|'
+    r'(?:^|[,.!?;\n])\s*(?:please\s+)?(?:list|show|return|give)\s+'
+    r'(?:(?:all|the|each|every)\s+)*(?:measurement\s+)?(?:records?|measurement\s+rows?)\b', re.I,
+)
 _MEASUREMENT_FACTS = re.compile(
     r'测量名(?:称)?|测量值|原始(?:测量)?(?:数)?值|原值|记录(?:号|编号)|单位|'
     r'\b(?:measurement\s+(?:names?|values?)|measurements?|raw\s+values?|record\s+IDs?|'
@@ -73,6 +79,18 @@ _RECORD_IN_EXPERIMENT_SET = re.compile(
     r'\b(?:records?|measurements?)\s+(?:from|in)\s+(?:the\s+)?'
     r'(?:context[- ]only experiments|experiments\s+(?:only\s+)?(?:associated\s+)?'
     r'(?:solely|only)\s+(?:via|through)\s+(?:the\s+)?(?:genetic\s+)?context)\b', re.I,
+)
+_EXPERIMENT_GROUP = (
+    r'(?:(?:for\s+)?each\s+(?:(?:of\s+)?(?:these|those|the)\s+)?'
+    r'(?:(?:selected|matching|matched|associated)\s+)?|(?:these|those)\s+|'
+    r'the\s+(?:selected|matching|matched|associated)\s+)experiments?\b'
+)
+_EVERY_MEASUREMENT = r'(?:all|every)\s+(?:of\s+the\s+)?(?:measurement\s+)?(?:measurements?|records?|rows?)\b'
+_ALL_EXPERIMENT_RECORDS = re.compile(
+    r'(?:这些|上述|选中的|筛出的|匹配的|找到的|关联的)实验(?:里(?:面)?|中|内)?(?:的)?'
+    r'(?:每(?:一)?条|全部|所有)\s*(?:测量|记录|数据行)|'
+    rf'\b{_EVERY_MEASUREMENT}\s+(?:from|in|of|for)\s+{_EXPERIMENT_GROUP}|'
+    rf'\b{_EXPERIMENT_GROUP}\s*,?\s*(?:(?:return|list|show|give|include)\s+)?{_EVERY_MEASUREMENT}', re.I,
 )
 _ONLY = re.compile(r'(?:只|仅|唯)\s*$|\b(?:only|solely)\s*$', re.I)
 _EXCLUDE = re.compile(r'(?:不要|排除|不包括|不看)\s*(?:看|列出|查找|查询)?\s*$|\b(?:exclude|excluding|without|not)\s*$', re.I)
@@ -115,13 +133,18 @@ def requests_record_rows(wording: str) -> bool:
     return bool(_RECORD_GRAIN.search(wording) or _MEASUREMENT_FACTS.search(wording))
 
 
+def requests_record_listing(wording: str) -> bool:
+    return bool(_RECORD_LIST_REQUEST.search(wording))
+
+
 def association_intent(message: str, *, assumed_part: bool = False) -> AssociationIntent | None:
     question = _association_text(message)
     question = _DISAVOWED_LOOKUP.sub('', question)
     direct = list(_DIRECT.finditer(question))
     context = list(_CONTEXT.finditer(question))
     shared_relation = _SHARED_RELATION.search(question)
-    records = requests_record_rows(question)
+    all_experiment_records = bool(_ALL_EXPERIMENT_RECORDS.search(question))
+    records = all_experiment_records or requests_record_rows(question)
     relation_words = direct or context or shared_relation
     experiment_list = (_EXPERIMENT_LIST_FOR_PART.search(question)
                        or (_EXPERIMENT.search(question) and (_ASSOCIATION.search(question) or relation_words)))
@@ -144,7 +167,7 @@ def association_intent(message: str, *, assumed_part: bool = False) -> Associati
     issue = None
     if not selected or positive & excluded or (exclusive and selected != exclusive) or len(exclusive) > 1:
         issue = 'association_scope'
-    elif records and _RECORD_IN_EXPERIMENT_SET.search(question):
+    elif all_experiment_records or (records and _RECORD_IN_EXPERIMENT_SET.search(question)):
         issue = 'association_context_measurements'
 
     explicit_ids = frozenset(

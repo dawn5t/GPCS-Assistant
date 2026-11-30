@@ -155,7 +155,7 @@ MESSAGES: dict[str, tuple[str, str]] = {
     'direct_association': ('直接关联来自已核实的测量记录。', 'Direct associations come from verified measurement records.'),
     'context_association': ('经背景关联来自已核实的遗传背景关系，无需元件出现在测量行的元件列表中。', 'Context associations come from verified genetic-context relationships; the part need not appear in the measurement row’s part list.'),
     'association_scope': ('请说明关联范围。可以查直接关联、经背景关联，或两类都查。', 'Choose an association scope. I can query direct associations, genetic-context associations, or both.'),
-    'association_context_measurements': ('请选要查的范围。可以列仅经遗传背景关联的实验清单，按实验编号查看它的所有测量，或查经背景关联记录。', 'Choose an experiment list limited to genetic-context-only associations, all measurements of one experiment by ID, or records associated through genetic context.'),
+    'association_context_measurements': ('可以按你指定的关联范围列实验清单，按实验编号查看该实验的全部测量，或只查直接关联或经背景关联记录。你想查哪一种？', 'I can list experiments with the specified association, show all measurements of one experiment by ID, or show only the records matching the association. Which would you like?'),
     'legacy_context_association': ('当前服务无法核实排除直接关联后的实验集合。可以查询直接关联实验、两类关联实验或经背景关联的测量记录。', 'The current service cannot verify the experiment set after excluding direct associations. You can query direct associations, both kinds of associated experiments, or measurement records associated through genetic context.'),
 
 }

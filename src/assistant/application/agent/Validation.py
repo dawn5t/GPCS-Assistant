@@ -7,7 +7,7 @@ from assistant.application.agent.QueryIntent import (
     requested_object_ids, without_format_examples,
 )
 from assistant.application.agent.ConditionFields import previous_condition, requested_removals
-from assistant.application.agent.AssociationIntent import requests_record_rows
+from assistant.application.agent.AssociationIntent import requests_record_listing, requests_record_rows
 from assistant.application.Query import CATALOG_FIELDS
 from assistant.application.query.Fields import FIELDS
 
@@ -267,11 +267,13 @@ def validate_plan(plan: QueryPlan, message: str, *, repair_fields: set[str],
         if not (action.hosts or action.conditions or previous_search): errors.append('At least one filter is required.')
         if action.combination != 'and' or not action.sameRecord:
             errors.append('Only AND on the same record is supported.')
+        wording = QUOTED_NAME.sub(' ', message)
         if action.resultKind != 'experiments':
-            wording = QUOTED_NAME.sub(' ', message)
             if _EXPERIMENT_ROWS.search(wording) and not requests_record_rows(wording):
                 repair_fields.add('action.resultKind')
             errors.append('experiment_search returns experiments. If records only constrain the search, cite the requested experiments and set action.resultKind to experiments.')
+        elif requests_record_listing(wording):
+            errors.append('A request for individual records cannot be satisfied with experiment rows. Requested columns do not change the result kind.')
         for index,host in enumerate(action.hosts):
             aliases=() if re.search(r'标签|label',message,re.I) else SPECIES_ALIASES.get(host.value,())
             if not filter_evidence(plan,f'action.hosts[{index}]',host.value,aliases=aliases,within=destination):

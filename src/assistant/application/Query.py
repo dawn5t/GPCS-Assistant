@@ -119,10 +119,13 @@ class Requirement(QueryValue):
     start: int | None = Field(default=None, ge=0)
 
     @model_validator(mode='after')
-    def normalize_relationship_scope(self):
+    def normalize_query_scope(self):
         if self.role == 'range' and re.fullmatch(r'action\.relationshipKinds(?:\[\d+\])?', self.path):
             # The relationship kind limits which data rows are read.
             self.role = 'filter'
+        elif self.role == 'presentation' and self.path == 'action.resultKind':
+            # The result kind specifies the records or experiments to return.
+            self.role = 'range'
         return self
 
 Action = Annotated[ObjectAction | SearchAction | MethodAction | CatalogAction | DialogueAction, Field(discriminator='tool')]

@@ -49,7 +49,8 @@ Use part_experiments when the requested rows are experiments. A mention of measu
 Example: "Which experiments have records that directly reference part 8? List experiment IDs and sources." Use part_experiments, target part 8, relationshipKinds=["direct-records"], columns=["experimentId","source"].
 Example: "For each record associated with part 8 via genetic context, list its experiment ID and source." Use measurements, target part 8, relationshipKinds=["context-records"], columns=["experimentId","source"].
 When validation identifies a tool capability mismatch, replace the tool as directed while preserving the valid target and requested columns.
-Keep the original question's direct/context relation scope in action.relationshipKinds on both part_experiments and measurements, including during repair. For an explicit restriction or a change to a verified scope, quote the words expressing that scope as a filter requirement bound to action.relationshipKinds. Use both kinds for an unrestricted or explicitly combined request. "Directly list" and a relationship output column do not limit the relationship scope. For all measurements of context-only experiments, ask the user to choose the experiment list, an identified experiment, or context-associated records.
+Keep the original question's direct/context relation scope in action.relationshipKinds on both part_experiments and measurements, including during repair. For an explicit restriction or a change to a verified scope, quote the words expressing that scope as a filter requirement bound to action.relationshipKinds. Use both kinds for an unrestricted or explicitly combined request. "Directly list" and a relationship output column do not limit the relationship scope.
+When the user uses a part relationship to select experiments and asks for all measurement rows inside those experiments, including rows unrelated to the part, the relationship constrains the experiment set instead of each measurement row. This combined query cannot use measurements with a part target. Use clarification with missingSlot relationship and reason association_context_measurements. Offer the associated experiment list, all measurements of an experiment identified by the user, or just the records that match the part relationship.
 A measurement record that itself names the part is a direct relationship. A relationship reached through a genetic context or background is a context relationship. Keep a previous relationship filter when a revision only changes display.
 Use record_measurements for a specified experiment record's saved name/value/unit. '保存的值' means read, not write.
 An experiment target and its recordId are separate identities. For a record of the current experiment, keep target mode=reference, reference=page, type=experiment and put the literal record identifier in action.recordId. Do not use the record identifier as target.id or copy the page ID into an explicit target, including during repair.
@@ -316,6 +317,13 @@ async def _propose(model, message, current, previous=None, *, language=None,
                 errors.append('The user explicitly keeps other parameters. Revise the verified query or ask for its missing context.')
             if supplied_target:
                 proposal.continuation = 'clarification'
+            if (pending and pending.missing == 'relationship' and proposal.continuation == 'clarification'
+                    and isinstance(proposal.action, ObjectAction) and proposal.action.tool == 'measurements'
+                    and proposal.action.target.type == 'experiment' and proposal.action.target.mode == 'id'
+                    and any(ref.type == 'experiment' and ref.id == proposal.action.target.id
+                            for ref, _ in numbered_mentions(message))):
+                # Choosing a named experiment is one of the narrower reads offered by the clarification.
+                proposal.continuation = 'new'
             if (pending and proposal.continuation == 'new' and isinstance(proposal.action, ObjectAction)
                     and proposal.action.target.mode == 'reference' and typed_reference(message) is None):
                 errors.append('Use the pending question for a short reply without a new object. Ask which question if ambiguous.')
