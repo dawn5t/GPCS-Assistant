@@ -20,21 +20,29 @@ _EXAMPLE_END = re.compile(r'[。？！；?!;\r\n]|\.(?=\s|$)|[,，]\s*(?=实际|
 
 _NUMBER_LABEL_SUFFIX = r'\s*(?:为|是|\bis\b|[:=])?\s*'
 
-ID_END = r'(?![0-9A-Za-z_|×+\-/]|\.[0-9])'
+_ZH_DIGITS = dict(zip('零〇一二两三四五六七八九', (0, 0, 1, 2, 2, 3, 4, 5, 6, 7, 8, 9), strict=True))
+_ZH_SMALL_UNITS = {'十': 10, '百': 100, '千': 1000}
+_ZH_GROUP_UNITS = {'万': 10000, '亿': 100000000, '兆': 1000000000000}
+_ZH_NUMBER_CHARS = ''.join((*_ZH_DIGITS, *_ZH_SMALL_UNITS, *_ZH_GROUP_UNITS))
+_ID_TOKEN = rf'(?:[0-9]+|[{_ZH_NUMBER_CHARS}]+)'
+ID_END = rf'(?![0-9A-Za-z_|×+\-/{_ZH_NUMBER_CHARS}]|\.[0-9])'
+_NUMBER_JOIN = r'(?:到|至|或者?|点|點|、|[.~～–—−-]|\bor\b|\band\b)'
+_QUANTITY_PREFIX = re.compile(rf'(?:[负負+−－-]|[0-9{_ZH_NUMBER_CHARS}]\s*{_NUMBER_JOIN})\s*$', re.I)
+_QUANTITY_SUFFIX = re.compile(rf'\s*{_NUMBER_JOIN}\s*{_ID_TOKEN}{ID_END}', re.I)
 
 FORWARD_ID = re.compile(
     rf'(?P<kind>{ENTITY})\s*:?\s*(?:'
     rf'(?P<label>(?:的\s*|with\s+)?(?:编号|ID|\bno\.){_NUMBER_LABEL_SUFFIX})|(?P<hash>#)\s*)?'
-    rf'(?P<id>[0-9]+){ID_END}', re.I,
+    rf'(?P<id>{_ID_TOKEN}){ID_END}', re.I,
 )
 
 REVERSE_ID = re.compile(
-    rf'(?:编号|\bID\b|\bno\.){_NUMBER_LABEL_SUFFIX}#?\s*(?P<id>[0-9]+){ID_END}'
+    rf'(?:编号|\bID\b|\bno\.){_NUMBER_LABEL_SUFFIX}#?\s*(?P<id>{_ID_TOKEN}){ID_END}'
     rf'\s*(?:号?的|号|of\s+|for\s+)?\s*(?P<kind>{ENTITY})', re.I,
 )
 
 NUMBERED_ENTITY = re.compile(
-    rf'(?<![0-9A-Za-z_.+\-/])(?P<id>[0-9]+)\s*号\s*(?:的\s*)?(?P<kind>{ENTITY})', re.I,
+    rf'(?<![0-9A-Za-z_.+\-/{_ZH_NUMBER_CHARS}])(?P<id>{_ID_TOKEN})\s*号\s*(?:的\s*)?(?P<kind>{ENTITY})', re.I,
 )
 
 _RECORD_NOUN = r'(?:测量)?记录|\b(?:measurement\s+)?record\b'
@@ -48,8 +56,9 @@ ENGLISH_ID_TAIL = re.compile(
 )
 _ASSOCIATION_KIND = r'(?:direct|(?:(?:genetic|biological)[-\s]+)?context(?:ual)?)'
 _PART_ASSOCIATION_ID_TAIL = re.compile(
-    rf'\s+with\s+(?:both\s+)?{_ASSOCIATION_KIND}(?:\s+and\s+{_ASSOCIATION_KIND})?'
-    r'[-\s]+(?:associations?|relationships?)\b', re.I,
+    rf'\s+(?:with\s+(?:both\s+)?{_ASSOCIATION_KIND}(?:\s+and\s+{_ASSOCIATION_KIND})?'
+    r'[-\s]+(?:associations?|relationships?)|(?:via|through)\s+(?:(?:the|its)\s+)?'
+    r'(?:(?:genetic|biological)\s+)?(?:contexts?|backgrounds?))\b', re.I,
 )
 
 ID_WIDTH = str.maketrans('０１２３４５６７８９＃：＝', '0123456789#:=')
@@ -119,6 +128,51 @@ def entity_kind(text: str) -> EntityKind:
         return 'method'
     return 'part' if text.casefold() in ('元件', 'part') else 'experiment'
 
+
+def _identifier_digits(token: str, *, labelled: bool) -> str | None:
+    if token.isascii():
+        return token.lstrip('0')
+    if all(character in _ZH_DIGITS for character in token):
+        if len(token) > 1 and not labelled:
+            # "七八号" can name alternatives. A labelled ID can be read digit by digit.
+            return None
+        return ''.join(str(_ZH_DIGITS[character]) for character in token).lstrip('0')
+
+    total = section = 0
+    digit = None
+    previous_unit = previous_group = float('inf')
+    zero_gap = False
+    for character in token:
+        if character in _ZH_DIGITS:
+            if digit not in (None, 0):
+                return None
+            digit = _ZH_DIGITS[character]
+            zero_gap = zero_gap or digit == 0
+        elif character in _ZH_SMALL_UNITS:
+            unit = _ZH_SMALL_UNITS[character]
+            if unit >= previous_unit or digit == 0 or (digit is None and (unit != 10 or section)):
+                return None
+            section += (1 if digit is None else digit) * unit
+            digit = None
+            previous_unit = unit
+            zero_gap = False
+        else:
+            unit = _ZH_GROUP_UNITS[character]
+            group = section + (digit or 0)
+            if not group or unit >= previous_group or (digit and section and previous_unit > 10 and not zero_gap):
+                return None
+            total += group * unit
+            section = 0
+            digit = None
+            previous_unit, previous_group = float('inf'), unit
+            zero_gap = False
+    last_place = previous_unit if section else previous_group
+    if digit and last_place > 10 and not zero_gap:
+        # A shortened expression such as 一百二 does not uniquely name an integer.
+        return None
+    return str(total + section + (digit or 0)).lstrip('0')
+
+
 def numbered_mentions(question: str) -> list[tuple[ObjectRef, re.Match[str]]]:
     question = without_format_examples(question)
     text = QUOTED_NAME.sub(lambda match: ' ' * len(match[0]), question).translate(ID_WIDTH)
@@ -127,6 +181,9 @@ def numbered_mentions(question: str) -> list[tuple[ObjectRef, re.Match[str]]]:
         for match in pattern.finditer(text):
             if pattern is not FORWARD_ID and NON_ENTITY_NUMBER.search(text[:match.start()]):
                 continue
+            if (_QUANTITY_PREFIX.search(text[:match.start('id')])
+                    or _QUANTITY_SUFFIX.match(text, match.end('id'))):
+                continue
             kind = entity_kind(match['kind'])
             tail = text[match.end():]
             if pattern is FORWARD_ID and not (
@@ -134,7 +191,10 @@ def numbered_mentions(question: str) -> list[tuple[ObjectRef, re.Match[str]]]:
                 or (kind == 'part' and _PART_ASSOCIATION_ID_TAIL.match(tail))
             ):
                 continue
-            identity = match['id'].lstrip('0')
+            labelled = pattern is REVERSE_ID or (pattern is FORWARD_ID and bool(match['label'] or match['hash']))
+            identity = _identifier_digits(match['id'], labelled=labelled)
+            if identity is None:
+                continue
             if not identity or len(identity) > 20:
                 raise QueryError('number_invalid')
             mentions.append((ObjectRef(type=kind, id=identity), match))

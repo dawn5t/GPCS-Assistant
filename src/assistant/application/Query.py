@@ -1,5 +1,6 @@
 """Typed research query plans shared by planning, execution and continuation."""
 from dataclasses import dataclass, field
+import re
 from typing import Annotated, Literal, NotRequired, TypedDict
 from pydantic import BaseModel, ConfigDict, Field, model_validator, StrictStr, StrictFloat, StrictInt
 from assistant.contracts.Failure import Failure
@@ -116,6 +117,13 @@ class Requirement(QueryValue):
     path: str
     source: Literal['current', 'context'] | None = None
     start: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode='after')
+    def normalize_relationship_scope(self):
+        if self.role == 'range' and re.fullmatch(r'action\.relationshipKinds(?:\[\d+\])?', self.path):
+            # The relationship kind limits which data rows are read.
+            self.role = 'filter'
+        return self
 
 Action = Annotated[ObjectAction | SearchAction | MethodAction | CatalogAction | DialogueAction, Field(discriminator='tool')]
 

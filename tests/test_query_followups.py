@@ -246,6 +246,60 @@ def test_short_scope_rejects_omitted_or_reversed_filter(kinds, grounded):
     assert calls == ['all']
 
 
+@pytest.mark.parametrize('message,quote,expected', [
+    ('列出这个元件的实验，只看直接关联的。', '只看直接关联', 'direct'),
+    ('列出这个元件的实验。格式示例：只看直接关联。', '只看直接关联', None),
+])
+def test_relationship_scope_uses_the_typed_path_and_actual_question(message, quote, expected):
+    proposal = {
+        'action': {'tool': 'part_experiments',
+                   'target': {'type': 'part', 'mode': 'reference', 'reference': 'page'},
+                   'relationshipKinds': ['direct-records']},
+        'requirements': [{'quote': quote, 'role': 'range', 'path': 'action.relationshipKinds'}],
+    }
+    reads = []
+
+    def upstream(request):
+        if request.url.path.endswith('/experiments'):
+            reads.append(request.url.params['relation'])
+        return part_and_experiment(request)
+
+    with scenario_client({message: [proposal, {'changes': []}]}, upstream) as client:
+        client.get('/assistant/capabilities')
+        page = {'type': 'part', 'id': '84'}
+        if expected:
+            response = ask(client, 'range-role', message, pageObject=page)
+            assert response['status'] == 'answer'
+            assert any(source['sourceId'] == 'experiment:85' for source in response['sources'])
+        else:
+            result = client.post('/assistant/query', json=dict(message=message, requestId='format-only',
+                                 scopeKey='fixture', pageObject=page, locale='zh'))
+            assert result.status_code == 500
+    assert reads == ([expected] if expected else [])
+
+
+def test_part_number_before_a_relationship_phrase_controls_lookup():
+    message = 'Which experiments are linked to part 84 through the genetic context alone?'
+    proposal = part_plan('84', requirements=[dict(quote='through the genetic context alone',
+                                                   role='filter', path='action.relationshipKinds')])
+    proposal['action']['relationshipKinds'] = ['context-records']
+    reads = []
+
+    def upstream(request):
+        if request.url.path.endswith('/experiments'):
+            reads.append((request.url.path, request.url.params['relation']))
+            return httpx.Response(200, json=dict(partId=84, generation='g1', items=[], total=0,
+                counts=dict(directExperiments=0, contextExperiments=0, allExperiments=0),
+                partial=False, hasMore=False, nextCursor=None))
+        return part_and_experiment(request)
+
+    with scenario_client({message: [proposal, {'changes': []}]}, upstream) as client:
+        client.get('/assistant/capabilities')
+        answer = ask(client, 'after-id', message, pageObject={'type': 'part', 'id': '85'})
+    assert answer['status'] == 'empty'
+    assert reads == [('/api/part/84/experiments', 'context')]
+
+
 def test_record_identifier_needs_fresh_evidence_when_experiment_changes():
     first = '查实验 8 的记录 2_9。'
     replace = '改查实验 12，其他保持不变。'

@@ -1,7 +1,57 @@
 import httpx
 import pytest
 
+from QueryErrors import expect_plan_unverified
 from test_query_followups import ask, scenario_client
+
+
+@pytest.mark.parametrize('expression', ['实验七十七', '七十七号实验', '实验编号七七'])
+def test_spoken_chinese_experiment_number_selects_the_exact_record(expression):
+    message = f'{expression}里的记录 QA-2_5 测到了什么？'
+    proposal = {'action': {'tool': 'record_measurements', 'recordId': 'QA-2_5',
+                           'target': {'type': 'experiment', 'mode': 'id', 'id': '77'}}}
+    reads = []
+
+    def catalog(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(request.url.path)
+        return httpx.Response(200, json={'ID': 77, 'name': 'Run 77', 'records': [
+            {'ID': 'QA-2_5', 'name': 'Readout', 'value': 0, 'unit': ''}]})
+
+    with scenario_client({message: [proposal, {'changes': []}]}, catalog) as client:
+        client.get('/assistant/capabilities')
+        answer = ask(client, 'spoken-id', message, pageObject={'type': 'experiment', 'id': '78'})
+    assert reads == ['/api/experiment/detail/77']
+    assert [(fact['recordId'], fact['value']) for fact in answer['facts']] == [('QA-2_5', 0)]
+    assert [source['sourceId'] for source in answer['sources']] == ['experiment:77']
+
+
+@pytest.mark.parametrize('expression,guessed', [
+    ('七到九号实验', '9'),
+    ('负七十七号实验', '77'),
+    ('二点五号实验', '5'),
+    ('实验七或八', '7'),
+    ('实验七八', '78'),
+    ('实验一百二', '102'),
+])
+def test_a_partial_or_ambiguous_quantity_is_not_an_experiment_id(expression, guessed):
+    message = f'{expression}里的记录 QA-2_5 测到了什么？'
+    proposal = {'action': {'tool': 'record_measurements', 'recordId': 'QA-2_5',
+                           'target': {'type': 'experiment', 'mode': 'id', 'id': guessed}}}
+    reads = []
+
+    def catalog(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(request.url.path)
+        return httpx.Response(200, json={'ID': int(guessed), 'name': expression, 'records': [
+            {'ID': 'QA-2_5', 'name': 'Readout', 'value': 0, 'unit': ''}]})
+
+    with scenario_client({message: [proposal, {'changes': []}]}, catalog) as client:
+        client.get('/assistant/capabilities')
+        expect_plan_unverified(client, 'quantity-guess', message)
+    assert reads == []
 
 
 def test_answering_the_parent_question_executes_the_saved_record_query():
