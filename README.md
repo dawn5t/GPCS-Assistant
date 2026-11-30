@@ -11,6 +11,10 @@ Use Python 3.11 or later. Copy `.env.example` to `.env` in the repository root a
 - [API reference](docs/api.md)
 - [Architecture](docs/architecture.md)
 
+## AI-assisted development
+
+Some service code and tests were written with AI assistance.
+
 ## License
 
-GPCS Assistant is licensed under the [GNU General Public License, version 3](LICENSE).
+GPCS Assistant is licensed under the [MIT License](LICENSE).
