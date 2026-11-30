@@ -76,14 +76,16 @@ class Settings(BaseSettings):
 
     response_reserve_seconds: float = Field(default=0.25, gt=0, allow_inf_nan=False)
 
-    # Opt-in isolated experiment registration. Query settings confer no write access.
+    # Opt-in isolated registration. Query settings confer no write access.
     upload_profile: Path | None = None
+    upload_entry_types: tuple[Literal['method'], ...] = Field(default=(), max_length=1)
     upload_url: HttpUrl | None = None
     upload_authorization: SecretStr | None = None
     upload_token: SecretStr | None = None
     upload_origin: HttpUrl | None = None
     upload_directory: Path | None = None
     upload_target_key: str = Field(default='isolated-preview', pattern=r'^[A-Za-z0-9_-]{1,80}$')
+    upload_target_label: str | None = Field(default=None, min_length=1, max_length=100)
     upload_operator_key: str = Field(default='operator', pattern=r'^[A-Za-z0-9_-]{1,80}$')
     upload_max_bytes: int = Field(default=1024 * 1024, ge=1024, le=5 * 1024 * 1024)
     upload_unpacked_bytes: int = Field(default=16 * 1024 * 1024, ge=1024, le=64 * 1024 * 1024)
@@ -96,7 +98,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode='after')
     def validate_upload_preview(self):
-        if self.upload_profile is None:
+        if self.upload_profile is None and not self.upload_entry_types:
             return self
         if not all((self.upload_url, self.upload_token, self.upload_origin, self.upload_directory)):
             raise ValueError('Enabled uploads need the fixed target, trusted proxy token, origin and receipt directory.')

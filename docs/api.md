@@ -57,6 +57,21 @@ authenticated 尚未接入可信身份适配，当前保持不可用；shared �
 
 `needs_review` 表示有待处理的预检问题，`ready` 表示当前版本可以确认，`confirmed` 表示版本已绑定提交，登记和核对结果由回执给出。过期版本返回 409，浏览器读取当前草稿后再决定操作。已确认版本重试沿用原提交编号。未知写入结果继续按原任务回查。
 
+### 方法 INPUT 草稿
+
+经认证的录入能力 GET 可以返回 `entryTypes: ["method"]`。单独开启方法时返回 `experimentAvailable: false`。旧部署省略这些可选字段。方法草稿使用 `/assistant/experiment-uploads/methods/drafts/{draftId}`。所有 POST 校验配置的 Origin。
+
+| 请求 | 输入与效果 |
+| --- | --- |
+| POST 草稿路径 | JSON `{name, author, date, operations}`。每个步骤含 `name` 和 `description`，按输入顺序。返回规范化草稿及预检结果 |
+| GET 草稿路径 | 读取草稿与登记状态 |
+| POST 草稿路径 + `/edit` | 保存同一组完整字段及 `version` |
+| POST 草稿路径 + `/confirm` | JSON `{version}`。冻结当前版本、登记，并按实际编号回读 |
+| POST 草稿路径 + `/recheck` | JSON `{version}`。预检或核对当前任务 |
+| GET `/assistant/experiment-uploads/methods/receipts/{requestId}/report` | 同一操作者查看方法 QC |
+
+草稿响应包含 `draftId`、`version`、`status`、`targetLabel`、`fields`、`issues`、`receipt` 与 `previousReceipts`。回执包含 `requestId`、`status`、`objectId` 与 `reportUrl`。确认只作用于显示的版本。核验对照标题、日期、作者、步骤及其顺序和空引用。已进入可能写入状态的任务按原回执读取恢复。目标拒绝和名称占用冲突可以重新预检，旧报告连同确认内容继续可查。
+
 ## 2. 会话与请求
 
 活动对话采用服务端短时内存会话，完整成功回答另存本机 SQLite 历史。会话绑定可信身份和 scopeKey，闲置 30 分钟失效，最近 6 轮结果留在内存，并保留当前对象选择，每个身份最多 5 个会话。初版部署单进程。进程重启后旧 conversationId 追问返回 conversation_expired，历史仍可读取，网页可复制旧问题开始新会话。对话状态存对象编号和简短问句，证据每轮重新读取。
