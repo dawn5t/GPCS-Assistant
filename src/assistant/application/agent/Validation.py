@@ -4,7 +4,7 @@ from decimal import Decimal, InvalidOperation
 from assistant.application.Query import ObjectAction, SearchAction, MethodAction, CatalogAction, DialogueAction, QueryPlan
 from assistant.application.agent.QueryIntent import (
     ENTITY, QUOTED_NAME, explicit_context_scope, numbered_mentions, has_named_target, record_reference_matches, typed_reference,
-    requested_object_ids, without_format_examples,
+    postposed_target_names, requested_object_ids, without_format_examples,
 )
 from assistant.application.agent.ConditionFields import previous_condition, requested_removals
 from assistant.application.agent.AssociationIntent import requests_record_listing, requests_record_rows
@@ -210,7 +210,10 @@ def validate_plan(plan: QueryPlan, message: str, *, repair_fields: set[str],
                 repair_fields.add('action.target')
                 errors.append('Explicit typed ID must be present in question; page references use reference mode.')
         elif target.mode=='name':
-            if not target.value or (not supplied_target and not literal_entity_name(message,target.value)) or re.search(r'请列|附来源|列成表|please list',target.value,re.I):
+            named_targets = postposed_target_names(message)
+            if (not target.value or (not supplied_target and not literal_entity_name(message, target.value))
+                    or (named_targets and named_targets != {(target.type, target.value)})
+                    or re.search(r'请列|附来源|列成表|please list', target.value, re.I)):
                 repair_fields.add('action.target')
                 errors.append('Target name must be a literal entity name, not output instructions.')
         elif target.reference is None:

@@ -20,6 +20,7 @@ _FORMAT_EXAMPLE = re.compile(r'(?:格式|表格)示例|\b(?:format(?:ting)?|tabl
 _EXAMPLE_END = re.compile(r'[。？！；?!;\r\n]|\.(?=\s|$)|[,，]\s*(?=实际|真正|actually\b)', re.I)
 
 _NUMBER_LABEL_SUFFIX = r'\s*(?:为|是|\bis\b|[:=])?\s*'
+_CHINESE_DEMONSTRATIVE = r'(?:这(?:个|项)|那(?:个|项)|该)'
 
 _ZH_DIGITS = dict(zip('零〇一二两三四五六七八九', (0, 0, 1, 2, 2, 3, 4, 5, 6, 7, 8, 9), strict=True))
 _ZH_SMALL_UNITS = {'十': 10, '百': 100, '千': 1000}
@@ -39,7 +40,8 @@ FORWARD_ID = re.compile(
 
 REVERSE_ID = re.compile(
     rf'(?:编号|\bID\b|\bno\.){_NUMBER_LABEL_SUFFIX}#?\s*(?P<id>{_ID_TOKEN}){ID_END}'
-    rf'\s*(?:号?的|号|of\s+|for\s+)?\s*(?P<kind>{ENTITY})', re.I,
+    rf'\s*(?:号?的|号(?:\s*{_CHINESE_DEMONSTRATIVE})?|{_CHINESE_DEMONSTRATIVE}|of\s+|for\s+)?'
+    rf'\s*(?P<kind>{ENTITY})', re.I,
 )
 
 NUMBERED_ENTITY = re.compile(
@@ -112,6 +114,8 @@ def has_named_target(question: str) -> bool:
     for quoted in QUOTED_NAME.finditer(question):
         if re.search(rf'(?:{ENTITY})\s*$', masked[:quoted.start()], re.I):
             return True
+    if postposed_target_names(question):
+        return True
     labels = {'id','ids','no','name','names'}
     for match in re.finditer(rf'(?:{ENTITY})\s+([A-Za-z][A-Za-z0-9_+./-]*)|(?:元件|实验|方法|背景)([A-Za-z][A-Za-z0-9_+./-]*)', masked, re.I):
         candidate = match[1] or match[2]
@@ -183,6 +187,8 @@ def numbered_mentions(question: str) -> list[tuple[ObjectRef, re.Match[str]]]:
         for match in pattern.finditer(text):
             if pattern is not FORWARD_ID and NON_ENTITY_NUMBER.search(text[:match.start()]):
                 continue
+            if pattern is REVERSE_ID and _DISPLAY_TARGET.search(_TARGET_CLAUSE_END.split(text[:match.start()])[-1]):
+                continue
             if (_QUANTITY_PREFIX.search(text[:match.start('id')])
                     or _QUANTITY_SUFFIX.match(text, match.end('id'))):
                 continue
@@ -218,6 +224,22 @@ _NON_LOOKUP_CLAUSE = re.compile(
     r'不(?:要|用|必|能)?查|别查|无需|忽略|表头\s*(?:写|叫|用)|列名\s*(?:写|叫|用)|'
     r"\b(?:do\s+not|don[’']t|skip|ignore|label\s+the\s+column)\b", re.I,
 )
+_POSTPOSED_KIND = re.compile(rf'\s*{_CHINESE_DEMONSTRATIVE}\s*(?P<kind>{ENTITY})', re.I)
+
+
+def postposed_target_names(question: str) -> set[tuple[EntityKind, str]]:
+    """Bind a quoted name to its following demonstrative and entity type."""
+    question = without_format_examples(question)
+    masked = QUOTED_NAME.sub(lambda quote: ' ' * len(quote[0]), question)
+    names = set()
+    for quote in QUOTED_NAME.finditer(question):
+        suffix = _POSTPOSED_KIND.match(masked, quote.end())
+        if suffix is None:
+            continue
+        prefix = _TARGET_CLAUSE_END.split(masked[:quote.start()])[-1]
+        if not (_NON_LOOKUP_CLAUSE.search(prefix) or _DISPLAY_TARGET.search(prefix)):
+            names.add((entity_kind(suffix['kind']), quote[0][1:-1]))
+    return names
 
 
 def failed_request_target(message: str, kind: TargetKind,

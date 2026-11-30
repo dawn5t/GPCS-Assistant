@@ -92,6 +92,10 @@ def scoped_rows(req, state):
      'all', ['1', '3', '5'], ['direct-records'], ['direct-records', 'context-records']),
     ('58号元件在哪些实验用过？',
      'all', ['1', '3', '5'], ['direct-records'], ['direct-records', 'context-records']),
+    ('使用编号 58 这个元件的实验有哪些？只算测量记录中的直接引用。',
+     'direct', ['1', '5'], ['direct-records'], ['direct-records']),
+    ('请把 58 号元件关联的实验直接列出来，每项标清是直接还是背景关联，附来源。',
+     'all', ['1', '3', '5'], ['direct-records', 'context-records'], ['direct-records', 'context-records']),
     ('只列元件 58 的「直接关联」实验，给出编号和来源。',
      'direct', ['1', '5'], ['direct-records', 'context-records'], ['direct-records']),
     ('List only the "context-associated" experiments for part 58.',
@@ -115,7 +119,7 @@ def test_original_relation_restriction_repairs_plan_before_experiment_summary(
     assert answer['appliedQuery']['relationshipKinds'] == fixed_kinds
     assert answer['appliedQuery']['resultKind'] == 'experiments'
     assert [dict(params)['relation'] for path, params in calls if path.endswith('/experiments')] == [relation]
-    assert state['model_calls'] == 2
+    assert state['model_calls'] == (1 if first_kinds == fixed_kinds else 2)
     assert not any(path.endswith('/relationships') or '/experiment/detail/' in path for path, _ in calls)
 
 

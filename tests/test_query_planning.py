@@ -37,6 +37,9 @@ def planned_client(proposals, upstream, **settings):
 @pytest.mark.parametrize('path,question,quote,content,expected', [
     ('action.content', '给我实验“Fixture A”的登记方法及来源。', '登记方法及来源', 'registration', 'answer'),
     ('action.tool', 'Show the registered method for experiment "Fixture A".', 'registered method', 'registration', 'answer'),
+    ('action.tool', '『Fixture A』这个实验登记了哪个方法？', '登记了哪个方法', 'registration', 'answer'),
+    ('action.tool', '表头写「Fixture A」。「Fixture B」这个实验登记了哪个方法？',
+     '登记了哪个方法', 'registration', None),
     ('action.content', 'Show the registered method’s steps for experiment "Fixture A".', 'steps', 'steps', 'answer'),
     ('action.content', '查实验“Fixture A”的登记方法。不要步骤。', '登记方法', 'steps', None),
     ('action.content', '查实验“Fixture A”的登记方法。表头写步骤。', '步骤', 'steps', None),
@@ -116,6 +119,53 @@ def test_invalid_target_identity_never_queries_a_guessed_object():
     with planned_client([bad,bad],upstream) as client:
         expect_plan_unverified(client, 'p1', '当前元件的信息',pageObject={'type':'part','id':'58'})
     assert not any('/detail/' in path for path in reads)
+
+
+def test_title_number_cannot_override_a_page_reference():
+    reads = []
+
+    def catalog(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(request.url.path)
+        identity = int(request.url.path.rsplit('/', 1)[-1])
+        return httpx.Response(200, json={'ID': identity, 'name': 'Current page part'})
+
+    question = '表头写编号 58 这个元件。这个元件的名称是什么？'
+    draft = {'action': {'tool': 'object_details', 'fields': ['name'],
+                        'target': {'mode': 'id', 'type': 'part', 'id': '58'}}}
+    correct = {'changes': [{'operation': 'set', 'field': 'action.target', 'quote': '这个元件的名称',
+                             'value': {'mode': 'reference', 'type': 'part', 'reference': 'page'}}]}
+    with planned_client([draft, correct], catalog) as client:
+        answer = send(client, question, pageObject={'type': 'part', 'id': '99'})
+    assert reads == ['/api/part/detail/99']
+    assert [source['sourceId'] for source in answer['sources']] == ['part:99']
+
+
+@pytest.mark.parametrize('kind', ['part', 'experiment'])
+def test_postposed_name_binds_the_original_entity_type(kind):
+    question = '「Fixture A」这个元件的名称是什么？'
+    draft = {'action': {'tool': 'object_details', 'fields': ['name'],
+                        'target': {'mode': 'name', 'type': kind, 'value': 'Fixture A'}}}
+    reads = []
+
+    def catalog(request):
+        path = request.url.path
+        if path == '/api/part/view' and not request.url.params.get('filter'):
+            return httpx.Response(200, json={'items': []})
+        reads.append(path)
+        if path.endswith('/view'):
+            return httpx.Response(200, json={'items': [{'ID': 85, 'name': 'Fixture A'}]})
+        return httpx.Response(200, json={'ID': 85, 'name': 'Fixture A', 'records': []})
+
+    with planned_client([draft, {'changes': []}], catalog) as client:
+        if kind == 'experiment':
+            expect_plan_unverified(client, 'postposed-type', question)
+            assert not reads
+            return
+        answer = send(client, question)
+    assert reads == ['/api/part/view', '/api/part/detail/85']
+    assert [source['sourceId'] for source in answer['sources']] == ['part:85']
 
 
 def test_missing_condition_cannot_execute_host_only_search():

@@ -39,7 +39,7 @@ _CONTEXT = re.compile(
 _CONTEXT_TERM = r'(?:(?:genetic|biological)[-\s]+)?context(?:ual)?'
 _CONTEXT_TERM_ZH = r'(?:(?:经|通过)\s*)?(?:遗传|生物)?背景'
 _RELATION_LABELS = re.compile(
-    rf'(?:标明|标注|注明|区分|说明)\s*(?:'
+    rf'(?:标明|标注|标清|注明|区分|说明)\s*(?:'
     rf'是否\s*(?:为|属于)?\s*(?:直接(?:测量)?关联|{_CONTEXT_TERM_ZH}(?:关联)?)|'
     rf'(?:是)?(?:直接(?:关联)?\s*(?:还是|或)\s*{_CONTEXT_TERM_ZH}(?:关联)?|'
     rf'{_CONTEXT_TERM_ZH}(?:关联)?\s*(?:还是|或)\s*直接(?:关联)?))|'
