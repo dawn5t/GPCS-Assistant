@@ -3,6 +3,7 @@ import json
 import httpx
 import pytest
 
+from QueryErrors import expect_plan_unverified
 from test_query_followups import ask, part_and_experiment, scenario_client
 from test_query_planning import planned_client, send
 
@@ -55,19 +56,30 @@ def test_whole_experiment_measurements_do_not_become_part_associated_record_read
     assert [source['sourceId'] for source in chosen['sources']] == ['experiment:77']
 
 
-@pytest.mark.parametrize('choice,continuation,will_read', [
-    ('那就只列直接关联的实验清单，给实验编号和来源。', 'clarification', True),
-    ('那就只列直接关联的实验清单，给实验编号和来源。', 'new', True),
-    ('我还不确定查哪个范围。', 'clarification', False),
-    ('实验清单？我还没决定。', 'clarification', False),
+@pytest.mark.parametrize('choice,continuation,will_read,old_quote', [
+    ('那就只列直接关联的实验清单，给实验编号和来源。', 'clarification', True, False),
+    ('那就只列直接关联的实验清单，给实验编号和来源。', 'new', True, False),
+    ('我还不确定查哪个范围。', 'clarification', False, False),
+    ('实验清单？我还没决定。', 'clarification', False, False),
+    ('Use the experiment list with direct measurement links to the chosen part. Give experiment IDs and sources.',
+     'clarification', True, False),
+    ('Use the experiment list with direct measurement links to the chosen part. Give experiment IDs and sources.',
+     'clarification', True, True),
 ])
-def test_choosing_a_supported_association_list_replaces_the_unavailable_scope(choice, continuation, will_read):
+def test_choosing_a_supported_association_list_replaces_the_unavailable_scope(choice, continuation, will_read, old_quote):
     question = '先按元件 ID 84 的背景关联找到实验，再列出这些实验内的全部测量记录。'
+    if old_quote:
+        question += ' Use the chosen part.'
     first = dict(action=dict(tool='clarification', missingSlot='relationship', reason='association_context_measurements'))
     confirmed = dict(continuation=continuation, action=dict(tool='part_experiments',
         target=dict(type='part', mode='id', id='84'), relationshipKinds=['direct-records']),
         presentation=dict(columns=['experimentId', 'source']),
         requirements=[dict(role='filter', path='action.relationshipKinds', quote='直接关联')] if will_read else [])
+    if choice.startswith('Use'):
+        confirmed['requirements'] = [
+            dict(role='target', path='action.target.id', quote='the chosen part', source='context'),
+            dict(role='filter', path='action.relationshipKinds', quote='direct measurement links', source='current'),
+        ]
     reads = []
 
     def upstream(request):
@@ -88,6 +100,20 @@ def test_choosing_a_supported_association_list_replaces_the_unavailable_scope(ch
     assert answer['status'] == 'answer'
     assert answer['display']['columns'] == ['experimentId', 'source']
     assert any(source['sourceId'] == 'experiment:85' for source in answer['sources'])
+
+
+def test_an_explicit_measurement_list_cannot_run_as_an_experiment_summary():
+    question = 'List the direct measurements linked to part ID 84. Give their experiment IDs and sources.'
+    wrong = dict(action=dict(tool='part_experiments', target=dict(type='part', mode='id', id='84'),
+                            relationshipKinds=['direct-records']))
+
+    def upstream(request):
+        assert request.url.path == '/api/part/view'
+        return httpx.Response(200, json={'items': []})
+
+    with scenario_client({question: [wrong, {'changes': []}]}, upstream) as client:
+        client.get('/assistant/capabilities')
+        expect_plan_unverified(client, 'measurements-needed', question)
 
 
 @pytest.mark.parametrize('first_tool, first_scope, misplaced', [

@@ -81,6 +81,9 @@ _MEASUREMENT_FACTS = re.compile(
     r'\b(?:measurement\s+(?:names?|values?)|measurements?|raw\s+values?|record\s+IDs?|'
     r'saved\s+values?|units?)\b(?!\s+records?\b)|\b(?:include|give|show|list)\s+(?:the\s+)?values?\b', re.I,
 )
+_MEASUREMENT_RELATION_LABEL = re.compile(
+    r'\b(?:direct|contextual)\s+measurement\s+(?=(?:associations?|links?|relationships?|references?)\b)', re.I,
+)
 _RECORD_IN_EXPERIMENT_SET = re.compile(
     r'(?:仅|只)(?:经|由|通过)?(?:遗传|生物)?背景关联(?:的)?实验'
     r'(?:里(?:面)?|中)?(?:的)?\s*(?:全部|所有)?(?:测量|记录)|'
@@ -138,7 +141,8 @@ def _association_text(message: str) -> str:
 
 
 def requests_record_rows(wording: str) -> bool:
-    return bool(_RECORD_GRAIN.search(wording) or _MEASUREMENT_FACTS.search(wording))
+    return bool(_RECORD_GRAIN.search(wording) or
+                _MEASUREMENT_FACTS.search(_MEASUREMENT_RELATION_LABEL.sub(' ', wording)))
 
 
 def requests_record_listing(wording: str) -> bool:

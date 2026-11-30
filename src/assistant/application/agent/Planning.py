@@ -430,11 +430,18 @@ async def _propose(model, message, current, previous=None, *, language=None,
             for requirement in proposal.requirements:
                 found = []
                 quote = requirement.quote.translate(delimiters)
+                carried_identity = (association_choice and proposal.continuation == 'clarification'
+                                    and requirement.role == 'target'
+                                    and (requirement.path == 'action.target' or requirement.path.startswith('action.target.')))
+                # A reference to the retained object can be quoted in the reply.
+                # Its identity is still checked against the original request below.
                 for source, original in sources.items():
-                    if requirement.source is not None and requirement.source != source:
+                    if requirement.source is not None and requirement.source != source and not carried_identity:
                         continue
                     for match in re.finditer(re.escape(quote), original.translate(delimiters)) if quote else ():
                         found.append((source, match.start(), original[match.start():match.end()]))
+                if carried_identity and requirement.source:
+                    found = [entry for entry in found if entry[0] == requirement.source] or found
                 # Character offsets disambiguate identical quotations. A unique
                 # quotation can always be located exactly by the server.
                 if len(found) > 1 and requirement.start is not None:
