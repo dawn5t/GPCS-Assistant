@@ -55,6 +55,7 @@ KEEP_FILTERS = re.compile(
     r'\s+(?:the\s+same|unchanged|as\s+is)\b', re.I,
 )
 _VALUE_EDIT_END = re.compile(r'\s*(?:(?:吧|即可|就行|please\b)\s*)?(?:[，,。.!！]+\s*)?', re.I)
+_VALUE_CHOICE = r'\s*(?:(?:那就|就|那)?\s*(?:换成|改成|用|选)?|(?:use|try|just|make it)\s+)?\s*'
 _BARE_VALUE = re.compile(r'\s*([A-Za-z0-9][A-Za-z0-9_.+-]*[A-Za-z0-9_+-]|[A-Za-z0-9])')
 _NEGATED = re.compile(r'不(?:是|为|等于|含)|排除|除外|\b(?:not|except|exclude)\b|[!≠]=?', re.I)
 _VALUE_TO_BE_GIVEN = re.compile(
@@ -347,6 +348,20 @@ def previous_condition(condition: Condition, previous: SearchAction | None) -> C
     return matches[0] if len(matches) == 1 else None
 
 
+def _named_value_edit(field: str) -> str:
+    labels = [re.escape(field), *(re.escape(label) for label, name in (FIELD_ALIASES | _FIELD_DESCRIPTIONS).items()
+                                  if name.casefold() == field.casefold())]
+    return r'(?:依旧|还是|仍(?:然|旧)?)?\s*(?:只|仅)\s*(?:改|换|更改|更换)\s*(?:' + '|'.join(labels) + ')'
+
+
+def _text_operand(message: str, start: int) -> tuple[str, int] | None:
+    quoted = QUOTED_NAME.match(message, start)
+    if quoted:
+        return quoted[0][1:-1], quoted.end()
+    bare = _BARE_VALUE.match(message, start)
+    return (bare[1], bare.end()) if bare else None
+
+
 _BOUND = r'(?:上限|下限|upper\s+(?:bound|limit)|lower\s+(?:bound|limit))'
 UNSPECIFIED_REMOVAL = re.compile(r'(?:删(?:掉|除)?|去掉|取消|移除)\s*(?:那|这)(?:个|一?条)(?:条件)?[。！？.!?]?|'
                                  r'(?:remove|drop|delete)\s+(?:this|that)(?:\s+(?:one|filter|condition))?[.!?]?', re.I)
@@ -411,6 +426,7 @@ def _conversation_operand(plan: QueryPlan, message: str, pending_question: str |
     condition = action.conditions[0]
     field = FIELD_ALIASES.get(condition.field, condition.field)
     requested = field
+    named_edit = ''
     if previous and pending_question is None:
         edit = re.fullmatch(r'(?:把|将)?\s*(?:(?P<field>' + re.escape(field) + r')\s*的?\s*)?(?P<bound>' + _BOUND +
                             r')\s*(?:改成|改为|换成|设为|to)\s*(?P<value>' + re.escape(str(condition.value)) +
@@ -441,15 +457,24 @@ def _conversation_operand(plan: QueryPlan, message: str, pending_question: str |
                for scope, p in _FIELD_SCOPES.items() if scope != 'record'):
             return None
         reply = message[len(pending_question) + 1:]
-    elif previous is not None and len(previous.conditions) == 1 and previous.conditions[0].field.casefold() == field.casefold():
+    elif previous is not None and previous_condition(condition, previous) is not None:
         reply = message
+        tail = r'[，,]\s*' + _named_value_edit(field)
+        if re.search(tail + r'[。.!！\s]*$', reply, re.I):
+            prefix = re.match(_VALUE_CHOICE, reply, re.I)
+            operand = _text_operand(reply, prefix.end())
+            if operand is None or operand[0] != condition.value:
+                return None
+            named_edit = tail
+        elif len(previous.conditions) != 1:
+            return None
     else:
         return None
     value = str(condition.value)
     clean = without_format_examples(reply)
-    literal = re.fullmatch(r'\s*(?:(?:那就|就|那)?\s*(?:换成|改成|用|选)?|(?:use|try|just|make it)\s+)?\s*'
+    literal = re.fullmatch(_VALUE_CHOICE +
                            r'["“「『]?(?P<value>' + re.escape(value) + r')["”」』]?'
-                           r'\s*(?:吧|即可|please)?[。.!！\s]*', clean, re.I)
+                           r'\s*(?:吧|即可|please)?\s*' + named_edit + r'[。.!！\s]*', clean, re.I)
     if not literal or literal['value'] != value or _NEGATED.search(clean):
         return None
     start = len(message) - len(reply) + literal.start('value')
@@ -528,17 +553,16 @@ def _has_alternative_operand(message: str, mention: ConditionMention) -> bool:
 def _only_replaces_value(condition: Condition, mention: ConditionMention, message: str) -> bool:
     if not isinstance(condition.value, str):
         return False
+    operand = _text_operand(message, mention.value_start)
+    if operand is None or operand[0] != condition.value:
+        return False
+    tail = message[_VALUE_EDIT_END.match(message, operand[1]).end():].strip(' \t\r\n。.!！')
     prefix = message[:mention.value_start]
     field = re.escape(mention.requested)
-    if not re.fullmatch(r'\s*(?:(?:只|仅)\s*)?(?:(?:把|将|please\s+)\s*)?' + field + _SET_VALUE.pattern,
-                        prefix, re.I):
-        return False
-    quoted = QUOTED_NAME.match(message, mention.value_start)
-    token = quoted or _BARE_VALUE.match(message, mention.value_start)
-    if token is None or (token[0][1:-1] if quoted else token[1]) != condition.value:
-        return False
-    tail = message[_VALUE_EDIT_END.match(message, token.end()).end():].strip(' \t\r\n。.!！')
-    return not tail or KEEP_FILTERS.fullmatch(tail) is not None
+    if re.fullmatch(r'\s*(?:(?:只|仅)\s*)?(?:(?:把|将|please\s+)\s*)?' + field + _SET_VALUE.pattern, prefix, re.I):
+        return not tail or KEEP_FILTERS.fullmatch(tail) is not None
+    return bool(re.fullmatch(_VALUE_CHOICE, prefix, re.I)
+                and re.fullmatch(_named_value_edit(mention.field), tail, re.I))
 
 
 def check_conditions(plan: QueryPlan, message: str, mentions: list[ConditionMention], *, repair_fields: set[str], reviewed: bool = False,

@@ -65,7 +65,8 @@ def test_value_evidence_must_point_to_the_real_filter_occurrence():
 def test_medium_revisions_accept_a_sentence_particle_and_keep_the_confirmed_host(wording, replace_with, retained):
     initial = '查宿主标签精确为 Host-A、培养基为 Alpha 的实验，给实验编号和来源。'
     change = f'培养基换成 {wording} 吧，{retained}。'
-    next_change = '培养基改成 Gamma 吧，其他照旧。'
+    next_change = ('那就用 Gamma，依旧只换培养基。' if retained == '其他照刚才'
+                   else '培养基改成 Gamma 吧，其他照旧。')
     initial_plan = search([('Medium', 'Alpha')])
     initial_plan['action']['hosts'] = [{'value': 'Host-A'}]
     initial_plan['requirements'].append({'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'Host-A'})
@@ -128,6 +129,41 @@ def test_single_value_revision_does_not_skip_another_clause(suffix, includes_suf
         expect_plan_unverified(client, 'revise', change, first)
     assert model_calls == [False, True]
     assert calls == [['Medium']]
+
+
+@pytest.mark.parametrize('field,valid', [('培养基', True), ('Condition', False)])
+def test_value_before_a_named_field_still_requires_matching_the_field(field, valid):
+    initial = '查 Condition = Active 且培养基为 Alpha 的实验。'
+    change = f'那就用 Gamma，依旧只换{field}。'
+    revised = search([('Medium', 'Gamma')])
+    revised['continuation'] = 'revision'
+    calls = []
+    with scenario_client({initial: search([('Condition', 'Active'), ('Medium', 'Alpha')]),
+                          change: [revised, {'changes': []}]}, catalog(calls)) as client:
+        client.get('/assistant/capabilities')
+        first = ask(client, 'initial', initial)
+        if valid:
+            answer = ask(client, 'revise', change, first)
+            assert [(item['field'], item['value']) for item in answer['appliedQuery']['conditions']] == [
+                ('Condition', 'Active'), ('Medium', 'Gamma'),
+            ]
+        else:
+            expect_plan_unverified(client, 'revise', change, first)
+    assert calls == [['Condition', 'Medium']] * (2 if valid else 1)
+
+
+def test_value_before_a_named_field_cannot_include_a_second_value():
+    initial = '查 Condition = Active 且培养基为 Alpha 的实验。'
+    change = '那就用 Gamma，或者改成 Delta，依旧只换培养基。'
+    revised = search([('Medium', 'Gamma，或者改成 Delta')])
+    revised['continuation'] = 'revision'
+    calls = []
+    with scenario_client({initial: search([('Condition', 'Active'), ('Medium', 'Alpha')]),
+                          change: [revised, {'changes': []}]}, catalog(calls)) as client:
+        client.get('/assistant/capabilities')
+        first = ask(client, 'initial', initial)
+        expect_plan_unverified(client, 'revise', change, first)
+    assert calls == [['Condition', 'Medium']]
 
 
 def test_bare_value_cannot_choose_between_two_unfilled_fields():
