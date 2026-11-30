@@ -23,6 +23,8 @@ _UNCONFIRMED_CHOICE = re.compile(
     r"\b(?:not\s+sure|unsure|undecided|(?:have\s+not|haven't)\s+decided)\b", re.I,
 )
 _DIRECT = re.compile(
+    r'直接\s*标(?:记了?|了|有)\s*(?=(?:该|这(?:个|项)|那(?:个|项))?\s*元件'
+    r'(?!\s*(?:的\s*)?(?:名(?:称|字)?|编号|ID\b)))|'
     r'直接\s*(?:测量\s*)?(?:关联|引用|使用|出现)|直接(?=的(?:[，。！？、,!?\s]|$))|\bdirect\s+ones?\b|'
     r'\bdirect(?:ly)?[-\s]+(?:associat\w*|relat\w*|referenc\w*|used|link\w*|records?|measurements?)\b|'
     r'\b(?:referenced|used|linked|associated)\s+directly\b|'
@@ -105,7 +107,8 @@ _ALL_EXPERIMENT_RECORDS = re.compile(
     rf'\b{_EXPERIMENT_GROUP}\s*,?\s*(?:(?:return|list|show|give|include)\s+)?{_EVERY_MEASUREMENT}', re.I,
 )
 _ONLY = re.compile(r'(?:只|仅|唯)\s*$|\b(?:only|solely)\s*$', re.I)
-_EXCLUDE = re.compile(r'(?:不要|排除|不包括|不看)\s*(?:看|列出|查找|查询)?\s*$|\b(?:exclude|excluding|without|not)\s*$', re.I)
+_EXCLUDE = re.compile(r'(?:不要|排除|不包括|不看|(?<!有)没有|未曾|未)\s*(?:看|列出|查找|查询)?\s*$|'
+                      r'\b(?:exclude|excluding|without|not)\s*$', re.I)
 _DISAVOWED_LOOKUP = re.compile(r'(?:不(?:是|用|需要)查|无需查|不查)[^。？！；\r\n]*')
 _SENTENCE = re.compile(r'[^。？！?!；;\r\n]+')
 _KINDS = ('direct-records', 'context-records')
