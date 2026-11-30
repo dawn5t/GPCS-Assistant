@@ -1,8 +1,59 @@
 import httpx
 import pytest
 
-from QueryErrors import expect_plan_unverified
+from QueryErrors import assert_plan_unverified, expect_plan_unverified
 from test_query_followups import ask, scenario_client
+
+
+@pytest.mark.parametrize('instruction,replacement,expected', [
+    ('Use Y_9', 'Y_9', True),
+    ('Use Y_9', 'Y', False),
+    ("Do not use Y_9", 'Y_9', False),
+    ('Use Y_9 or Z_4', 'Y_9', False),
+    ('Use Y_9 and Z_4', 'Y_9', False),
+    ('Use Y_9, plus Z_4', 'Y_9', False),
+    ('Use Y_9, Z_4 and W_6', 'Y_9', False),
+    ("Use Y_9, actually don't use it", 'Y_9', False),
+    ('Use sample Y_9', 'Y_9', False),
+    ('Use Y_9 as the column header', 'Y_9', False),
+])
+def test_record_revision_reuses_the_confirmed_experiment_and_display(instruction, replacement, expected):
+    question = 'Read record X_1 in experiment 742 and show the value, unit and source.'
+    reply = f'{instruction} in the same experiment, and keep those fields.'
+    source = {'type': 'experiment', 'mode': 'id', 'id': '742'}
+    original = {'action': {'tool': 'record_measurements', 'recordId': 'X_1', 'target': source},
+                'presentation': {'format': 'table', 'columns': ['value', 'unit', 'source']}}
+    change = {'continuation': 'revision',
+              'action': {'tool': 'record_measurements', 'recordId': replacement, 'target': source},
+              'requirements': [{'role': 'target', 'path': 'action.recordId', 'quote': 'Y_9'}]}
+    reads = []
+
+    def catalog(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(request.url.path)
+        return httpx.Response(200, json={'ID': 742, 'name': 'Fixture', 'records': [
+            {'ID': 'X_1', 'name': 'Original', 'value': 8, 'unit': 'AU'},
+            {'ID': 'Y_9', 'name': 'Replacement', 'value': 0, 'unit': ''},
+        ]})
+
+    with scenario_client({question: original, reply: [change, {'changes': []}]}, catalog) as client:
+        client.get('/assistant/capabilities')
+        initial = ask(client, 'confirmed-record', question)
+        assert [fact['recordId'] for fact in initial['facts']] == ['X_1']
+        reads.clear()
+        page = {'type': 'experiment', 'id': '743'}
+        if not expected:
+            result = client.post('/assistant/query', json=dict(requestId='record-revision',
+                scopeKey='fixture', message=reply, conversationId=initial['conversationId'], pageObject=page))
+            assert_plan_unverified(result, 'record-revision', initial['conversationId'])
+            assert not reads
+            return
+        answer = ask(client, 'record-revision', reply, initial, pageObject=page)
+    assert reads == ['/api/experiment/detail/742']
+    assert [(fact['recordId'], fact['value'], fact['unit']) for fact in answer['facts']] == [('Y_9', 0, '')]
+    assert [source['sourceId'] for source in answer['sources']] == ['experiment:742']
+    assert answer['display']['columns'] == ['value', 'unit', 'source']
 
 
 @pytest.mark.parametrize('expression', ['实验七十七', '七十七号实验', '实验编号七七'])
@@ -86,6 +137,51 @@ def test_answering_the_parent_question_executes_the_saved_record_query():
     assert [(f['recordId'], f['measureName'], f['value'], f['unit']) for f in answer['facts']] == [
         ('QA-2_5', 'Readout', 0, '')]
     assert [s['sourceId'] for s in answer['sources']] == ['experiment:77']
+
+
+@pytest.mark.parametrize('wording,slot,literal,allowed', [
+    ('实验是 742 号，请继续查上一行。', 'experimentId', '742', True),
+    ('Its parent experiment is named “demo-catalog-title”.', 'experimentName', 'demo-catalog-title', True),
+    ('实验是 742 号，可能是 743 号。', 'experimentId', '742', False),
+    ('Its parent experiment is not named “demo-catalog-title”.', 'experimentName', 'demo-catalog-title', False),
+    ('实验是 742 号，请查另一个实验。', 'experimentId', '742', False),
+])
+@pytest.mark.parametrize('whole_quote', [False, True])
+def test_parent_assertion_completes_only_the_pending_record(wording, slot, literal, allowed, whole_quote):
+    question = 'What is the value and unit of record QA-2_5?'
+    draft = {'action': {'tool': 'record_measurements', 'recordId': 'QA-2_5',
+                        'target': {'type': 'experiment', 'mode': 'reference', 'reference': 'demonstrative'}},
+             'presentation': {'format': 'table', 'columns': ['value', 'unit']}}
+    supplied = {'decision': 'supply', slot: literal, 'quote': wording if whole_quote else literal}
+    reads = []
+
+    def catalog(request):
+        path = request.url.path
+        if path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(path)
+        if path == '/api/experiment/view':
+            return httpx.Response(200, json={'items': [{'ID': 742, 'name': 'demo-catalog-title'}]})
+        return httpx.Response(200, json={'ID': 742, 'name': 'demo-catalog-title', 'records': [
+            {'ID': 'QA-2_5', 'name': 'Readout', 'value': 0, 'unit': ''}]})
+
+    def proposal(payload):
+        if 'missingExperiment' in payload:
+            return supplied
+        return {'action': {'tool': 'clarification', 'missingSlot': 'target', 'missingTarget': 'experiment'}}
+
+    with scenario_client({question: draft, wording: proposal}, catalog) as client:
+        client.get('/assistant/capabilities')
+        waiting = ask(client, 'parent-missing', question)
+        assert waiting['status'] == 'clarification' and not reads
+        answer = ask(client, 'parent-assertion', wording, waiting)
+    if not allowed:
+        assert answer['status'] == 'clarification' and not reads
+        return
+    assert reads == (['/api/experiment/view'] if slot == 'experimentName' else []) + ['/api/experiment/detail/742']
+    assert answer['display']['columns'] == ['value', 'unit']
+    assert [(f['recordId'], f['value'], f['unit']) for f in answer['facts']] == [('QA-2_5', 0, '')]
+    assert [s['sourceId'] for s in answer['sources']] == ['experiment:742']
 
 
 @pytest.mark.parametrize('reply,decision,experiment_quote,record_quote,resume', [

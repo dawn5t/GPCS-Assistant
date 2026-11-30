@@ -363,6 +363,52 @@ def record_reference_matches(question: str, identity: str, experiment_id: str | 
     return not parents or parents == {experiment_id}
 
 
+_RECORD_EDIT = re.compile(
+    r'\s*(?:(?:please|now|instead)\s+)*(?:use|read|switch\s+to|change\s+to|i\s+meant|'
+    r'replace\s+(?:the\s+)?record\s+with)\s+(?:(?:the\s+)?record\s*(?:ID\s*)?)?|'
+    r'\s*(?:请\s*)?(?:(?:把|将)?(?:测量)?记录(?:号|编号)?\s*(?:改为|改成|更正为|纠正为|换成|是)|'
+    r'(?:改用|换成|更正为|纠正为|用|查阅|读取)\s*(?:记录(?:号|编号)?)?)\s*', re.I,
+)
+_SAME_RECORD_PARENT = re.compile(
+    r'\s*(?:在(?:同一|同个|刚才的)实验(?:里|中)?|(?:in|from|of)\s+(?:the\s+)?same\s+experiment)?\s*', re.I,
+)
+_ADDITIONAL_RECORD = re.compile(
+    r'(?:(?:and|plus|along\s+with)\s+|(?:及|以及|还有|和)\s*)?'
+    r'(?:[A-Za-z0-9]+(?:[_|.-][A-Za-z0-9_-]+)+\b|(?:记录|records?\s+)\s*\S+)', re.I,
+)
+_CANCEL_RECORD_EDIT = re.compile(
+    r'(?:(?:actually|please)\s+)?(?:never\s+mind|cancel\b|(?:do\s+not|don[’\x27]t)\s+(?:use|read)\b)|'
+    r'(?:其实|那就)?(?:算了|取消|不要查|别查|不用查)', re.I,
+)
+
+
+def record_replacement_matches(question: str, identity: str, experiment_id: str | None,
+                               evidence: tuple[str, ...]) -> bool:
+    """Verify an affirmative replacement of the record in a successful lookup."""
+    question = without_format_examples(question)
+    masked = QUOTED_NAME.sub(lambda match: ' ' * len(match[0]), question)
+    if re.search(r'或者?|可能|也许|\b(?:or|maybe|perhaps)\b', masked, re.I):
+        return False
+    bounds = [0, *(match.end() for match in _TARGET_CLAUSE_END.finditer(masked)), len(question)]
+    clauses = [question[start:end].strip(' ，,。；;！？!?\n.') for start, end in zip(bounds, bounds[1:])]
+    edits = [(index, match) for index, clause in enumerate(clauses) if (match := _RECORD_EDIT.match(clause))]
+    if len(edits) != 1:
+        return False
+    index, edit = edits[0]
+    if any(_ADDITIONAL_RECORD.match(clause) or _CANCEL_RECORD_EDIT.match(clause) for clause in clauses[index + 1:]):
+        return False
+    clause = clauses[index]
+    quoted = QUOTED_NAME.match(clause, edit.end())
+    if quoted:
+        matches = quoted[0][1:-1] == identity
+        tail = clause[quoted.end():]
+    else:
+        matches = clause.startswith(identity, edit.end())
+        tail = clause[edit.end() + len(identity):]
+    return bool(matches and _SAME_RECORD_PARENT.fullmatch(tail)
+                and record_reference_matches(question, identity, experiment_id, evidence))
+
+
 def typed_reference(question: str) -> Target | None:
     """Recognize the explicit scope of common typed demonstratives."""
     question = without_format_examples(question)

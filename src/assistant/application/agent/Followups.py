@@ -5,6 +5,7 @@ from typing import TypeVar
 from assistant.application.Query import Condition, Host
 from assistant.application.Query import CatalogAction, MethodAction, ObjectAction, PlannedQuery, QueryPlan, SearchAction
 from assistant.application.agent.ConditionFields import bound_ops, condition_change_evidence, requested_removals
+from assistant.application.agent.QueryIntent import record_replacement_matches
 from assistant.application.agent.Validation import SPECIES_ALIASES, host_change_operands, host_label_in
 
 
@@ -146,7 +147,12 @@ def revise_query(previous: PlannedQuery, change: QueryPlan, message: str,
         if update.fields and _has_evidence(change, 'presentation', 'action.fields'):
             action.fields = update.fields
         if update.recordId and update.recordId != action.recordId:
-            raise ValueError('A different record is a new query.')
+            evidence = tuple(item.quote for item in change.requirements
+                             if item.path == 'action.recordId' and item.role in ('target', 'filter'))
+            if (action.tool != 'record_measurements' or not evidence
+                    or not record_replacement_matches(message, update.recordId, action.target.id, evidence)):
+                raise ValueError('Identify the intended replacement record in this turn.')
+            action.recordId = update.recordId
     elif isinstance(action, MethodAction) and update != original:
         raise ValueError('A different method search is a new query.')
     elif isinstance(action, CatalogAction) and update != original:

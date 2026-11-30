@@ -58,8 +58,11 @@ _UNCERTAIN = re.compile(
     r"\b(?:maybe|perhaps|either|unsure|uncertain|not sure|(?:don['’]t|do not) know|or)\b", re.I)
 _EXCLUDED = re.compile(r'不是|不对|排除|(?:先)?(?:别|不要|不用|暂缓|暂停)查|\b(?:not|never|exclude\w*)\b', re.I)
 _CLAUSE_END = re.compile(r'[,，;；。!?！？\n]|\.(?=\s|$)')
-_AFFIRMATION = re.compile(r"\s*(?:(?:它|这个|那个|编号|名称|名字|实验)?(?:就是|是|叫|叫做|名为)|"
+_AFFIRMATION = re.compile(r"\s*(?:(?:它|这个|那个|编号|名称|名字|(?:父|所属)?实验)?(?:就是|是|叫|叫做|名为)|"
                           r"(?:it(?:'s| is)|that(?:'s| is)|(?:the )?(?:name|ID) is|(?:the )?experiment (?:named|called)))", re.I)
+_EXPERIMENT_NAME = re.compile(
+    r'(?:父|所属)?实验(?:名称|名)?(?:是|为|叫)?|'
+    r'(?:(?:its|the|this|that)\s+)?(?:parent\s+)?experiment(?:\s+(?:(?:is\s+)?(?:named|called)|name\s+is))?', re.I)
 _OTHER_SLOT = re.compile(r'样本|元件|温度|浓度|\b(?:sample|part|temperature|concentration)\b', re.I)
 _RECORD_LABEL = re.compile(r'记录|\brecord\b', re.I)
 _CORRECTION_ASIDE = re.compile(
@@ -69,6 +72,10 @@ _VERIFICATION_ASIDE = re.compile(
     r"(?:I(?:\s+(?:have|just|already))?\s+(?:checked|confirmed|verified)(?:\s+(?:my|the)\s+(?:notes|records))?"
     r"|(?:我)?(?:刚(?:刚|才)?|已经)?(?:查|核对|确认|翻)(?:过|了)?(?:笔记|记录)?了?"
     r"|(?:我)?(?:还)?不知道(?:它的)?(?:名字|名称))", re.I)
+_CONTINUE_LOOKUP = re.compile(
+    r'(?:请\s*)?(?:继续|接着)\s*(?:查(?:看|询)?|读(?:取)?)\s*(?:上一行|上一条(?:记录)?|刚才(?:的)?那条(?:记录)?)|'
+    r'(?:please\s+)?(?:continue\s+(?:with|reading)|keep\s+reading)\s+'
+    r'(?:the\s+)?(?:same|last|previous)\s+(?:record|row)', re.I)
 _CHANGE_TOPIC = re.compile(r'^\s*(?:算了|换(?:个|一个)问题|换个话题|先不查(?:这|那)|(?:请)?改查|'
                            r'(?:never mind|forget that|new question|different question)\b)', re.I)
 _QUESTION = re.compile(r'(?:^|[,，。;；!?！？]\s*|\.\s+)(?:请(?:帮我)?(?:查|找|列)|(?:列出|查询|查一下)|'
@@ -126,13 +133,14 @@ def _confirmed_target(reply: ExperimentReply, message: str) -> Target | None:
             prefix = clause[:value.start()].strip(' 「『“"')
             suffix = clause[value.end():].strip(' 」』”"')
             standalone = wording.strip(' 。.!！?？「」『』“”"') == clause.strip(' 「」『』“”"') and not prefix
-            typed_name = not reply.experimentId and re.fullmatch(r'(?:实验(?:名称|名)?(?:是|为|叫)?|experiment(?: named| called)?)', prefix, re.I)
+            typed_name = not reply.experimentId and _EXPERIMENT_NAME.fullmatch(prefix)
+            suffixes = ('', '那个', '这个', '号') if reply.experimentId else ('', '那个', '这个')
             if (standalone or typed_name or (_AFFIRMATION.fullmatch(prefix) and not _OTHER_SLOT.search(wording)
-                                            and not _RECORD_LABEL.search(clause))) and suffix in ('', '那个', '这个'):
+                                            and not _RECORD_LABEL.search(clause))) and suffix in suffixes:
                 confirmed = True
             else:
                 return None
-        elif clause and not _VERIFICATION_ASIDE.fullmatch(clause):
+        elif clause and not (_VERIFICATION_ASIDE.fullmatch(clause) or _CONTINUE_LOOKUP.fullmatch(clause)):
             # A second substantive clause must be accounted for as a record
             # correction. Its new value and evidence are validated before execution.
             correction = reply.recordId and (
