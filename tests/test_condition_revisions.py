@@ -166,6 +166,48 @@ def test_value_before_a_named_field_cannot_include_a_second_value():
     assert calls == [['Condition', 'Medium']]
 
 
+@pytest.mark.parametrize('field,value,valid', [
+    ('action.conditions[0].value', 'Gamma', True),
+    ('action.conditions[0].value', 'Delta', False),
+    ('action.hosts[0].value', 'Gamma', False),
+])
+def test_named_filter_repair_can_move_a_value_from_host_to_its_actual_slot(field, value, valid):
+    initial = '查宿主标签精确为 Host-A、培养基为 Beta 的实验，给实验编号和来源。'
+    change = '那就用 Gamma，依旧只换培养基。'
+    initial_plan = search([('Medium', 'Beta')])
+    initial_plan['action']['hosts'] = [{'value': 'Host-A'}]
+    initial_plan['requirements'].append({'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'Host-A'})
+    initial_plan['presentation'] = {'format': 'table', 'columns': ['experimentId', 'source']}
+    misplaced = search([('Medium', 'Beta')])
+    misplaced['continuation'] = 'revision'
+    misplaced['action']['hosts'] = [{'value': 'Gamma', 'match': 'exact'}]
+    misplaced['requirements'] = [{'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'Gamma'}]
+    model_calls = []
+
+    def propose(payload):
+        model_calls.append(payload)
+        if not payload.get('repair'):
+            return misplaced
+        return {'changes': [{'operation': 'set', 'field': field, 'value': value, 'quote': change}]}
+
+    calls = []
+    with scenario_client({initial: initial_plan, change: propose}, catalog(calls)) as client:
+        client.get('/assistant/capabilities')
+        first = ask(client, 'initial', initial)
+        if valid:
+            answer = ask(client, 'revise', change, first)
+            assert answer['appliedQuery']['hosts'] == [{'value': 'Host-A', 'match': 'exact'}]
+            assert answer['appliedQuery']['conditions'] == [
+                {'field': 'Medium', 'value': 'Gamma', 'op': 'eq', 'scope': 'record', 'unit': None},
+            ]
+            assert answer['display']['columns'] == ['experimentId', 'source']
+        else:
+            expect_plan_unverified(client, 'revise', change, first)
+    assert len(model_calls) == 2
+    assert model_calls[1]['allowed'] == ['action.conditions[0].value']
+    assert calls == [['Medium']] * (2 if valid else 1)
+
+
 def test_bare_value_cannot_choose_between_two_unfilled_fields():
     initial = '我要按培养基和温度筛实验，值稍后给。'
     reply = '就 LB。'

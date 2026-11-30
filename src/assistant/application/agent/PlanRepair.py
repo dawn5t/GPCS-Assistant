@@ -115,6 +115,11 @@ def merge_correction(draft: QueryPlan, correction: Correction, allowed: set[str]
                 raise ValueError('The result kind requires evidence identifying experiments.')
             plan.action.resultKind = 'experiments'
             role = 'range'
+        elif isinstance(plan.action, SearchAction) and path == 'action.conditions[0].value':
+            if change.operation != 'set' or not isinstance(value, str) or len(plan.action.conditions) != 1:
+                raise ValueError('Set the text value of the single permitted filter.')
+            plan.action.conditions[0] = plan.action.conditions[0].model_copy(update={'value': value})
+            role = 'filter'
         elif isinstance(plan.action, SearchAction) and path.startswith(('action.conditions[', 'action.hosts[')):
             is_host = path.startswith('action.hosts[')
             if not isinstance(value, Host if is_host else Condition):

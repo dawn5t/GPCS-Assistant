@@ -362,6 +362,31 @@ def _text_operand(message: str, start: int) -> tuple[str, int] | None:
     return (bare[1], bare.end()) if bare else None
 
 
+def prepare_misplaced_condition_value(plan: QueryPlan, message: str, previous: SearchAction) -> str | None:
+    """Retain the verified host when a named filter's new value was put in the draft host."""
+    action = plan.action
+    if not isinstance(action, SearchAction) or len(action.hosts) != 1 or action.removeConditions:
+        return None
+    wording = without_format_examples(message)
+    prefix = re.match(_VALUE_CHOICE, wording, re.I)
+    operand = _text_operand(wording, prefix.end())
+    if operand is None or action.hosts[0].value != operand[0]:
+        return None
+    tail = wording[operand[1]:]
+    candidates = [item for item in previous.conditions if re.fullmatch(
+        r'\s*[，,]\s*' + _named_value_edit(item.field) + r'[。.!！\s]*', tail, re.I)]
+    if len(candidates) != 1:
+        return None
+    condition = candidates[0]
+    if not isinstance(condition.value, str) or (action.conditions and action.conditions != [condition]):
+        return None
+    action.hosts = []
+    action.conditions = [condition.model_copy()]
+    plan.requirements = [item for item in plan.requirements
+                         if not re.match(r'(?:action\.)?(?:hosts|conditions)(?:$|\[)', item.path)]
+    return condition.field
+
+
 _BOUND = r'(?:上限|下限|upper\s+(?:bound|limit)|lower\s+(?:bound|limit))'
 UNSPECIFIED_REMOVAL = re.compile(r'(?:删(?:掉|除)?|去掉|取消|移除)\s*(?:那|这)(?:个|一?条)(?:条件)?[。！？.!?]?|'
                                  r'(?:remove|drop|delete)\s+(?:this|that)(?:\s+(?:one|filter|condition))?[.!?]?', re.I)

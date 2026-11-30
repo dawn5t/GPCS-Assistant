@@ -16,7 +16,7 @@ from assistant.application.Query import (
 )
 from assistant.application.agent.ConditionFields import (
     FIELD_ALIASES, KEEP_FILTERS, UNSPECIFIED_REMOVAL, ambiguous_condition_value, check_conditions, condition_mentions, normalize_condition_fields,
-    fill_search_value, missing_search_value, requested_removals, standalone_bound,
+    fill_search_value, missing_search_value, prepare_misplaced_condition_value, requested_removals, standalone_bound,
 )
 from assistant.application.agent.Followups import remove_search_echoes, revise_query
 from assistant.application.agent.RecordResume import resume_record
@@ -550,6 +550,9 @@ async def _propose(model, message, current, previous=None, *, language=None,
                 sources['context'] = question[:-len(message)-1]
             _require_method_selection(proposal, question)
             action = proposal.action
+            misplaced_field = None
+            if proposal.continuation == 'revision' and base is last and isinstance(prior, SearchAction):
+                misplaced_field = prepare_misplaced_condition_value(proposal, message, prior)
             record_projection(proposal, question)
             method_content = (_method_evidence_content(question)
                               if isinstance(action, ObjectAction) and action.tool == 'experiment_method' else None)
@@ -611,6 +614,12 @@ async def _propose(model, message, current, previous=None, *, language=None,
                 request = DialogueAction(tool='unsupported', reason='condition_combination')
                 return PlannedQuery(QueryPlan(action=request), question)
             errors.extend(checked.errors)
+            if misplaced_field is not None:
+                allowed.discard('action.conditions[0]')
+                allowed.add('action.conditions[0].value')
+                errors.append(f'The new literal belongs to the verified {misplaced_field} condition. '
+                              'Set action.conditions[0].value with that literal and its current quote. '
+                              'Keep the verified host, comparison, scope and unit.')
             matched = checked.matched
             action = proposal.action
             intent = association_intent(question, assumed_part=isinstance(action, ObjectAction) and action.target.type=='part')
