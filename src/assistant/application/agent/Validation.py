@@ -23,7 +23,8 @@ _HOST_CHANGE = re.compile(
 _HOST_FROM = re.compile(r'^\s*(?:从|由|\bfrom\b)\s*', re.I)
 _EXACT_TITLE = re.compile(
     r'(?:^|[，,。;；:：]\s*|请)(?:按|用|使用|只按)?(?:完整(?:的)?标题|标题(?:完全一致|精确匹配))|'
-    r'\b(?:by|with|using|match)\s+(?:the\s+)?(?:exact|full)\s+title\b', re.I,
+    r'\b(?:by|with|using|match)\s+(?:the\s+)?(?:exact|full)\s+title\b|'
+    r'\b(?:find|look\s+up|search\s+for)\s+(?:the\s+)?(?:exact|full)\s+(?:method\s+)?title\b', re.I,
 )
 _EXPERIMENT_ROWS = re.compile(
     r'(?:^|[，,。；;？！?!.\n])\s*(?:请)?(?:哪些实验|(?:它们|这些记录)属于哪些实验|'

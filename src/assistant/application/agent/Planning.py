@@ -11,7 +11,7 @@ from assistant.application.agent.AssociationIntent import (
     association_intent, association_errors, confirmed_association_intent, quoted_relationship_kinds,
 )
 from assistant.application.Query import (
-    DialogueAction, MethodAction, ObjectAction, PlannedQuery, PlanUnverified, QueryPlan, Requirement,
+    CatalogAction, DialogueAction, MethodAction, ObjectAction, PlannedQuery, PlanUnverified, QueryPlan, Requirement,
     SearchAction, Target, UnverifiedDraft,
 )
 from assistant.application.agent.ConditionFields import (
@@ -26,7 +26,7 @@ from assistant.application.agent.QueryIntent import (
     failed_request_target, short_context_scope, typed_reference, without_format_examples,
 )
 from assistant.application.agent.Validation import (
-    identifies_successful_task, normalize_hosts, resolve_reference, validate_plan,
+    host_change_operands, identifies_successful_task, normalize_hosts, requires_exact_title, resolve_reference, validate_plan,
 )
 from assistant.application.agent.PlanRepair import ActionCorrection, Correction, merge_correction
 from assistant.contracts.Failure import Failure
@@ -123,7 +123,8 @@ _DUPLICATE_NAMES = re.compile(
 _CHOOSE_NAME = re.compile(
     r'(?:让我|请我|等我|由我)\s*(?:先)?(?:选|确认)|(?:先问我|问我选)|'
     r"\b(?:(?:let|have)\s+me|(?:ask|wait\s+for)\s+me\s+to|i(?:['’]ll|\s+will))"
-    r"\s+(?:choose|pick|select|confirm)\b|\bwait\s+for\s+my\s+(?:choice|selection|confirmation)\b", re.I,
+    r"\s+(?:choose|pick|select|confirm)\b|\bwait\s+for\s+my\s+(?:choice|selection|confirmation)\b|"
+    r"\bask\s+me\s+(?:which|what)\s+(?:one|id|method|match)\b", re.I,
 )
 _SKIP_NAME_CHOICE = re.compile(
     r"(?:不(?:要|用|必|需要)|别|无需|\b(?:do\s+not|don['’]t|never|no\s+need\s+to))\s*$", re.I,
@@ -140,6 +141,31 @@ def _method_evidence_content(question: str) -> Literal['registration', 'steps'] 
     if any(_METHOD_SUBJECT.search(clause) for clause in clauses):
         return 'registration'
     return None
+
+
+def _require_method_selection(proposal: QueryPlan, question: str) -> None:
+    """Keep exact title lookup on the same candidate path across model tools."""
+    action = proposal.action
+    query = without_format_examples(question)
+    if isinstance(action, MethodAction) and action.searchIn == 'title':
+        title = action.term
+        match = action.match
+    elif (isinstance(action, CatalogAction) and action.kind == 'method' and action.field == 'name'
+          and action.operator in ('=', '#') and action.page == 1
+          and any(quote[0][1:-1] == action.value for quote in QUOTED_NAME.finditer(query))):
+        title = action.value
+        match = 'exact' if action.operator == '=' else 'contains'
+    else:
+        return
+    wording = QUOTED_NAME.sub(' ', query)
+    if _DUPLICATE_NAMES.search(wording) and any(
+            not _SKIP_NAME_CHOICE.search(wording[:choice.start()]) for choice in _CHOOSE_NAME.finditer(wording)):
+        if requires_exact_title(query):
+            match = 'exact'
+        proposal.action = ObjectAction(tool='object_details',
+                                       target=Target(type='method', mode='name', value=title, match=match))
+        proposal.requirements = [item for item in proposal.requirements if item.role == 'presentation']
+        proposal.requirements.append(Requirement(path='action.target.value', role='target', quote=title))
 
 
 async def plan(model, message, current, previous=None, *, language=None,
@@ -188,15 +214,6 @@ async def plan(model, message, current, previous=None, *, language=None,
         return prepared
     proposal = prepared.plan
     action = proposal.action
-    if isinstance(action, MethodAction) and action.searchIn == 'title' and action.match == 'exact':
-        wording = QUOTED_NAME.sub(' ', without_format_examples(prepared.question))
-        if _DUPLICATE_NAMES.search(wording) and any(
-                not _SKIP_NAME_CHOICE.search(wording[:choice.start()]) for choice in _CHOOSE_NAME.finditer(wording)):
-            term = action.term
-            action = ObjectAction(tool='object_details', target=Target(type='method', mode='name', value=term))
-            proposal.action = action
-            proposal.requirements = [item for item in proposal.requirements if item.role == 'presentation']
-            proposal.requirements.append(Requirement(path='action.target.value', role='target', quote=term))
     page = current
     target = action.target if isinstance(action, ObjectAction) else None
     if (page and target and target.mode == 'reference' and target.type == page['type'] and failed_request
@@ -342,10 +359,19 @@ async def _propose(model, message, current, previous=None, *, language=None,
             base = last
             unit_reply = None
             filled_condition = None
-            if pending and pending.condition_field and pending.plan:
+            pending_revision = None
+            if pending and pending.condition_field and pending.plan and isinstance(pending.plan.action, SearchAction):
                 filled = fill_search_value(pending.plan, proposal, pending.condition_field, pending.question, message)
                 if filled:
-                    proposal, filled_condition = filled
+                    if host_change_operands(message)[1] is not None:
+                        # The user is editing the verified pending search as well as filling its value.
+                        # The normal revision validator must verify the additional change.
+                        old = pending.plan.action
+                        pending_revision = PlannedQuery(pending.plan, pending.question, tuple(item.field for item in old.conditions))
+                        proposal.continuation = 'revision'
+                        proposal.basis = None
+                    else:
+                        proposal, filled_condition = filled
                 elif proposal.continuation == 'clarification' and isinstance(proposal.action, SearchAction):
                     return pending
             # An edit of the previous result is still bound to its task when the
@@ -477,7 +503,11 @@ async def _propose(model, message, current, previous=None, *, language=None,
                                     and identifies_successful_task(message, last.plan.action, proposal.action))
                 if selected_success:
                     proposal.basis = 'last'
-                if failed_request is not None and proposal.basis != 'last':
+                if pending_revision:
+                    base = pending_revision
+                    prior = base.plan.action
+                    remove_search_echoes(proposal, prior, message)
+                elif failed_request is not None and proposal.basis != 'last':
                     proposal.basis = 'failed'
                     base = failed_plan
                     if base is None:
@@ -508,6 +538,7 @@ async def _propose(model, message, current, previous=None, *, language=None,
             sources = {'current': message}
             if question != message and question.endswith('\n' + message):
                 sources['context'] = question[:-len(message)-1]
+            _require_method_selection(proposal, question)
             action = proposal.action
             record_projection(proposal, question)
             method_content = (_method_evidence_content(question)

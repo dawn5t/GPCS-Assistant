@@ -673,6 +673,16 @@ def test_a_negated_registration_does_not_change_the_missing_object(question):
      '请列实验编号和来源，培养基名称我下一条补。', '培养基名称是 Broth-A。', True),
     ('Find experiments with exact host label Host-X and Batch >= 4. '
      'Give experiment IDs and sources. I still have to say which Medium.', 'Medium is Broth-A.', False),
+    ('Find experiments with exact host label Host-X and Batch >= 4. '
+     'Give experiment IDs and sources. I still have to say which Medium.', 'The medium is Broth-A.', False),
+    ('Find experiments with exact host label Host-X and Batch >= 4. '
+     'Give experiment IDs and sources. I still have to say which Medium.',
+     'The medium I meant for this search is Broth-A.', False),
+    ('找精确宿主标签为 Host-X、Batch >= 4 的实验，列编号和来源。'
+     '我会补一项培养基的取值。', 'Broth-A', False),
+    ('Find experiments with exact host label Host-X and Batch >= 4. '
+     'Give experiment IDs and sources. I still have to say which Medium.',
+     'The medium is Broth-A. Switch the host from Host-X to Host-Y.', False),
 ])
 def test_an_incomplete_search_waits_for_the_value_and_retains_verified_filters(first, reply, echoes):
     partial = dict(action=dict(tool='experiment_search', hosts=[dict(value='Host-X', match='exact')],
@@ -689,9 +699,14 @@ def test_an_incomplete_search_waits_for_the_value_and_retains_verified_filters(f
         filled_action['hosts'] = [dict(value='Host-Y', match='exact')]
         filled_action['conditions'].insert(0, dict(field='Batch', op='gt', value=40))
         index = 1
+    host_edit = 'Switch the host' in reply
+    if host_edit:
+        filled_action['hosts'] = [dict(value='Host-Y', match='exact')]
     filled = dict(continuation='clarification', action=filled_action,
                   requirements=[dict(role='filter', path=f'action.conditions[{index}].value',
                                      quote='Broth-A', source='current')])
+    if host_edit:
+        filled['requirements'].append(dict(role='filter', path='action.hosts[0].value', quote='Host-Y', source='current'))
     uncertain = '我还没选。'
     guessed = dict(continuation='clarification', action=dict(tool='experiment_search',
                     conditions=[dict(field='Medium', op='eq', value='我还没选')]))
@@ -725,7 +740,7 @@ def test_an_incomplete_search_waits_for_the_value_and_retains_verified_filters(f
     assert answer['status'] == 'answer'
     assert answer['display']['columns'] == ['experimentId', 'source']
     assert [item['sourceId'] for item in answer['sources']] == ['experiment:77']
-    assert searches == [(['Host-X'], [
+    assert searches == [(['Host-Y' if host_edit else 'Host-X'], [
         dict(field='Batch', op='gte', value=4, scope='record', unit=None),
         dict(field='Medium', op='eq', value='Broth-A', scope='record', unit=None),
     ])]
@@ -924,6 +939,8 @@ def test_exact_record_keeps_requested_columns_and_order(instruction, model_colum
      ['/api/experiment/view', '/api/experiment/detail/88']),
     ('Check the registered method for experiment 88.', '88', '刚才那个',
      ['/api/experiment/detail/88']),
+    ('Check experiment 88 with its registered method.', '88', '刚才那个',
+     ['/api/experiment/detail/88']),
     ('查实验“Fixture Prior”或“Fixture Other”的登记方法。',
      'Fixture Prior', None, []),
     ('查实验 Fixture Prior 或 Fixture Other 的登记方法。',
@@ -989,9 +1006,17 @@ def test_failed_named_experiment_and_page_are_both_possible_referents(first, pro
     ('If there are multiple matches, no need to ask me to choose. Show all matches.', False),
     ('若有同名方法，别让我选，全部列出来。', False),
 ])
-def test_duplicate_method_titles_wait_for_selection_before_returning_sources(instruction, requires_choice):
-    question = 'Find the exact method title "Fixture Method". ' + instruction
-    proposal = dict(action=dict(tool='method_search', term='Fixture Method', searchIn='title', match='exact'))
+@pytest.mark.parametrize('tool,exact', [('method_search', True), ('catalog_search', True), ('catalog_search', False)])
+def test_duplicate_method_titles_wait_for_selection_before_returning_sources(instruction, requires_choice, tool, exact):
+    wording = 'Find the exact method title "Fixture Method". ' if exact else 'Find methods whose titles contain "Fixture Method". '
+    question = wording + instruction
+    names = {i: ('Fixture Method' if exact else f'Fixture Method {i}') for i in (42, 43)}
+    if tool == 'catalog_search':
+        proposal = dict(action=dict(tool=tool, kind='method', field='name', operator='#', value='Fixture Method'))
+        if requires_choice:
+            proposal['requirements'] = [dict(path='action.value', role='target', quote='Fixture Method')]
+    else:
+        proposal = dict(action=dict(tool=tool, term='Fixture Method', searchIn='title', match='exact'))
     reads = []
 
     def upstream(request):
@@ -1001,10 +1026,10 @@ def test_duplicate_method_titles_wait_for_selection_before_returning_sources(ins
         reads.append(path)
         if path == '/api/method/view':
             assert request.url.params['filter'] == 'name#Fixture Method'
-            return httpx.Response(200, json={'items': [{'ID': i, 'name': 'Fixture Method'} for i in (42, 43)]})
+            return httpx.Response(200, json={'items': [{'ID': i, 'name': name} for i, name in names.items()]})
         assert path in ('/api/method/detail/42', '/api/method/detail/43')
-        return httpx.Response(200, json={'ID': int(path.rsplit('/', 1)[-1]),
-                                        'name': 'Fixture Method', 'operations': []})
+        identity = int(path.rsplit('/', 1)[-1])
+        return httpx.Response(200, json={'ID': identity, 'name': names[identity], 'operations': []})
 
     with scenario_client({question: proposal}, upstream) as client:
         client.get('/assistant/capabilities')

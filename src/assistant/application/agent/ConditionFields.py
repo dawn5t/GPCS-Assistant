@@ -53,6 +53,7 @@ _NEGATED = re.compile(r'不(?:是|为|等于|含)|排除|除外|\b(?:not|except|
 _VALUE_TO_BE_GIVEN = re.compile(
     r'下一(?:条|轮)|(?:稍后|之后|回头)(?:再)?\s*(?:给|补|告诉|提供)|(?:还没|尚未|未)\s*(?:给|提供|指定|确定)|'
     r'(?:仍|还)(?:要|需要|得).{0,14}(?:给出|提供|说明|告诉)|'
+    r'(?:我)?(?:将|会)(?:再|随后)?\s*(?:补(?:充|上)?|给出|提供|指定)|'
     r'待定|待补|缺少|问我|\b(?:later|missing|not\s+(?:provided|specified|given|set)|ask\s+me|'
     r'will\s+(?:give|provide|specify)|not\s+yet\s+specified|'
     r'still\s+(?:have|need)\s+to\s+(?:say|specify|give|provide|tell\s+you))\b', re.I,
@@ -138,22 +139,33 @@ def fill_search_value(saved: QueryPlan, proposal: QueryPlan, field: str,
             or _ALTERNATIVE_FILTER.search(unquoted) or _VALUE_TO_BE_GIVEN.search(unquoted)):
         return None
     literal = re.fullmatch(
-        r'\s*(?:' + name + r'\s*(?:名称|名字|(?:的)?值|name|value)?\s*(?:是|为|用|就用|is|=)?\s*)?'
+        r'\s*(?:(?:the\s+)?' + name + r'\s*(?:名称|名字|(?:的)?值|name|value)?\s*(?:是|为|用|就用|is|=)?\s*)?'
         r'(?:(?:那就|就|用|选)\s*|(?:use|try|just|make it)\s+)?'
         r'["“「『]?(?P<value>' + re.escape(value) + r')["”」』]?\s*(?:吧|即可|please)?[。.!！\s]*',
         wording, re.I)
-    if literal is None or literal['value'] != value:
-        return None
-    value_start = len(question) + 1 + literal.start('value')
+    if literal is not None and literal['value'] == value:
+        start, end = literal.span('value')
+    else:
+        operands = condition_mentions(wording, [condition])
+        if len(operands) != 1:
+            return None
+        operand = operands[0]
+        if operand.field.casefold() != field.casefold() or operand.op != 'eq' or operand.scope not in (None, 'record'):
+            return None
+        span = _value_span(condition, wording, operand.value_start)
+        if span is None:
+            return None
+        start, end = span
+    value_start = len(question) + 1 + start
     index = len(saved.action.conditions)
     completed = saved.model_copy(deep=True)
     completed.action.conditions.append(condition.model_copy(update={'field': field}))
     completed.continuation = 'clarification'
     completed.requirements = [item.model_copy(update={'source': 'context'}) for item in completed.requirements]
     completed.requirements.append(Requirement(role='filter', path=f'action.conditions[{index}].value',
-                                              quote=value, source='current', start=literal.start('value')))
+                                              quote=wording[start:end], source='current', start=start))
     mention = ConditionMention(field, field, 'eq', value_start, 'record', None,
-                               True, False, '', False, value_start + len(value))
+                               True, False, '', False, len(question) + 1 + end)
     return completed, mention
 
 
@@ -174,7 +186,7 @@ def _spoken_operand(message: str, unquoted: str, field_end: int) -> tuple[int, s
         if not value:
             # A distinctive literal in this clause is evidence even when
             # intervening free text does not use a known comparison phrase.
-            literals = [token for token in re.finditer(r'(?<![A-Za-z0-9_.+-])[A-Z0-9][A-Z0-9_.+-]*(?![A-Za-z0-9_.+-])',
+            literals = [token for token in re.finditer(r'(?<![A-Za-z0-9_.+-])[A-Z0-9][A-Za-z0-9_.+-]*(?![A-Za-z0-9_.+-])',
                                                        message[field_end:clause_end])
                         if _PREDICATE_END.match(message, field_end + token.end())]
             if len(literals) != 1:
