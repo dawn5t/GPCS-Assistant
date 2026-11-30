@@ -50,7 +50,7 @@ _COLUMN_LABEL = re.compile(r'(?:列名|表头|展示列|输出字段|\b(?:column
 _DISPLAY_SUFFIX = re.compile(r'\s*(?:这一列|这列|的列名|字段名|(?:column|header|values?)\b)', re.I)
 _SET_VALUE = re.compile(r'\s*(?:(?:改|换|替换|设置)(?:成|为|用)|(?:set|change|switch)(?:\s+it)?\s+to)\s*', re.I)
 KEEP_FILTERS = re.compile(
-    r'(?:其余|其他|其它)(?:的?条件)?(?:都|均)?(?:照旧|不变|保持(?:原样|不变))|'
+    r'(?:其余|其他|其它)(?:的?条件)?(?:都|均)?(?:照(?:旧|刚才|原来|之前|上次)|不变|保持(?:原样|不变))|'
     r'\b(?:keep|leave)\s+(?:all\s+)?(?:the\s+)?(?:other\s+(?:filters|conditions)|rest|everything\s+else)'
     r'\s+(?:the\s+same|unchanged|as\s+is)\b', re.I,
 )

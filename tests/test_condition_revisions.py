@@ -57,11 +57,14 @@ def test_value_evidence_must_point_to_the_real_filter_occurrence():
     assert calls == []
 
 
-@pytest.mark.parametrize('wording,replace_with', [('Beta', 'Beta'), ('Beta-X', 'Beta-X'),
-                                                ('“Beta, supplemented”', 'Beta, supplemented')])
-def test_medium_revisions_accept_a_sentence_particle_and_keep_the_confirmed_host(wording, replace_with):
+@pytest.mark.parametrize('wording,replace_with,retained', [
+    ('Beta', 'Beta', '其他照旧'),
+    ('Beta-X', 'Beta-X', '其他照刚才'),
+    ('“Beta, supplemented”', 'Beta, supplemented', '其他照旧'),
+])
+def test_medium_revisions_accept_a_sentence_particle_and_keep_the_confirmed_host(wording, replace_with, retained):
     initial = '查宿主标签精确为 Host-A、培养基为 Alpha 的实验，给实验编号和来源。'
-    change = f'培养基换成 {wording} 吧，其他照旧。'
+    change = f'培养基换成 {wording} 吧，{retained}。'
     next_change = '培养基改成 Gamma 吧，其他照旧。'
     initial_plan = search([('Medium', 'Alpha')])
     initial_plan['action']['hosts'] = [{'value': 'Host-A'}]
