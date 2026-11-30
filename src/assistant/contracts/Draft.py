@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
+from assistant.contracts.DraftReferences import LinkedReference, MissingReference
 from assistant.contracts.Upload import PositiveID, UploadIssue, UploadResult
 
 
@@ -81,4 +82,6 @@ class DraftResult(BaseModel):
     requestId: str | None
     receipt: UploadResult | None
     previousReceipts: list[UploadResult] = Field(default_factory=list)
+    missingReferences: list[MissingReference] = Field(default_factory=list)
+    linkedReferences: list[LinkedReference] = Field(default_factory=list)
     clarification: str | None

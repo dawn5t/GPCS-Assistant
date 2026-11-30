@@ -11,8 +11,10 @@ from starlette.datastructures import UploadFile
 
 from assistant.Settings import Settings
 from assistant.application.upload.ExperimentDrafts import DraftNotFound, ExperimentDrafts
+from assistant.application.upload.ExperimentReferences import ReferenceNotFound, ReferenceTargetUnavailable, ReferenceUnverified
 from assistant.application.upload.ExperimentUpload import ExperimentUpload, RequestConflict
 from assistant.contracts.Draft import DraftEdit, DraftResult, DraftSuggest, DraftVersionRequest
+from assistant.contracts.DraftReferences import DraftLinkRequest
 from assistant.contracts.Upload import UploadResult
 from assistant.infrastructure.DraftStore import Draft
 from assistant.infrastructure.UploadReceipt import Receipt
@@ -135,6 +137,7 @@ def register_upload_routes(app: FastAPI, config: Settings, upload: ExperimentUpl
                            sourceName=draft.filename, fields=draft.fields, issues=draft.issues, changes=draft.changes,
                            requestId=draft.request_id, receipt=_result(receipt) if receipt else None,
                            previousReceipts=[_result(prior) for prior in drafts.previous_receipts(draft)],
+                           missingReferences=draft.missing_references, linkedReferences=draft.linked_references,
                            clarification=clarification)
 
     @app.post(f'{DRAFTS}/{{draft_id}}', response_model=DraftResult, openapi_extra=FILE_REQUEST)
@@ -172,6 +175,22 @@ def register_upload_routes(app: FastAPI, config: Settings, upload: ExperimentUpl
             return draft_result(draft, clarification)
         except DraftNotFound as exc:
             raise HTTPException(status_code=404, detail='Draft not found') from exc
+        except RequestConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post(f'{DRAFTS}/{{draft_id}}/link', response_model=DraftResult, openapi_extra=json_request(DraftLinkRequest))
+    async def link_draft(draft_id: UUID, request: Request):
+        body = await access.json_body(request, DraftLinkRequest, config.upload_max_bytes)
+        try:
+            return draft_result(await drafts.link(str(draft_id), body))
+        except DraftNotFound as exc:
+            raise HTTPException(status_code=404, detail='Draft not found') from exc
+        except ReferenceNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ReferenceUnverified as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except ReferenceTargetUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         except RequestConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 

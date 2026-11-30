@@ -3,10 +3,11 @@
 import csv
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from io import StringIO
 
+from assistant.contracts.DraftReferences import MissingReference, ReferenceKind
 from assistant.contracts.Upload import (
     ExcludedRecord, ExperimentData, Measurement, Quantity, TargetObject, UploadIssue, UploadProfile,
 )
@@ -26,6 +27,7 @@ class PreparedExperiment:
     exclusions: list[ExcludedRecord]
     locations: dict[str, str]
     objects: dict[str, dict[str, TargetObject]]
+    missing_references: list[MissingReference] = field(default_factory=list)
 
 
 def prepare_experiment(filename: str, data: bytes, profile: UploadProfile,
@@ -34,6 +36,7 @@ def prepare_experiment(filename: str, data: bytes, profile: UploadProfile,
     exclusions: list[ExcludedRecord] = []
     locations: dict[str, str] = {}
     objects: dict[str, dict[str, TargetObject]] = {'part': {}, 'context': {}, 'method': {'method': profile.method}}
+    missing: dict[tuple[ReferenceKind, str], list[str]] = {}
     try:
         sheet, table = read_table(filename, data, max_rows, len(profile.columns), max_unpacked_bytes)
     except TableError as exc:
@@ -64,9 +67,11 @@ def prepare_experiment(filename: str, data: bytes, profile: UploadProfile,
         raw = dict(zip(header, cells, strict=True))
         issue_count = len(issues)
 
+        def location(column: str) -> str:
+            return f'{sheet}!{positions[column] + 1}:{row_number}'
+
         def add_issue(column: str, code: str, detail: str) -> None:
-            issues.append(UploadIssue(location=f'{sheet}!{positions[column] + 1}:{row_number}',
-                                      code=code, detail=detail))
+            issues.append(UploadIssue(location=location(column), code=code, detail=detail))
 
         qc = raw.pop('SourceQC')
         if qc.startswith('exclude:') and qc[8:].strip():
@@ -85,6 +90,8 @@ def prepare_experiment(filename: str, data: bytes, profile: UploadProfile,
         context = profile.contexts.get(raw['Context'])
         if context is None:
             add_issue('Context', 'unknown_context', f'Unmapped context: {raw["Context"]}')
+            if qc == 'include' and raw['Context']:
+                missing.setdefault(('context', raw['Context']), []).append(location('Context'))
         else:
             objects['context'][raw['Context']] = context
             raw['Context'] = str(context.id)
@@ -96,6 +103,8 @@ def prepare_experiment(filename: str, data: bytes, profile: UploadProfile,
             part = profile.parts.get(raw[field])
             if part is None:
                 add_issue(field, 'unknown_part', f'Unmapped Part: {raw[field]}')
+                if qc == 'include':
+                    missing.setdefault(('part', raw[field]), []).append(location(field))
                 continue
             objects['part'][raw[field]] = part
             part_ids.add(part.id)
@@ -132,7 +141,9 @@ def prepare_experiment(filename: str, data: bytes, profile: UploadProfile,
     if not issues and not records:
         issues.append(UploadIssue(location=sheet, code='empty_dataset', detail='No records are included.'))
     if issues:
-        return PreparedExperiment(b'', None, issues, exclusions, locations, objects)
+        return PreparedExperiment(b'', None, issues, exclusions, locations, objects, [
+            MissingReference(kind=kind, alias=alias, locations=sources) for (kind, alias), sources in missing.items()
+        ])
     expected = ExperimentData(name=profile.name, date=profile.date.isoformat(), author=profile.author,
                               methodID=profile.method.id, globalEnvironment=global_environment or [],
                               records=records, references=[])

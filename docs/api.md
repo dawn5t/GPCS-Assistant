@@ -57,6 +57,8 @@ authenticated 尚未接入可信身份适配，当前保持不可用；shared �
 
 `needs_review` 表示有待处理的预检问题，`ready` 表示当前版本可以确认，`confirmed` 表示版本已绑定提交，登记和核对结果由回执给出。过期版本返回 409，浏览器读取当前草稿后再决定操作。已确认版本重试沿用原提交编号。未知写入结果继续按原任务回查。
 
+实验草稿同时返回 `missingReferences` 和 `linkedReferences`。缺项包含 `kind`、`alias`、`locations`。方法缺项的 `alias` 为空，元件与遗传背景的别名保留源表字面值。`POST /assistant/experiment-uploads/drafts/{draftId}/link` 接收 `{version, kind, alias, objectDraftId}`。对象草稿必须属于同一可信操作者及目标库，且有已核验的正编号回执。助手回查当前对象身份，再向实验草稿保存新版本和对象报告链接。回填只写草稿，实验登记仍走单独的确认。
+
 ### 方法 INPUT 草稿
 
 经认证的录入能力 GET 可以返回 `entryTypes: ["method"]`。单独开启方法时返回 `experimentAvailable: false`。旧部署省略这些可选字段。方法草稿使用 `/assistant/experiment-uploads/methods/drafts/{draftId}`。所有 POST 校验配置的 Origin。

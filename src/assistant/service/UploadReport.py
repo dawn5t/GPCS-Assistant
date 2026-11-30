@@ -35,6 +35,15 @@ def render_report(receipt: Receipt, origin: str) -> str:
         f'<tr><td>{escape(kind)}</td><td>{escape(alias)}</td><td>{escape(target.name)} ({target.id})</td></tr>'
         for kind, aliases in receipt.objects.items() for alias, target in aliases.items()
     )
+    links = ''
+    if receipt.linked_references:
+        rows = ''.join(
+            f'<tr><td>{escape(link.kind)}</td><td>{escape(link.alias if link.alias is not None else "方法字段")}</td>'
+            f'<td>{escape(link.objectName)} ({link.objectId})</td><td><a href="{escape(link.reportUrl)}">'
+            f'{escape(link.requestId)}</a></td></tr>' for link in receipt.linked_references
+        )
+        links = ('<h2>回填依据</h2><table><thead><tr><th>类型</th><th>源称或字段</th><th>目标名称与 GPCS ID</th>'
+                 f'<th>对象登记 QC</th></tr></thead><tbody>{rows}</tbody></table>')
     values = ''.join(
         f'<tr><td>{escape(receipt.locations[row.ID])}</td><td>{escape(row.ID)}</td>'
         f'<td>{escape(row.sampleID)}</td><td>{escape(row.name)}</td><td>{escape(str(row.value))} '
@@ -82,6 +91,7 @@ code, td {{ overflow-wrap: anywhere; }} h2 {{ margin-top: 2rem; }}
 <table><thead><tr><th>位置</th><th>记录</th><th>原因</th></tr></thead><tbody>{exclusions}</tbody></table>
 <h2>对象映射</h2>
 <table><thead><tr><th>类型</th><th>源称</th><th>目标名称与 GPCS ID</th></tr></thead><tbody>{objects}</tbody></table>
+{links}
 <h2>正式测量及来源</h2>
 <table><thead><tr><th>位置（列:行）</th><th>测量 ID</th><th>样本</th><th>测量</th>
 <th>值</th><th>Context</th><th>Part</th></tr></thead><tbody>{values}</tbody></table>

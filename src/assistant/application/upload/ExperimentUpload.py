@@ -3,11 +3,13 @@
 import asyncio
 import hashlib
 import json
+from collections.abc import Set
 from dataclasses import dataclass, replace
 from time import time
 
 from assistant.application.upload.ExperimentInput import PreparedExperiment, prepare_experiment
 from assistant.contracts.Draft import DraftChange
+from assistant.contracts.DraftReferences import LinkedReference, MissingReference, ReferenceIdentity
 from assistant.contracts.Upload import ExperimentData, FrozenExperiment, UploadIssue, UploadProfile, UploadStatus
 from assistant.infrastructure.ExperimentClient import ExperimentClient, UploadUpstreamError
 from assistant.infrastructure.UploadReceipt import Receipt, UploadReceipts
@@ -66,23 +68,40 @@ class ExperimentUpload:
             return self.receipts.save(updated, previous=receipt)
         return await self._register(receipt, _Submission.prepare(receipt, frozen))
 
-    async def preflight(self, filename: str, source: bytes, profile: UploadProfile
+    async def preflight(self, filename: str, source: bytes, profile: UploadProfile, *,
+                        identify_missing_references: bool = False,
+                        checked_references: Set[ReferenceIdentity] = frozenset(),
                         ) -> tuple[PreparedExperiment, FrozenExperiment | None]:
         prepared = await asyncio.to_thread(prepare_experiment, filename, source, profile,
                                            self.max_rows, self.max_unpacked_bytes)
-        if prepared.issues:
+        check_method = identify_missing_references and (not prepared.issues or bool(prepared.missing_references))
+        if prepared.issues and not check_method:
             return prepared, None
+        phase = 'methodId' if check_method else 'GPCS'
         try:
             async with asyncio.timeout(self.deadline):
-                await self.client.verify_objects(prepared.objects, self.max_objects)
+                if check_method:
+                    await self.client.verify_objects({'method': prepared.objects['method']}, self.max_objects,
+                                                     checked=checked_references)
+                if prepared.issues:
+                    return prepared, None
+                phase = 'GPCS'
+                targets = {kind: entries for kind, entries in prepared.objects.items()
+                           if kind != 'method' or not check_method}
+                await self.client.verify_objects(targets, self.max_objects, checked=checked_references)
                 spec = await self.client.registration_spec(profile.templateFile)
                 metadata = self.client.metadata(profile, spec)
         except UploadUpstreamError as exc:
+            if identify_missing_references and exc.location == 'methodId' and exc.status_code == 404:
+                missing = MissingReference(kind='method', alias=None, locations=['methodId'])
+                issue = UploadIssue(location='methodId', code='unknown_method', detail=str(exc))
+                return replace(prepared, issues=[*prepared.issues, issue],
+                               missing_references=[missing, *prepared.missing_references]), None
             issue = UploadIssue(location=exc.location, code='blocked', detail=str(exc))
-            return replace(prepared, issues=[issue]), None
+            return replace(prepared, issues=[*prepared.issues, issue]), None
         except TimeoutError:
-            issue = UploadIssue(location='GPCS', code='blocked', detail='GPCS preflight timed out.')
-            return replace(prepared, issues=[issue]), None
+            issue = UploadIssue(location=phase, code='blocked', detail='GPCS preflight timed out.')
+            return replace(prepared, issues=[*prepared.issues, issue]), None
         return prepared, FrozenExperiment(
             formal_csv=prepared.csv.decode('utf-8'), metadata=metadata, spec=spec, expected=prepared.expected,
             exclusions=prepared.exclusions, locations=prepared.locations, objects=prepared.objects,
@@ -106,8 +125,11 @@ class ExperimentUpload:
         return prior_request
 
     async def submit_frozen(self, request_id: str, filename: str, source: bytes, profile: UploadProfile,
-                            frozen: FrozenExperiment, version: int, changes: list[DraftChange]) -> Receipt:
-        base = self._new_receipt(request_id, filename, source, profile, version=version, changes=changes)
+                            frozen: FrozenExperiment, version: int, changes: list[DraftChange],
+                            linked_references: list[LinkedReference]) -> Receipt:
+        base = self._new_receipt(request_id, filename, source, profile, version=version, changes=changes).model_copy(
+            update={'linked_references': linked_references},
+        )
         submission = _Submission.prepare(base, frozen)
         receipt = submission.receipt
         if self._start(receipt, source, formal=submission.formal, metadata=submission.metadata_json) is not None:
@@ -118,8 +140,7 @@ class ExperimentUpload:
             async with asyncio.timeout(self.deadline):
                 await self._check_frozen(frozen)
         except (UploadUpstreamError, TimeoutError) as exc:
-            return self._finish(receipt, 'blocked', str(exc) or 'GPCS preflight timed out.', changed=True,
-                                location=exc.location if isinstance(exc, UploadUpstreamError) else 'GPCS')
+            return self._block_frozen(receipt, exc)
         return await self._register(receipt, submission)
 
     def approves_profile(self, profile: UploadProfile) -> bool:
@@ -160,9 +181,7 @@ class ExperimentUpload:
                 async with asyncio.timeout(self.deadline):
                     await self._check_frozen(frozen)
             except (UploadUpstreamError, TimeoutError) as exc:
-                return self._finish(receipt, 'blocked', str(exc) or 'GPCS preflight timed out.',
-                                    release=True, changed=True,
-                                    location=exc.location if isinstance(exc, UploadUpstreamError) else 'GPCS')
+                return self._block_frozen(receipt, exc, release=True)
         if time() >= receipt.expires_at:
             return self._finish(receipt, 'blocked', 'The preflight deadline expired.', release=True)
         submitting = receipt.model_copy(update={'status': 'uncertain', 'expires_at': time() + self.deadline + 5})
@@ -222,10 +241,23 @@ class ExperimentUpload:
         return await self._verify(receipt, candidates[0], existing=True, before_write=True,
                                   unknown_origin=True)
 
+    def _block_frozen(self, receipt: Receipt, error: UploadUpstreamError | TimeoutError, *,
+                      release: bool = False) -> Receipt:
+        stale = None
+        location = 'GPCS'
+        if isinstance(error, UploadUpstreamError):
+            location = error.location
+            if error.reference_is_stale and any(link.identity == error.reference for link in receipt.linked_references):
+                stale = error.reference
+        return self._finish(receipt, 'blocked', str(error) or 'GPCS preflight timed out.', release=release,
+                            changed=True, location=location, stale_reference=stale)
+
     def _finish(self, receipt: Receipt, status: UploadStatus, message: str, *,
-                release: bool = False, changed: bool = False, location: str = 'GPCS') -> Receipt:
+                release: bool = False, changed: bool = False, location: str = 'GPCS',
+                stale_reference: ReferenceIdentity | None = None) -> Receipt:
         updated = receipt.model_copy(update={
             'status': status, 'expires_at': None,
+            'stale_reference': stale_reference,
             'issues': [UploadIssue(location=location, code='preflight_changed' if changed else status, detail=message)],
         })
         return self.receipts.save(updated, previous=receipt, release=release)

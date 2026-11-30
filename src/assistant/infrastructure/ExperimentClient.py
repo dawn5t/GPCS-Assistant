@@ -1,11 +1,13 @@
 """The fixed-target experiment registration and verification protocol."""
 
 import json
+from collections.abc import Set
 from typing import TypeVar
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
+from assistant.contracts.DraftReferences import ReferenceIdentity
 from assistant.contracts.Upload import (
     CsvFileFormat, ExperimentData, MetadataEntry, MetadataRequirement, MetadataValue,
     PositiveID, RegistrationSpec, TargetObject, UploadProfile,
@@ -16,10 +18,18 @@ ModelType = TypeVar('ModelType')
 
 
 class UploadUpstreamError(RuntimeError):
-    def __init__(self, message: str, *, rejected: bool = False, location: str = 'GPCS'):
+    def __init__(self, message: str, *, rejected: bool = False, location: str = 'GPCS',
+                 status_code: int | None = None, identity_mismatch: bool = False):
         super().__init__(message)
         self.rejected = rejected
         self.location = location
+        self.status_code = status_code
+        self.identity_mismatch = identity_mismatch
+        self.reference: ReferenceIdentity | None = None
+
+    @property
+    def reference_is_stale(self) -> bool:
+        return self.identity_mismatch or self.status_code in (404, 410)
 
 
 class FileSpecs(BaseModel):
@@ -72,6 +82,7 @@ class ExperimentClient:
                     raise UploadUpstreamError(
                         f'GPCS {path} returned HTTP {response.status_code}.',
                         rejected=method == 'POST' and response.status_code in (400, 401, 422),
+                        status_code=response.status_code,
                     )
                 payload = bytearray()
                 async for chunk in response.aiter_bytes(chunk_size=65536):
@@ -122,30 +133,40 @@ class ExperimentClient:
             result.append(MetadataEntry(ID=field.ID, value=value))
         return sorted(result, key=lambda item: item.ID)
 
-    async def verify_objects(self, objects: dict[str, dict[str, TargetObject]], limit: int) -> None:
+    async def verify_objects(self, objects: dict[str, dict[str, TargetObject]], limit: int, *,
+                             checked: Set[ReferenceIdentity] = frozenset()) -> None:
         for kind, aliases in objects.items():
             targets = {(target.id, target.name) for target in aliases.values()}
             if len(targets) > limit:
                 raise UploadUpstreamError(f'Too many {kind} references for one upload.')
             for identity, name in sorted(targets):
-                if kind == 'method':
-                    item = await self.method(identity)
-                    if item.name != name:
-                        raise UploadUpstreamError(f'Target method {identity} does not match its approved name.',
-                                                  location='methodId')
-                    continue
+                if (kind, identity, name) not in checked:
+                    await self.verify_identity(kind, identity, name)
+
+    async def verify_identity(self, kind: str, identity: int, name: str) -> None:
+        try:
+            if kind == 'method':
+                found_id, found_name = identity, (await self.method(identity)).name
+            else:
                 item = await self._request(f'{kind}/detail/{identity}', CatalogItem)
-                if item.ID != identity or item.name != name:
-                    raise UploadUpstreamError(f'Target {kind} {identity} does not match its approved name.')
+                found_id, found_name = item.ID, item.name
+            if found_id != identity or found_name != name:
+                raise UploadUpstreamError(
+                    f'Target {kind} {identity} does not match its approved name.',
+                    location='methodId' if kind == 'method' else 'GPCS', identity_mismatch=True,
+                )
+        except UploadUpstreamError as exc:
+            exc.reference = (kind, identity, name)
+            raise
 
     async def method(self, identity: int) -> TargetObject:
         try:
             item = await self._request(f'method/detail/{identity}', CatalogItem)
         except UploadUpstreamError as exc:
-            raise UploadUpstreamError(str(exc), location='methodId') from exc
+            raise UploadUpstreamError(str(exc), location='methodId', status_code=exc.status_code) from exc
         if item.ID != identity or not item.name.strip():
             raise UploadUpstreamError('The method response did not confirm the requested ID and name.',
-                                      location='methodId')
+                                      location='methodId', identity_mismatch=True)
         return TargetObject(id=item.ID, name=item.name)
 
     async def candidates(self, name: str) -> list[int]:

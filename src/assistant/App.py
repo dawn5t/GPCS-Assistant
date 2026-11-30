@@ -12,10 +12,12 @@ from assistant.application.agent.Assistant import Assistant
 from assistant.application.conversation.Conversation import Conversations
 from assistant.application.upload.ContextDrafts import ContextDrafts
 from assistant.application.upload.ExperimentDrafts import ExperimentDrafts
+from assistant.application.upload.ExperimentReferences import ExperimentReferences, ObjectDrafts
 from assistant.application.upload.ExperimentUpload import ExperimentUpload
 from assistant.application.upload.MethodDrafts import MethodDrafts
 from assistant.application.upload.PartDrafts import PartDrafts
 from assistant.contracts.Part import PartNameApproval
+from assistant.contracts.DraftReferences import ReferenceKind
 from assistant.contracts.Upload import UploadProfile
 from assistant.infrastructure.ContextClient import ContextClient
 from assistant.infrastructure.ContextDraftStore import ContextDraftStore
@@ -59,10 +61,6 @@ def create_app(settings=None, *, gpcs_transport=None, model_transport=None, uplo
                 max_unpacked_bytes=config.upload_unpacked_bytes, max_objects=config.upload_objects,
                 deadline=config.upload_deadline,
             )
-            drafts = ExperimentDrafts(
-                upload, DraftStore(config.upload_directory, scope, config.upload_operator_key),
-                lambda request_id: Model(config, model_transport, request_id=request_id),
-            )
         label = config.upload_target_label or (profile.targetLabel if profile else config.upload_target_key)
         if 'method' in config.upload_entry_types:
             methods = MethodDrafts(
@@ -85,6 +83,19 @@ def create_app(settings=None, *, gpcs_transport=None, model_transport=None, uplo
                 ContextClient(upload_http, config.response_bytes, config.upload_catalog_pages),
                 ContextDraftStore(config.upload_directory, scope, config.upload_operator_key),
                 label, deadline=config.upload_deadline,
+            )
+        if upload:
+            object_drafts: dict[ReferenceKind, ObjectDrafts] = {}
+            if methods is not None:
+                object_drafts['method'] = methods
+            if parts is not None:
+                object_drafts['part'] = parts
+            if contexts is not None:
+                object_drafts['context'] = contexts
+            drafts = ExperimentDrafts(
+                upload, DraftStore(config.upload_directory, scope, config.upload_operator_key),
+                lambda request_id: Model(config, model_transport, request_id=request_id),
+                ExperimentReferences(upload.client, object_drafts, config.upload_deadline, config.upload_objects),
             )
 
     @asynccontextmanager

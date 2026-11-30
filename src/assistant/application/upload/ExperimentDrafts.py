@@ -6,8 +6,12 @@ import re
 from collections.abc import Callable
 from uuid import uuid4
 
+from assistant.application.upload.ExperimentReferences import (
+    ExperimentReferences, ReferenceTargetUnavailable, reference_profile,
+)
 from assistant.application.upload.ExperimentUpload import PROFILE_CHANGED_MESSAGE, ExperimentUpload, RequestConflict
 from assistant.contracts.Draft import ChangeSource, DraftAdvice, DraftChange, DraftFields, DraftPatch
+from assistant.contracts.DraftReferences import DraftLinkRequest, LinkedReference, ReferenceIdentity
 from assistant.contracts.Upload import TargetObject, UploadIssue
 from assistant.infrastructure.DraftStore import Draft, DraftStore
 from assistant.infrastructure.ExperimentClient import UploadUpstreamError
@@ -72,15 +76,27 @@ def _archive_confirmation(draft: Draft) -> Draft:
     })
 
 
+def _method_before_link(draft: Draft) -> TargetObject | None:
+    if draft.method_before_link is not None:
+        return draft.method_before_link
+    # Legacy links did not record the old name. Restore the configured target
+    # only when the last explicit ID selection still points to that target.
+    last_change = next((change for change in reversed(draft.changes) if change.field == 'methodId'), None)
+    original = draft.profile.method
+    return original if last_change is None or last_change.after == original.id else None
+
+
 class DraftNotFound(LookupError):
     pass
 
 
 class ExperimentDrafts:
-    def __init__(self, upload: ExperimentUpload, store: DraftStore, model: Callable[[str], Model]):
+    def __init__(self, upload: ExperimentUpload, store: DraftStore, model: Callable[[str], Model],
+                 references: ExperimentReferences):
         self.upload = upload
         self.store = store
         self.model = model
+        self.references = references
 
     def get(self, draft_id: str, version: int | None = None) -> Draft:
         draft = self.store.get(draft_id)
@@ -120,6 +136,43 @@ class ExperimentDrafts:
     async def edit(self, draft_id: str, version: int, patch: DraftPatch) -> Draft:
         return await self._edit(self._editable(draft_id, version), patch, 'manual')
 
+    async def link(self, draft_id: str, selection: DraftLinkRequest) -> Draft:
+        draft = self._editable(draft_id, selection.version)
+        if not self.upload.approves_profile(draft.profile):
+            raise RequestConflict(PROFILE_CHANGED_MESSAGE)
+        if not any(entry.kind == selection.kind and entry.alias == selection.alias
+                   for entry in draft.missing_references):
+            raise RequestConflict('This reference is no longer missing from this draft version.')
+        source = self.store.source(draft_id)
+        if selection.kind == 'method':
+            # A target method can appear even while the experiment stays at the same version.
+            try:
+                async with asyncio.timeout(self.upload.deadline):
+                    await self.upload.client.verify_identity('method', draft.fields.methodId, draft.fields.methodName)
+            except UploadUpstreamError as exc:
+                if exc.status_code != 404:
+                    raise ReferenceTargetUnavailable('The target could not verify the current experiment method.') from exc
+            except TimeoutError as exc:
+                raise ReferenceTargetUnavailable('The target could not verify the current experiment method.') from exc
+            else:
+                current = await self._preflight(draft, source)
+                self._revise(draft, current)
+                raise RequestConflict('This reference is no longer missing from this draft version.')
+        linked = await self.references.link(selection)
+        fields = draft.fields
+        prior_method = draft.method_before_link
+        if linked.kind == 'method':
+            prior_method = TargetObject(id=fields.methodId, name=fields.methodName)
+            fields = fields.model_copy(update={'methodId': linked.objectId, 'methodName': linked.objectName})
+        updated = draft.model_copy(update={
+            'fields': fields,
+            'method_before_link': prior_method,
+            'linked_references': [entry for entry in draft.linked_references
+                                  if (entry.kind, entry.alias) != (linked.kind, linked.alias)] + [linked],
+        })
+        refreshed = await self._preflight(updated, source, incoming=linked)
+        return self._revise(draft, refreshed)
+
     async def suggest(self, draft_id: str, version: int, instruction: str) -> tuple[Draft, str | None]:
         draft = self._editable(draft_id, version)
         fields = draft.fields
@@ -154,11 +207,13 @@ class ExperimentDrafts:
         else:
             receipt = await self.upload.submit_frozen(
                 draft.request_id, draft.filename, self.store.source(draft_id), draft.profile,
-                draft.frozen, draft.version, draft.changes,
+                draft.frozen, draft.version, draft.changes, draft.linked_references,
             )
         if receipt.status == 'blocked' and any(issue.code == 'preflight_changed' for issue in receipt.issues):
-            reopened = _archive_confirmation(draft.model_copy(update={
-                'version': draft.version + 1, 'frozen': None, 'issues': receipt.issues,
+            refreshed = (await self._preflight(draft, self.store.source(draft_id), known_stale=receipt.stale_reference)
+                         if receipt.stale_reference else draft.model_copy(update={'frozen': None, 'issues': []}))
+            reopened = _archive_confirmation(refreshed.model_copy(update={
+                'version': draft.version + 1, 'issues': [*receipt.issues, *refreshed.issues],
             }))
             if self.store.save(reopened, draft):
                 return reopened
@@ -166,11 +221,13 @@ class ExperimentDrafts:
 
     async def recheck(self, draft_id: str, version: int) -> Draft:
         draft = self.get(draft_id, version)
+        known_stale = None
         if draft.request_id is not None:
             receipt = await self.upload.resume(draft.request_id)
             if receipt is None or receipt.status != 'blocked':
                 return self.get(draft_id)
-        refreshed = await self._preflight(draft, self.store.source(draft_id))
+            known_stale = receipt.stale_reference
+        refreshed = await self._preflight(draft, self.store.source(draft_id), known_stale=known_stale)
         return self._revise(draft, _archive_confirmation(refreshed))
 
     def _editable(self, draft_id: str, version: int) -> Draft:
@@ -222,21 +279,54 @@ class ExperimentDrafts:
         if current.methodId != fields.methodId:
             changes.append(DraftChange(field='methodId', before=current.methodId, after=fields.methodId, source=source))
         edited = draft.model_copy(update={'fields': fields, 'changes': changes})
+        if patch.methodId is not None and (
+                draft.method_selection_required
+                or (fields.methodId, fields.methodName) != (current.methodId, current.methodName)):
+            edited = edited.model_copy(update={
+                'linked_references': [link for link in draft.linked_references if link.kind != 'method'],
+                'method_before_link': None, 'method_selection_required': False,
+            })
         refreshed = await self._preflight(edited, self.store.source(draft.draft_id))
         if source == 'model' and any(issue.location == 'methodId' for issue in refreshed.issues):
             self._editable(draft.draft_id, draft.version)
             return draft.model_copy(update={'issues': refreshed.issues})
         return self._revise(draft, refreshed)
 
-    async def _preflight(self, draft: Draft, source: bytes) -> Draft:
+    async def _preflight(self, draft: Draft, source: bytes, *, incoming: LinkedReference | None = None,
+                         known_stale: ReferenceIdentity | None = None) -> Draft:
         if not self.upload.approves_profile(draft.profile):
-            return draft.model_copy(update={'frozen': None, 'issues': [
+            return draft.model_copy(update={'frozen': None, 'missing_references': [], 'issues': [
                 UploadIssue(location='GPCS', code='profile_changed', detail=PROFILE_CHANGED_MESSAGE),
             ]})
+        review = await self.references.review(draft.linked_references, incoming=incoming, known_stale=[
+            link for link in draft.linked_references if link.identity == known_stale
+        ])
+        links = [link for link in draft.linked_references if link.identity not in review.stale]
         fields = draft.fields
-        profile = draft.profile.model_copy(update={
-            'author': fields.author, 'date': fields.date,
-            'method': TargetObject(id=fields.methodId, name=fields.methodName),
+        prior_method = draft.method_before_link
+        selection_required = draft.method_selection_required
+        if any(kind == 'method' for kind, _, _ in review.stale):
+            original = _method_before_link(draft)
+            if original is not None:
+                fields = fields.model_copy(update={'methodId': original.id, 'methodName': original.name})
+            prior_method = None
+            selection_required = original is None
+        profile = reference_profile(draft.profile, fields, links)
+        checked = review.checked
+        if selection_required:
+            checked = checked | {('method', fields.methodId, fields.methodName)}
+        prepared, frozen = await self.upload.preflight(
+            draft.filename, source, profile, identify_missing_references=True, checked_references=checked,
+        )
+        issues = [*prepared.issues, *review.issues]
+        if selection_required:
+            issues.append(UploadIssue(
+                location='methodId', code='method_selection_required',
+                detail='The method selected before this older link is unconfirmed. Select a verified method ID.',
+            ))
+        return draft.model_copy(update={
+            'fields': fields, 'linked_references': links, 'method_before_link': prior_method,
+            'method_selection_required': selection_required,
+            'frozen': None if review.unavailable or selection_required else frozen,
+            'issues': issues, 'missing_references': prepared.missing_references,
         })
-        prepared, frozen = await self.upload.preflight(draft.filename, source, profile)
-        return draft.model_copy(update={'frozen': frozen, 'issues': prepared.issues})

@@ -7,7 +7,8 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from assistant.contracts.Draft import DraftChange, DraftFields, DraftVersion
-from assistant.contracts.Upload import FrozenExperiment, UploadIssue, UploadProfile
+from assistant.contracts.DraftReferences import LinkedReference, MissingReference
+from assistant.contracts.Upload import FrozenExperiment, TargetObject, UploadIssue, UploadProfile
 
 
 class Draft(BaseModel):
@@ -22,6 +23,10 @@ class Draft(BaseModel):
     issues: list[UploadIssue]
     changes: list[DraftChange]
     frozen: FrozenExperiment | None
+    missing_references: list[MissingReference] = Field(default_factory=list)
+    linked_references: list[LinkedReference] = Field(default_factory=list)
+    method_before_link: TargetObject | None = None
+    method_selection_required: bool = False
 
 
 class DraftStore:

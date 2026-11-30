@@ -45,7 +45,7 @@ python -m venv .venv
 | UPLOAD_OBJECTS、UPLOAD_CATALOG_PAGES、UPLOAD_DEADLINE | 每类对象默认 32 个、查重最多 50 页、文件传输与各上游阶段各自默认 25 秒 |
 | UPLOAD_DRAFT_INSTRUCTION_CHARS | 草稿修订指令默认最多 2000 个字符，超出返回 422 |
 
-草稿路由沿用录入代理的令牌和 Origin。允许 `/assistant/experiment-uploads/drafts/{UUID}` 的 GET、POST，以及其 `/edit`、`/suggest`、`/confirm`、`/recheck` 四个 POST。备份或迁移时一起保留两个录入数据库。草稿原件和修订均为私有录入状态。未配置模型时可以直接编辑草稿。
+草稿路由沿用录入代理的令牌和 Origin。允许 `/assistant/experiment-uploads/drafts/{UUID}` 的 GET、POST，以及其 `/edit`、`/suggest`、`/confirm`、`/recheck`、`/link` POST。对象回填使用独立对象草稿的已核验回执，需要相应对象类型已启用。备份或迁移时一并保留实验与已启用对象的录入数据库。草稿原件和修订均为私有录入状态。未配置模型时可以直接编辑草稿。
 
 方法录入通过 `GPCS_ASSISTANT_UPLOAD_ENTRY_TYPES=["method"]` 单独开启，可与实验配置同时使用。使用相同的目标库、可信代理令牌、Origin、操作者标识与私有目录。可用 `GPCS_ASSISTANT_UPLOAD_TARGET_LABEL` 指定显示名称，缺省取实验配置的名称或目标标识。目标 GPCS 库需启用 Method INPUT 模板并授权方法登记。代理须放行[方法草稿及报告路由](api.md#方法-input-草稿)。备份包含方法草稿及回执存储文件。
 
