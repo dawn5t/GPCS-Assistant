@@ -1,7 +1,54 @@
+from QueryErrors import expect_plan_unverified
 import httpx
 import pytest
 
 from test_query_followups import ask, part_and_experiment, part_plan, scenario_client
+
+
+def test_greeting_between_failed_parent_read_and_retry_preserves_the_bound_record():
+    first, parent = '查记录 QA-2_5 的读数。', '在 77 号实验里'
+    reads = []
+    failed = False
+    def catalog(request):
+        nonlocal failed
+        if request.url.path == '/api/experiment/summaries':
+            assert request.url.params.get_list('ID') == ['85']
+            return httpx.Response(200, json={'generation':'g1','items':[
+                {'ID':85,'name':'Fixture experiment','recordCount':1}]})
+        if request.url.path == '/api/experiment/detail/77':
+            reads.append(request.url.path)
+            if not failed:
+                failed = True
+                raise httpx.ReadTimeout('temporary timeout', request=request)
+            return httpx.Response(200, json={'ID': 77, 'name': 'Run 77', 'records': [
+                {'ID':'QA-2_5','name':'Readout','value':0,'unit':''}]})
+        return part_and_experiment(request)
+    original = {'tool':'record_measurements', 'recordId':'QA-2_5', 'target':{
+        'type':'experiment', 'mode':'reference', 'reference':'demonstrative'}}
+    retry = {'continuation':'revision', 'basis':'failed', 'action':dict(original, target={
+        'type':'experiment', 'mode':'reference', 'reference':'previous'})}
+    proposals = {
+        '列出元件 84 的关联实验。':part_plan('84'), first:{'action':original},
+        parent:{'continuation':'clarification','action':dict(original, target={'type':'experiment','mode':'id','id':'77'})},
+        '重试刚才失败的查询':retry,
+    }
+    with scenario_client(proposals, catalog) as client:
+        client.get('/assistant/capabilities')
+        previous = ask(client, 'earlier', '列出元件 84 的关联实验。')
+        pending = ask(client, 'record', first, previous)
+        response = client.post('/assistant/query', json={'requestId':'supply-parent','scopeKey':'fixture',
+            'message':parent,'conversationId':pending['conversationId']})
+        assert response.status_code == 504
+        assert response.json()['conversationId'] == pending['conversationId']
+        listed = client.get('/assistant/conversations', params={'scopeKey':'fixture'})
+        assert listed.json()['items'][0]['turnCount'] == 2
+        assert ask(client, 'hello', '你好', pending)['status'] == 'answer'
+        answer = ask(client, 'retry', '重试刚才失败的查询', pending)
+        assert [item['sourceId'] for item in answer['sources']] == ['experiment:77']
+        assert [(r['recordId'], r['value']) for r in answer['facts']] == [('QA-2_5', 0)]
+        history = client.get('/assistant/conversations', params={'scopeKey':'fixture'})
+        assert history.json()['items'][0]['turnCount'] == 4
+    assert reads == ['/api/experiment/detail/77'] * 2
 
 
 @pytest.mark.parametrize('followup,explicit,repeat_id', [
@@ -44,12 +91,15 @@ def test_return_to_an_earlier_success_requires_the_user_to_identify_it(followup,
             'message': second, 'conversationId': initial['conversationId']})
         assert failed.status_code == 504
         calls.clear()
-        answer = ask(client, 'return', followup, initial)
+        if explicit:
+            answer = ask(client, 'return', followup, initial)
+        else:
+            expect_plan_unverified(client, 'return', followup, initial)
     if explicit:
         assert answer['status'] == 'answer', answer['summary']
         assert calls == [('/api/part/84/experiments', 'direct')]
     else:
-        assert ('/api/part/84/experiments', 'direct') not in calls
+        assert calls == []
 
 
 def test_new_previous_target_after_preplanning_failure_stays_on_failed_request():

@@ -1,3 +1,5 @@
+from QueryErrors import expect_plan_unverified
+from ModelReplies import model_content
 import json
 
 import httpx
@@ -13,10 +15,12 @@ def scenario_client(proposals, upstream, **options):
     def model(request):
         payload = json.loads(json.loads(request.content)['messages'][-1]['content'])
         proposal = proposals[payload['message']]
+        if callable(proposal):
+            proposal = proposal(payload)
         if isinstance(proposal, list):
             proposal = proposal[1 if payload.get('validationErrors') else 0]
         return httpx.Response(200, json={'choices': [
-            {'message': {'content': json.dumps(proposal)}, 'finish_reason': 'stop'},
+            {'message': {'content': model_content(request, proposal)}, 'finish_reason': 'stop'},
         ]})
 
     config = Settings(access_mode='shared', scope_confirmed=True, scope_key='fixture',
@@ -43,6 +47,11 @@ def part_and_experiment(request):
     path = request.url.path
     if path == '/api/part/view':
         return httpx.Response(200, json={'items': []})
+    if path == '/api/experiment/summaries':
+        ids = request.url.params.get_list('ID')
+        assert ids in (['59'], ['85'])
+        return httpx.Response(200, json=dict(generation='g1', items=[
+            dict(ID=int(value), name='Fixture experiment', recordCount=1) for value in ids]))
     if '/api/part/detail/' in path:
         identity = int(path.rsplit('/', 1)[-1])
         return httpx.Response(200, json={'ID': identity, 'name': f'part {identity}'})
@@ -55,6 +64,135 @@ def part_and_experiment(request):
             counts=dict(directExperiments=1, contextExperiments=0, allExperiments=1),
             partial=False, hasMore=False, nextCursor=None))
     raise AssertionError(path)
+
+
+@pytest.mark.parametrize('known_record', [True, False], ids=['record-plan', 'clarification-only'])
+def test_record_parent_reply_completes_the_original_measurement(known_record):
+    first, reply = 'QA-2_5 这条记录测了什么？', '在 77 号实验里'
+    detail_paths = []
+    def upstream(request):
+        path = request.url.path
+        if path.startswith('/api/experiment/detail/'):
+            detail_paths.append(path)
+            identity = int(path.rsplit('/', 1)[-1])
+            return httpx.Response(200, json={'ID': identity, 'name': f'Run {identity}', 'records': [
+                {'ID': 'QA-2_5', 'name': 'Readout', 'value': {77: 0, 78: 9}[identity], 'unit': ''},
+                {'ID': 'QA-2_50', 'name': 'Other', 'value': 12, 'unit': 'mm'},
+            ]})
+        return part_and_experiment(request)
+
+    record = {'tool': 'record_measurements', 'recordId': 'QA-2_5'}
+    record_quote = {'role': 'target', 'path': 'action.recordId', 'quote': 'QA-2_5'}
+    absent = {'type': 'experiment', 'mode': 'reference', 'reference': 'demonstrative'}
+    parent = {'type': 'experiment', 'mode': 'id', 'id': '77'}
+    initial = ({'action': dict(record, target=absent), 'requirements': [record_quote]} if known_record else
+               {'action': {'tool': 'clarification', 'missingSlot': 'target', 'missingTarget': 'experiment'}})
+    supplied = {'continuation': 'clarification', 'action': {'tool': 'object_details', 'target': parent}}
+    reconstructed = {'continuation': 'clarification', 'action': dict(record, target=parent),
+                     'requirements': [dict(record_quote, source='context')]}
+    with scenario_client({first: initial, reply: supplied if known_record else [supplied, reconstructed]},
+                         upstream) as client:
+        client.get('/assistant/capabilities')
+        waiting = ask(client, 'record', first)
+        assert waiting['status'] == 'clarification' and '实验' in waiting['summary']
+        assert not waiting['sources'] and detail_paths == []
+        answer = ask(client, 'parent', reply, waiting)
+    assert detail_paths == ['/api/experiment/detail/77'], answer['summary']
+    assert answer['status'] == 'answer'
+    assert [(r['experimentId'], r['recordId'], r['measureName'], r['value'], r['unit'])
+            for r in answer['facts']] == [('77', 'QA-2_5', 'Readout', 0, '')]
+    assert [s['sourceId'] for s in answer['sources']] == ['experiment:77']
+
+
+@pytest.mark.parametrize('selection', ['previous-text', 'button', 'out-of-range', 'new-topic', 'other-session',
+                                      'revoked', 'cached', 'after-greeting'])
+def test_page_or_previous_choice_uses_only_its_offered_target(selection):
+    first, ambiguous = '列出元件 84 的关联实验。', '它关联的实验呢？'
+    paths = []
+    revoked = False
+    def upstream(request):
+        if request.url.path != '/api/part/view':
+            paths.append(request.url.path)
+        if revoked and request.url.path == '/api/part/detail/84':
+            return httpx.Response(403)
+        return part_and_experiment(request)
+    page = {'pageObject': {'type': 'part', 'id': '85'}}
+    proposal = {'action': {'tool': 'part_experiments', 'target': {
+        'type': 'part', 'mode': 'reference', 'reference': 'demonstrative'}}}
+    with scenario_client({first: part_plan('84'), ambiguous: proposal, '列出元件 99 的关联实验。':part_plan('99')},
+                         upstream) as client:
+        client.get('/assistant/capabilities')
+        original = ask(client, 'first', first)
+        paths.clear()
+        waiting = ask(client, 'ambiguous', ambiguous, original, **page)
+        assert waiting['status'] == 'clarification' and waiting['sources'] == [] and paths == []
+        offered = {item['id']: item['candidateId'] for item in waiting['candidates']}
+        assert set(offered) == {'84', '85'}
+        assert {item['id']: item['referenceScope'] for item in waiting['candidates']} == {'85':'page', '84':'previous'}
+        conversation = waiting
+        if selection == 'cached':
+            assert ask(client, 'ambiguous', ambiguous, original, **page) == waiting
+            assert paths == ['/api/part/detail/84', '/api/part/detail/85']
+            paths.clear()
+        if selection == 'after-greeting':
+            assert ask(client, 'greeting', '你好', waiting)['status'] == 'answer'
+        if selection == 'out-of-range':
+            invalid = ask(client, 'out-of-range', '第三个', waiting, **page)
+            assert invalid['status'] == 'clarification' and not invalid['sources'] and not paths
+            assert {item['id']: item['candidateId'] for item in invalid['candidates']} == offered
+        if selection == 'new-topic':
+            ask(client, 'new-topic', '列出元件 99 的关联实验。', waiting, **page)
+        if selection == 'other-session':
+            conversation = ask(client, 'independent', '你好')
+        if selection == 'revoked':
+            revoked = True
+        if selection == 'previous-text':
+            answer = ask(client, 'text', '刚才那个', waiting, **page)
+        else:
+            response = client.post('/assistant/query', json=dict(requestId='click', scopeKey='fixture',
+                conversationId=conversation['conversationId'], message='选择', selection={'candidateId': offered['84']}, **page))
+            if selection in ('new-topic', 'other-session', 'revoked'):
+                assert response.status_code == (403 if revoked else 422)
+                assert not response.json().get('sources')
+                return
+            assert response.status_code == 200, response.text
+            answer = response.json()
+        assert answer['sources'][0]['sourceId'] == 'part:84'
+        assert paths == ['/api/part/detail/84', '/api/part/84/experiments']
+
+
+@pytest.mark.parametrize('by_button', [False, True])
+def test_unplanned_reference_choice_reconstructs_the_original_operation(by_button):
+    first, ambiguous = '列出元件 84 的关联实验。', '它关联的实验呢？'
+    reads = []
+    model_inputs = []
+    def upstream(request):
+        if request.url.path != '/api/part/view':
+            reads.append(request.url.path)
+        return part_and_experiment(request)
+    def draft(payload):
+        model_inputs.append(payload)
+        if not payload.get('confirmedSelection'):
+            return {'action': {'tool': 'clarification', 'missingSlot': 'target', 'missingTarget': 'part'}}
+        assert payload['confirmedSelection'] == {'scope':'previous','type':'part','id':'84'}
+        return {'action': {'tool':'part_experiments', 'target': {'mode':'reference','type':'part','reference':'previous'}}}
+    page = {'pageObject': {'type':'part','id':'85'}}
+    with scenario_client({first:part_plan('84'), ambiguous:draft}, upstream) as client:
+        client.get('/assistant/capabilities')
+        original = ask(client, 'first', first)
+        reads.clear()
+        waiting = ask(client, 'ambiguous', ambiguous, original, **page)
+        assert reads == [] and waiting['sources'] == []
+        assert [item['id'] for item in waiting['candidates']] == ['85', '84']
+        if by_button:
+            answer = ask(client, 'choice', '选择', waiting, selection={
+                'candidateId':waiting['candidates'][1]['candidateId']}, **page)
+        else:
+            answer = ask(client, 'choice', '刚才那个', waiting, **page)
+    assert answer['appliedQuery']['resultKind'] == 'experiments'
+    assert [s['sourceId'] for s in answer['sources']] == ['part:84', 'experiment:85']
+    assert reads == ['/api/part/detail/84','/api/part/84/experiments']
+    assert len(model_inputs) == 2
 
 
 @pytest.mark.parametrize('column_path', ['presentation.columns', 'presentation.columns[0]'])
@@ -103,8 +241,7 @@ def test_short_scope_rejects_omitted_or_reversed_filter(kinds, grounded):
     with scenario_client({first:part_plan('84'), follow:changed}, upstream) as client:
         client.get('/assistant/capabilities')
         initial = ask(client, 'first', first)
-        result = ask(client, 'change', follow, initial)
-    assert result['status'] == 'clarification'
+        expect_plan_unverified(client, 'change', follow, initial)
     assert calls == ['all']
 
 
@@ -120,9 +257,12 @@ def test_record_identifier_needs_fresh_evidence_when_experiment_changes():
             identity = int(request.url.path.rsplit('/', 1)[-1])
             read.append(identity)
             return httpx.Response(200, json=dict(ID=identity, name='Example', records=[
-                dict(ID='2_9', name='Saved value', value=1)]))
+                dict(ID='2_9', name='Saved value', value=1), dict(ID='2_8', name='New value', value=2)]))
         return part_and_experiment(request)
+    supplied = '记录 2_8'
     proposals = {first: dict(action=action('8')),
+                 supplied: dict(continuation='clarification', action=dict(action('12'), recordId='2_8'),
+                                 requirements=[dict(quote='2_8', role='target', path='action.recordId')]),
                  replace: dict(continuation='revision', action=action('12'),
                                requirements=[dict(quote='实验 12', role='target', path='action.target.id')])}
     with scenario_client(proposals, upstream) as client:
@@ -130,8 +270,10 @@ def test_record_identifier_needs_fresh_evidence_when_experiment_changes():
         a = ask(client, 'first', first)
         assert a['status'] == 'answer'
         b = ask(client, 'second', replace, a)
-    assert b['status'] == 'clarification'
-    assert 12 not in read
+        assert b['status'] == 'clarification' and '记录' in b['summary']
+        assert 12 not in read
+        done = ask(client, 'record', supplied, b)
+        assert [(f['experimentId'],f['recordId']) for f in done['facts']] == [('12','2_8')]
 
 
 @pytest.mark.parametrize('misread', ['revision', 'new'])
@@ -149,8 +291,12 @@ def test_short_clarification_continues_the_pending_part_and_not_the_previous_one
                                 'reason': '要看实验清单，还是逐条测量记录？'}}
     wrong = {'continuation': misread, 'action': {'tool': 'part_experiments', 'target': {
         'mode': 'reference', 'type': 'part', 'reference': 'previous'}}}
-    proposals = {first: part_plan('58'), ambiguous: clarification,
-                 '实验清单': [wrong, part_plan('84', continuation='clarification')]}
+    repair = {'changes': [
+        {'operation': 'set', 'field': 'continuation', 'value': 'clarification', 'quote': '实验清单'},
+        {'operation': 'set', 'field': 'action.target', 'value': {'type': 'part', 'mode': 'id', 'id': '84'},
+         'quote': '元件 84', 'source': 'context'},
+    ]}
+    proposals = {first: part_plan('58'), ambiguous: clarification, '实验清单': [wrong, repair]}
     with scenario_client(proposals, upstream) as client:
         client.get('/assistant/capabilities')
         a = ask(client, 'first', first)
@@ -191,15 +337,16 @@ def test_association_revision_applies_grounded_scope_and_never_widens_it(followu
     with scenario_client({initial: part_plan('58'), followup: [revision, repair]}, upstream) as client:
         client.get('/assistant/capabilities')
         first = ask(client, 'first', initial)
-        answer = ask(client, 'revise', followup, first)
+        if relation:
+            answer = ask(client, 'revise', followup, first)
+        else:
+            expect_plan_unverified(client, 'revise', followup, first)
     assert first['status'] == 'answer'
     if relation:
         assert answer['status'] == 'answer'
         assert answer['appliedQuery']['relationshipKinds'] == ['direct-records']
         assert retrieved == ['all', relation]
     else:
-        assert answer['status'] == 'clarification'
-        assert answer['sources'] == []
         assert retrieved == ['all']
 
 
@@ -259,10 +406,13 @@ def test_change_of_one_condition_keeps_the_other_verified_filters(continuation, 
         changed['action']['hosts'] = [{'value': 'Host-A'}]
         changed['requirements'].append({'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'Host-A'})
         changed['requirements'].append({'role': 'filter', 'path': 'action.conditions[0].scope', 'quote': '记录'})
-    with scenario_client({first: initial, followup: changed}, upstream) as client:
+    with scenario_client({first: initial, followup: [changed, {'changes': []}]}, upstream) as client:
         client.get('/assistant/capabilities')
         before = ask(client, 'first', first)
-        after = ask(client, 'changed', followup, before)
+        if continuation == 'revision':
+            after = ask(client, 'changed', followup, before)
+        else:
+            expect_plan_unverified(client, 'changed', followup, before)
     assert before['status'] == 'empty'
     actual = [(hosts, [(value['field'], value['value'], value['scope']) for value in conditions])
               for hosts, conditions in queries]
@@ -271,17 +421,16 @@ def test_change_of_one_condition_keeps_the_other_verified_filters(continuation, 
         assert after['status'] == 'empty'
         assert actual[1:] == [(['Host-A'], [('Medium', 'After', 'experiment'), ('BatchCode', 'X', 'record')])]
     else:
-        assert after['status'] == 'clarification'
         assert actual[1:] == []
 
 
 @pytest.mark.parametrize('old, requested, proposed, status', [
-    ('', 'Host-C', None, 'clarification'),
-    ('从 Host-A ', 'Host-C', 'Host-A', 'clarification'),
-    ('从 Host-A ', 'Host-AA', 'Host-A', 'clarification'),
-    ('从 Host-A ', '「Host-A+」', 'Host-A', 'clarification'),
-    ('从 Host-A ', '「Host-A Run 2」', 'Host-A', 'clarification'),
-    ('从 Host-A ', '「Host-A/2」', 'Host-A', 'clarification'),
+    ('', 'Host-C', None, 'plan_unverified'),
+    ('从 Host-A ', 'Host-C', 'Host-A', 'plan_unverified'),
+    ('从 Host-A ', 'Host-AA', 'Host-A', 'plan_unverified'),
+    ('从 Host-A ', '「Host-A+」', 'Host-A', 'plan_unverified'),
+    ('从 Host-A ', '「Host-A Run 2」', 'Host-A', 'plan_unverified'),
+    ('从 Host-A ', '「Host-A/2」', 'Host-A', 'plan_unverified'),
     ('从 Host-A ', 'Host-C', 'Host-C', 'empty'),
     ('从 Host-A ', '「Host-A Run 2」', 'Host-A Run 2', 'empty'),
 ])
@@ -309,8 +458,10 @@ def test_explicit_host_change_cannot_rerun_unchanged_host(old, requested, propos
     with scenario_client(proposals, upstream) as client:
         client.get('/assistant/capabilities')
         original = ask(client, 'first', first)
-        response = ask(client, 'changed', change, original)
-    assert response['status'] == status
+        if status == 'empty':
+            assert ask(client, 'changed', change, original)['status'] == 'empty'
+        else:
+            expect_plan_unverified(client, 'changed', change, original)
     assert requests == ([['Host-A'], [proposed]] if status == 'empty' else [['Host-A']])
 
 
@@ -338,7 +489,7 @@ def test_quoted_host_is_not_truncated_and_changing_one_host_keeps_the_other():
                  revise: search(['Host-C'], 'revision')}
     with scenario_client(proposals, upstream) as client:
         client.get('/assistant/capabilities')
-        assert ask(client, 'wrong', wrong)['status'] == 'clarification'
+        expect_plan_unverified(client, 'wrong', wrong)
         initial = ask(client, 'first', first)
         assert ask(client, 'revision', revise, initial)['status'] == 'empty'
     assert requests == [['Host-A', 'Host-B'], ['Host-C', 'Host-B']]
@@ -376,7 +527,7 @@ def test_numeric_value_revision_inherits_previous_unit_and_comparison(op, unit):
     assert [(condition['value'], condition['unit']) for condition in conditions] == [(37, 'C'), (30, 'C')]
 
 
-@pytest.mark.parametrize('unit, status', [('C', 'empty'), ('h', 'clarification')])
+@pytest.mark.parametrize('unit, status', [('C', 'empty'), ('h', 'plan_unverified')])
 def test_short_unit_answer_is_bound_to_the_missing_unit(unit, status):
     conditions = []
 
@@ -399,9 +550,11 @@ def test_short_unit_answer_is_bound_to_the_missing_unit(unit, status):
     with scenario_client(proposals, upstream) as client:
         client.get('/assistant/capabilities')
         pending = ask(client, 'initial', question)
-        answer = ask(client, 'unit', '摄氏度', pending)
+        if status == 'empty':
+            assert ask(client, 'unit', '摄氏度', pending)['status'] == 'empty'
+        else:
+            expect_plan_unverified(client, 'unit', '摄氏度', pending)
     assert pending['status'] == 'clarification'
-    assert answer['status'] == status
     actual = [(field['field'], field['value'], field['unit'], field['scope']) for field in conditions]
     assert actual == ([('Temperature', 37, 'C', 'record')] if unit == 'C' else [])
 

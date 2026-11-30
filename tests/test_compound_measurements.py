@@ -1,3 +1,5 @@
+from QueryErrors import assert_plan_unverified
+from ModelReplies import model_content
 import json
 
 import httpx
@@ -41,14 +43,14 @@ def test_identical_experiment_id_columns_keep_the_requested_result_grain(record_
     def model(req):
         messages = json.loads(req.content)['messages']
         schema = json.loads(messages[0]['content'].split(' Return only a JSON object matching this schema: ')[1])
-        if 'action' in schema.get('properties', {}):
+        if {'action', 'changes'} & schema.get('properties', {}).keys():
             plans.append(messages[1]['content'])
             ordered = ('part_experiments', 'measurements') if record_grain else ('measurements', 'part_experiments')
             content = {'action': {'tool': ordered[min(len(plans)-1, 1)], 'target': {'mode': 'id', 'type': 'part', 'id': '12'},
                                   'relationshipKinds': ['direct-records']}, 'presentation': {'columns': columns}}
         else:
             content = {'summary': 'Verified experiment 7.', 'sourceIds': ['experiment:7']}
-        return httpx.Response(200, json={'choices': [{'message': {'content': json.dumps(content)}, 'finish_reason': 'stop'}]})
+        return httpx.Response(200, json={'choices': [{'message': {'content': model_content(req, content)}, 'finish_reason': 'stop'}]})
 
     config = Settings(_env_file=None, access_mode='shared', scope_confirmed=True, scope_key='fixture',
                       gpcs_url='http://fixture', model_url='http://model/v1', model_name='fixture')
@@ -84,7 +86,7 @@ def test_only_context_experiment_measurements_require_clarifying_the_result_scop
     def model(req):
         content = {'action': {'tool': 'measurements', 'target': {'mode': 'id', 'type': 'part', 'id': '12'},
                               'relationshipKinds': ['context-records']}}
-        return httpx.Response(200, json={'choices': [{'message': {'content': json.dumps(content)}, 'finish_reason': 'stop'}]})
+        return httpx.Response(200, json={'choices': [{'message': {'content': model_content(req, content)}, 'finish_reason': 'stop'}]})
 
     config = Settings(_env_file=None, access_mode='shared', scope_confirmed=True, scope_key='fixture',
                       gpcs_url='http://fixture', model_url='http://model/v1', model_name='fixture')
@@ -119,12 +121,12 @@ def test_part_association_with_measurement_columns_reads_facts_on_first_question
     def model(req):
         payload=json.loads(req.content)
         schema=json.loads(payload['messages'][0]['content'].split(' Return only a JSON object matching this schema: ')[1])
-        if 'action' not in schema.get('properties',{}):
+        if not {'action', 'changes'} & schema.get('properties', {}).keys():
             content={'summary':'Verified signal.','sourceIds':['experiment:7']}
         else:
             plans.append(payload)
             content={'action':{'tool':'part_experiments' if repair and len(plans)==1 else 'measurements','target':{'mode':'id','type':'part','id':'12'}},'presentation':{'columns':columns}}
-        return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps(content)},'finish_reason':'stop'}]})
+        return httpx.Response(200,json={'choices':[{'message':{'content':model_content(req, content)},'finish_reason':'stop'}]})
     config=Settings(_env_file=None,access_mode='shared',scope_confirmed=True,scope_key='fixture',gpcs_url='http://fixture',model_url='http://model/v1',model_name='fixture')
     with TestClient(create_app(config,gpcs_transport=httpx.MockTransport(upstream),model_transport=httpx.MockTransport(model))) as client:
         client.get('/assistant/capabilities')
@@ -167,7 +169,7 @@ def test_part_measurement_relation_filter_survives_tool_repair(kind,value,wordin
         proposal={'action':{'tool':'part_experiments' if len(plans)==1 else 'measurements','target':{'mode':'id','type':'part','id':'12'},'relationshipKinds':[kind]},'presentation':{'columns':['experimentId','measurementName','value','unit','source']}}
         if wording == 'chinese':
             proposal['requirements']=[{'quote':'元件12','role':'target','path':'action.target.id'},{'quote':relation,'role':'filter','path':'action.relationshipKinds[0]'}]
-        return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps(proposal)},'finish_reason':'stop'}]})
+        return httpx.Response(200,json={'choices':[{'message':{'content':model_content(req, proposal)},'finish_reason':'stop'}]})
     config=Settings(_env_file=None,access_mode='shared',scope_confirmed=True,scope_key='fixture',gpcs_url='http://fixture',model_url='http://model/v1',model_name='fixture')
     with TestClient(create_app(config,gpcs_transport=httpx.MockTransport(upstream),model_transport=httpx.MockTransport(model))) as client:
         client.get('/assistant/capabilities')
@@ -196,11 +198,9 @@ def test_invalid_measurement_relationship_selection_never_reads_data(kinds):
         return httpx.Response(200,json={'items':[]})
     def model(req):
         proposal={'action':{'tool':'measurements','target':{'mode':'id','type':'part','id':'12'},'relationshipKinds':kinds}}
-        return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps(proposal)},'finish_reason':'stop'}]})
+        return httpx.Response(200,json={'choices':[{'message':{'content':model_content(req, proposal)},'finish_reason':'stop'}]})
     config=Settings(_env_file=None,access_mode='shared',scope_confirmed=True,scope_key='fixture',gpcs_url='http://fixture',model_url='http://model/v1',model_name='fixture')
     with TestClient(create_app(config,gpcs_transport=httpx.MockTransport(upstream),model_transport=httpx.MockTransport(model))) as client:
         client.get('/assistant/capabilities')
         response=client.post('/assistant/query',json={'requestId':'invalid','scopeKey':'fixture','message':'Measurements for part 12'})
-    assert response.status_code==200
-    assert response.json()['status']=='clarification'
-    assert response.json()['facts']==[]
+    assert_plan_unverified(response, 'invalid')

@@ -157,7 +157,7 @@ def filter_evidence(plan, path, value, unit=None, aliases=(), *, within=None):
     return False
 
 
-def validate_plan(plan: QueryPlan, message: str, *,
+def validate_plan(plan: QueryPlan, message: str, *, repair_fields: set[str],
                   previous_action: ObjectAction | SearchAction | MethodAction | CatalogAction | DialogueAction | None = None,
                   supplied_target: bool = False) -> list[str]:
     previous_search = previous_action if isinstance(previous_action, SearchAction) else None
@@ -168,7 +168,10 @@ def validate_plan(plan: QueryPlan, message: str, *,
         if not requirement.quote or requirement.quote not in message:
             errors.append('Requirement quote must occur verbatim in the question.')
         if not isinstance(plan.action,DialogueAction):
-            if error := requirement_error(requirement,plan): errors.append(error)
+            if error := requirement_error(requirement,plan):
+                if requirement.role == 'presentation' and requirement.path in ('presentation.columns', 'presentation.sourcePlacement'):
+                    repair_fields.add(requirement.path)
+                errors.append(error)
     message = without_format_examples(message)
     action=plan.action
     if isinstance(action,ObjectAction):
@@ -181,9 +184,11 @@ def validate_plan(plan: QueryPlan, message: str, *,
             if not target.id or not target.id.isdigit() or int(target.id)<1:
                 errors.append('Target ID must be positive.')
             if not (supplied_target or retained_target) and not any(item.id==target.id and item.type==target.type for item, _ in mentions):
+                repair_fields.add('action.target')
                 errors.append('Explicit typed ID must be present in question; page references use reference mode.')
         elif target.mode=='name':
             if not target.value or not literal_entity_name(message,target.value) or re.search(r'请列|附来源|列成表|please list',target.value,re.I):
+                repair_fields.add('action.target')
                 errors.append('Target name must be a literal entity name, not output instructions.')
         elif target.reference is None:
             errors.append('Reference mode requires a reference.')
@@ -198,31 +203,42 @@ def validate_plan(plan: QueryPlan, message: str, *,
             record_evidence = tuple(item.quote for item in plan.requirements
                                     if item.path == 'action.recordId' and item.role in ('target', 'filter'))
             if not retained and (not action.recordId or not record_reference_matches(message, action.recordId, target.id, record_evidence)):
+                repair_fields.add('action.recordId')
                 errors.append('Copy the full record ID verbatim and use the experiment to which the original question attaches that record.')
         allowed_fields = ('recordId','measurementName','value','unit','source') if action.tool=='record_measurements' else ('ID','name',*FIELDS.get(target.type,{}))
-        if action.fields and any(name not in allowed_fields for name in action.fields): errors.append('Unsupported object field. Valid fields for '+target.type+': '+', '.join(allowed_fields)+'.')
-        if mentions and target.mode=='reference': errors.append('Use the explicit typed object identifier rather than a page reference.')
-        if target.mode=='reference' and has_named_target(message): errors.append('The question explicitly names an object. Use that literal name with target mode=name, not the page or previous object.')
+        if action.fields and any(name not in allowed_fields for name in action.fields):
+            repair_fields.add('action.fields')
+            errors.append('Unsupported object field. Valid fields for '+target.type+': '+', '.join(allowed_fields)+'.')
+        if mentions and target.mode=='reference':
+            repair_fields.add('action.target')
+            errors.append('Use the explicit typed object identifier rather than a page reference.')
+        if target.mode=='reference' and has_named_target(message):
+            repair_fields.add('action.target')
+            errors.append('The question explicitly names an object. Use that literal name with target mode=name, not the page or previous object.')
         reference = typed_reference(message)
         scope = explicit_context_scope(message)
         if (reference or scope) and not mentions and not has_named_target(message) and (
             target.mode != 'reference' or (reference and target.type != reference.type) or
             (scope and target.reference != scope)
         ):
+            repair_fields.add('action.target')
             errors.append('Use the referenced object type and scope explicitly stated by the user.')
         if action.tool=='record_measurements' and target.mode=='name' and target.match!='exact':
+            repair_fields.add('action.target')
             errors.append('Record lookup requires an exact experiment name, ID or reference.')
     if isinstance(action,SearchAction):
         removed_fields = requested_removals(message, previous_search)
-        if removed_fields - {field.casefold() for field in action.removeConditions}:
-            errors.append('Apply each requested removal to the verified query or ask which condition to remove.')
+        identified = set()
         for index, field in enumerate(action.removeConditions):
-            if field.casefold() not in removed_fields or not any(
-                item.role == 'filter' and item.path == f'action.removeConditions[{index}]'
-                and field.casefold() in requested_removals(item.quote, previous_search)
-                for item in plan.requirements
-            ):
+            indexes = {idx for item in plan.requirements
+                       if item.role == 'filter' and item.path == f'action.removeConditions[{index}]'
+                       for idx in requested_removals(item.quote, previous_search) & removed_fields
+                       if previous_search.conditions[idx].field.casefold() == field.casefold()}
+            if len(indexes) != 1 or identified.intersection(indexes):
                 errors.append('Remove a condition only when the user explicitly removes this verified filter.')
+            identified.update(indexes)
+        if identified != removed_fields:
+            errors.append('Apply each requested removal to the verified query or ask which condition to remove.')
         _, destination = host_change_operands(message) if previous_search else (None, None)
         if destination is not None and not action.hosts:
             errors.append('The user asked to change the host. Supply the new host or ask for it.')
@@ -250,10 +266,9 @@ def validate_plan(plan: QueryPlan, message: str, *,
     return errors
 
 
-def resolve_reference(target,page,session):
+def resolve_reference(target,page,current):
     if target.mode=='id': return {'type':target.type,'id':target.id}
     if target.mode!='reference': return None
-    current=session.current
     obj=page if target.reference=='page' else current if target.reference=='previous' else (page or current)
     identity_fields=('type','id','experimentId','sampleId')
     if target.reference=='demonstrative' and page and current and any(page.get(field)!=current.get(field) for field in identity_fields): return None

@@ -3,7 +3,7 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal
 
-from assistant.application.Query import Condition, DialogueAction, QueryPlan, SearchAction
+from assistant.application.Query import MAX_SEARCH_CONDITIONS, Condition, DialogueAction, QueryPlan, SearchAction
 from assistant.application.agent.QueryIntent import QUOTED_NAME, without_format_examples
 
 
@@ -101,7 +101,7 @@ def _spoken_operand(message: str, unquoted: str, field_end: int) -> tuple[int, s
     return value_start, None, wording.strip()
 
 
-def _condition_mentions(message: str, planned: list[Condition]) -> list[ConditionMention]:
+def condition_mentions(message: str, planned: list[Condition]) -> list[ConditionMention]:
     message = without_format_examples(message)
     names = sorted(_CONDITION_NAMES | {condition.field for condition in planned}, key=len, reverse=True)
     planned_names = {name.casefold() for name in names}
@@ -199,7 +199,7 @@ def condition_change_evidence(condition: Condition, attribute: str, quote: str, 
         return any(mention.field.casefold() == condition.field.casefold() and mention.scope == condition.scope
                    and mention.scope_text and quote.strip() in mention.scope_text
                    and _value_span(condition, message, mention.value_start) is not None
-                   for mention in _condition_mentions(message, [condition]))
+                   for mention in condition_mentions(message, [condition]))
     if attribute == 'op':
         comparison = _COMPARISON.fullmatch(quote)
         return comparison is not None and comparison.lastgroup == condition.op
@@ -214,24 +214,58 @@ def previous_condition(condition: Condition, previous: SearchAction | None) -> C
     return matches[0] if len(matches) == 1 else None
 
 
-def requested_removals(message: str, previous: SearchAction | None) -> set[str]:
+_BOUND = r'(?:上限|下限|upper\s+(?:bound|limit)|lower\s+(?:bound|limit))'
+UNSPECIFIED_REMOVAL = re.compile(r'(?:删(?:掉|除)?|去掉|取消|移除)\s*(?:那|这)(?:个|一?条)(?:条件)?[。！？.!?]?|'
+                                 r'(?:remove|drop|delete)\s+(?:this|that)(?:\s+(?:one|filter|condition))?[.!?]?', re.I)
+
+
+def bound_ops(description: str) -> tuple[str, ...]:
+    matches = re.findall(_BOUND, without_format_examples(description), re.I)
+    sides = {('lt', 'lte') if bound == '上限' or bound.lower().startswith('upper') else ('gt', 'gte')
+             for bound in matches}
+    return sides.pop() if len(sides) == 1 else ()
+
+
+def standalone_bound(message: str) -> bool:
+    return re.fullmatch(_BOUND, message.strip(' \t\n。.!?'), re.I) is not None
+
+
+def ambiguous_condition_value(original: str, reply: str) -> bool:
+    if not re.fullmatch(r'(?:就|用|just\s+)?\s*[\w.+-]+\s*[。.!?]?', reply.strip(), re.I):
+        return False
+    vocabulary = {name: name for name in _CONDITION_NAMES}
+    vocabulary.update(FIELD_ALIASES)
+    vocabulary.update(_FIELD_DESCRIPTIONS)
+    def mentioned(text):
+        return {field.casefold() for label, field in vocabulary.items()
+                if re.search(r'(?<![A-Za-z0-9_.-])' + re.escape(label) + r'(?![A-Za-z0-9_.-])', text, re.I)}
+    return len(mentioned(without_format_examples(original))) > 1 and not mentioned(reply)
+
+
+def requested_removals(message: str, previous: SearchAction | None) -> set[int]:
     """Identify explicit removals among filters of the verified search."""
     if previous is None:
         return set()
     wording = without_format_examples(message)
+    original, separator, answer = wording.rpartition('\n')
+    if separator and UNSPECIFIED_REMOVAL.fullmatch(original.strip()) and standalone_bound(answer):
+        return {index for index, condition in enumerate(previous.conditions) if condition.op in bound_ops(answer)}
     fields = set()
-    for condition in previous.conditions:
+    for index, condition in enumerate(previous.conditions):
         names = {condition.field, *(name for name, key in (FIELD_ALIASES | _FIELD_DESCRIPTIONS).items()
                                    if key.casefold() == condition.field.casefold())}
         field = '(?:' + '|'.join(re.escape(name) for name in names) + ')'
         removal = re.compile(r'(?:删除|去掉|删掉|取消|移除|不用|不再(?:按)?|\b(?:remove|drop|delete|forget)\s+(?:the\s+)?)'
-                             r'\s*(?:按|条件|字段)?\s*["“「]?' + field + r'(?![A-Za-z0-9_.-])["”」]?'
+                             r'\s*(?:按|条件|字段)?\s*(?:["“「]?' + field + r'(?![A-Za-z0-9_.-])["”」]?'
+                             r'(?:\s*的?\s*(?P<bound>' + _BOUND + r'))?|(?P<unnamed>' + _BOUND + r'))'
                              r'(?!\s*(?:这(?:个|一)?列|列|(?:display\s+)?column\b))', re.I)
         for match in removal.finditer(wording):
             before = wording[:match.start()]
             if re.search(r"(?:不(?:要|用)?|别|不能|无需|do\s+not|don't|never)\s*$", before, re.I):
                 continue
-            fields.add(condition.field.casefold())
+            qualifier = match['bound'] or match['unnamed']
+            if not qualifier or condition.op in bound_ops(qualifier):
+                fields.add(index)
     return fields
 
 
@@ -244,6 +278,17 @@ def _conversation_operand(plan: QueryPlan, message: str, pending_question: str |
     condition = action.conditions[0]
     field = FIELD_ALIASES.get(condition.field, condition.field)
     requested = field
+    if previous and pending_question is None:
+        edit = re.fullmatch(r'(?:把|将)?\s*(?:(?P<field>' + re.escape(field) + r')\s*的?\s*)?(?P<bound>' + _BOUND +
+                            r')\s*(?:改成|改为|换成|设为|to)\s*(?P<value>' + re.escape(str(condition.value)) +
+                            r')\s*[。.!?]?', without_format_examples(message), re.I)
+        if edit:
+            ops = bound_ops(edit['bound'])
+            matches = [item for item in previous.conditions if item.op in ops and
+                       (not edit['field'] or item.field.casefold() == field.casefold())]
+            if len(matches) == 1 and matches[0].field.casefold() == field.casefold() and matches[0].op == condition.op:
+                return ConditionMention(field, field, condition.op, edit.start('value'), matches[0].scope,
+                                        None, True, False, '', True, edit.end('value'))
     if pending_question is not None:
         original = without_format_examples(pending_question)
         mappings = {name: name for name in _CONDITION_NAMES | {field}}
@@ -334,20 +379,20 @@ def _matched_conditions(plan: QueryPlan, message: str, mentions: list[ConditionM
     return matched
 
 
-def check_conditions(plan: QueryPlan, message: str, *, reviewed: bool = False,
+def check_conditions(plan: QueryPlan, message: str, mentions: list[ConditionMention], *, repair_fields: set[str], reviewed: bool = False,
                      unit_reply: str | None = None, previous: SearchAction | None = None,
                      pending_question: str | None = None, current_message: str | None = None
                      ) -> tuple[list[str], list[ConditionMention | None]]:
     action = plan.action
     if isinstance(action, DialogueAction) and (action.tool == 'unsupported' or (reviewed and action.tool == 'clarification')):
         return [], []
-    mentions = _condition_mentions(message, action.conditions if isinstance(action, SearchAction) else [])
     if not mentions:
         operand = _conversation_operand(plan, message, pending_question, previous)
         if operand is not None:
             mentions.append(operand)
     if not isinstance(action, SearchAction):
         if any(mention.explicit for mention in mentions) and re.search(r'实验|\bexperiments?\b', message, re.I):
+            repair_fields.add('action')
             return ['An explicit experiment condition filter requires experiment_search. Preserve the original condition and any host.'], []
         return [], []
     matched = _matched_conditions(plan, message, mentions, unit_reply, previous,
@@ -356,14 +401,18 @@ def check_conditions(plan: QueryPlan, message: str, *, reviewed: bool = False,
         f'action.conditions[{i}] requires evidence for its paired field, comparison, exact value and any unit or scope.'
         for i, match in enumerate(matched) if match is None
     ]
-    errors.extend(f'Retain the original {mention.requested} condition with its value and comparison.'
-                  for mention in mentions if mention not in matched)
+    missing = [mention for mention in mentions if mention not in matched]
+    repair_fields.update(f'action.conditions[{i}]' for i, match in enumerate(matched) if match is None)
+    for i in range(len(action.conditions), min(MAX_SEARCH_CONDITIONS, len(action.conditions) + len(missing))):
+        repair_fields.add(f'action.conditions[{i}]')
+    errors.extend(f'Retain the original {mention.requested} condition with its value and comparison.' for mention in missing)
     wording = QUOTED_NAME.sub(lambda quote: ' ' * len(quote[0]), without_format_examples(message))
     host_terms = [item for item in re.finditer(r'宿主|\bhosts?\b', wording, re.I)
                   if not re.search(r'(?:表头|列名|显示|展示|输出|\b(?:display|show|output)\s+(?:the\s+)?)\s*$',
                                    wording[:item.start()], re.I)
                   and not _DISPLAY_SUFFIX.match(wording, item.end())]
     if host_terms and not action.hosts and not (previous and previous.hosts):
+        repair_fields.add('action.hosts[0]')
         errors.append('The host filter was omitted.')
     # Alternatives between hosts are supported. Alternatives crossing filter
     # fields cannot be represented by the same-record AND endpoint.
@@ -375,6 +424,7 @@ def check_conditions(plan: QueryPlan, message: str, *, reviewed: bool = False,
             continue
         if re.search(r'(?:或(?:者)?|\bor\b)\s*(?:条件\s*|(?:the\s+)?(?:record\s+)?condition\s+)?'
                      + re.escape(right[1]) + r'\s*', wording[left[0]:right[0]], re.I):
+            repair_fields.add('clarification')
             errors.append('The user joined distinct filters with OR; this tool supports AND only. Explain the condition_combination limit.')
     if not reviewed and any(mention is not None and mention.needs_review for mention in matched):
         errors.append('Independently check the comparison and scope of the original condition wording. '

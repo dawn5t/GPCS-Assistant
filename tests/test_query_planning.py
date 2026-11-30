@@ -1,3 +1,5 @@
+from QueryErrors import expect_plan_unverified
+from ModelReplies import model_content
 import json
 import httpx
 import pytest
@@ -15,7 +17,7 @@ def test_format_request_preserves_current_experiment_method_target():
         return httpx.Response(404)
     def model(req):
         proposal={'action':{'tool':'experiment_method','target':{'mode':'reference','reference':'page','type':'experiment'}},'presentation':{'columns':[]},'requirements':[]}
-        return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps(proposal)},'finish_reason':'stop'}]})
+        return httpx.Response(200,json={'choices':[{'message':{'content':model_content(req, proposal)},'finish_reason':'stop'}]})
     config=Settings(access_mode='shared',scope_confirmed=True,scope_key='fixture',gpcs_url='http://fixture',model_url='http://model/v1',model_name='fixture')
     with TestClient(create_app(config,gpcs_transport=httpx.MockTransport(upstream),model_transport=httpx.MockTransport(model))) as client:
         client.get('/assistant/capabilities')
@@ -27,7 +29,7 @@ def test_format_request_preserves_current_experiment_method_target():
 def planned_client(proposals, upstream, **settings):
     proposals=iter(proposals)
     def model(req):
-        return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps(next(proposals))},'finish_reason':'stop'}]})
+        return httpx.Response(200,json={'choices':[{'message':{'content':model_content(req, next(proposals))},'finish_reason':'stop'}]})
     config=Settings(access_mode='shared',scope_confirmed=True,scope_key='fixture',gpcs_url='http://fixture',model_url='http://model/v1',model_name='fixture', **settings)
     return TestClient(create_app(config,gpcs_transport=httpx.MockTransport(upstream),model_transport=httpx.MockTransport(model)))
 
@@ -73,8 +75,7 @@ def test_invalid_target_identity_never_queries_a_guessed_object():
         return httpx.Response(200,json={'items':[]})
     bad={'action':{'tool':'object_details','target':{'mode':'id','type':'part','id':'58','value':'invented'}}}
     with planned_client([bad,bad],upstream) as client:
-        answer=send(client,'当前元件的信息',pageObject={'type':'part','id':'58'})
-    assert answer['status']=='clarification'
+        expect_plan_unverified(client, 'p1', '当前元件的信息',pageObject={'type':'part','id':'58'})
     assert not any('/detail/' in path for path in reads)
 
 
@@ -85,8 +86,7 @@ def test_missing_condition_cannot_execute_host_only_search():
         return httpx.Response(200,json={'items':[]})
     bad={'action':{'tool':'experiment_search','hosts':[{'value':'Saccharomyces cerevisiae'}]}}
     with planned_client([bad,bad],upstream) as client:
-        answer=send(client,'同时满足宿主 Saccharomyces cerevisiae 和 Condition 为 SD-ALL_40h 的实验')
-    assert answer['status']=='clarification'
+        expect_plan_unverified(client, 'p1', '同时满足宿主 Saccharomyces cerevisiae 和 Condition 为 SD-ALL_40h 的实验')
     assert not any('experiment/search' in path for path in reads)
 
 
@@ -180,9 +180,7 @@ def test_two_host_only_proposals_cannot_drop_a_spoken_condition(message):
     proposal = {'action': {'tool': 'experiment_search', 'hosts': [{'value': 'Host-A'}]},
                 'requirements': [{'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'Host-A'}]}
     with planned_client([proposal, proposal], upstream) as client:
-        answer = send(client, message)
-    assert answer['status'] == 'clarification'
-    assert answer['appliedQuery'] is None
+        expect_plan_unverified(client, 'p1', message)
     assert not searches
 
 
@@ -202,13 +200,11 @@ def test_excluding_a_condition_cannot_execute_its_positive_form():
                 'requirements': [{'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'Host-A'},
                                  {'role': 'filter', 'path': 'action.conditions[0].value', 'quote': 'LB'}]}
     with planned_client([proposal, proposal], upstream) as client:
-        answer = send(client, '找宿主为 Host-A 的实验，排除培养基 LB 的记录。')
-    assert answer['status'] == 'clarification'
-    assert answer['appliedQuery'] is None
+        expect_plan_unverified(client, 'p1', '找宿主为 Host-A 的实验，排除培养基 LB 的记录。')
     assert not searches
 
 
-@pytest.mark.parametrize('op, expected', [('eq', 'empty'), ('contains', 'clarification')])
+@pytest.mark.parametrize('op, expected', [('eq', 'empty'), ('contains', 'plan_unverified')])
 def test_spoken_changed_condition_preserves_host_and_verifies_zero(op, expected):
     searches = []
 
@@ -225,16 +221,19 @@ def test_spoken_changed_condition_preserves_host_and_verifies_zero(op, expected)
                     {'field': 'Medium', 'op': op, 'value': 'Not-There'}]},
                 'requirements': [{'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'Host-A'},
                                  {'role': 'filter', 'path': 'action.conditions[0].value', 'quote': 'Not-There'}]}
+    question = '培养基改成“Not-There”，宿主仍严格等于“Host-A”。查同一记录的实验。'
     with planned_client([proposal, proposal], upstream) as client:
-        answer = send(client, '培养基改成“Not-There”，宿主仍严格等于“Host-A”。查同一记录的实验。')
-    assert answer['status'] == expected
+        if expected == 'empty':
+            answer = send(client, question)
+            assert answer['status'] == 'empty'
+        else:
+            expect_plan_unverified(client, 'p1', question)
     if expected == 'empty':
         assert answer['experimentSearch']['coverage']['complete']
         assert answer['appliedQuery']['conditions'][0]['value'] == 'Not-There'
         assert searches == [(['Host-A'], {'field': 'Medium', 'op': 'eq', 'value': 'Not-There',
                                         'unit': None, 'scope': 'record'})]
     else:
-        assert answer['appliedQuery'] is None
         assert not searches
 
 
@@ -284,14 +283,14 @@ def test_condition_format_example_cannot_add_a_filter(message, extra_filter):
         proposal['requirements'].append({'role': 'filter', 'path': 'action.conditions[0].value', 'quote': 'LB'})
 
     with planned_client([proposal, proposal], upstream) as client:
-        answer = send(client, message)
+        if not extra_filter:
+            answer = send(client, message)
+            assert answer['status'] == 'answer'
+        else:
+            expect_plan_unverified(client, 'p1', message)
     if extra_filter:
-        assert answer['status'] == 'clarification'
-        assert answer['sources'] == []
-        assert answer['appliedQuery'] is None
         assert requested_params == []
     else:
-        assert answer['status'] == 'answer'
         assert [params.get_list('host') for params in requested_params] == [['Host-A']]
         assert all('condition' not in params and 'checkConditionFields' not in params for params in requested_params)
         assert answer['appliedQuery']['conditions'] == []
@@ -367,10 +366,7 @@ def test_query_repair_preserves_original_condition_pairs(repair_conditions):
                   for i, c in enumerate(repair_conditions)
               ]}
     with planned_client([first, second], upstream) as client:
-        answer = send(client, '请查宿主为 Host-A、培养基为 LB 且条件 CustomBatch 为 B2 的同一记录。列出实验编号。')
-    assert answer['status'] == 'clarification'
-    assert answer['sources'] == []
-    assert answer['appliedQuery'] is None
+        expect_plan_unverified(client, 'p1', '请查宿主为 Host-A、培养基为 LB 且条件 CustomBatch 为 B2 的同一记录。列出实验编号。')
     assert '/api/experiment/search' not in reads
 
 
@@ -500,8 +496,11 @@ def test_paired_numeric_condition_preserves_its_full_unit_and_field(
                     {'field': planned_field, 'op': 'gt', 'value': 30, 'unit': planned_unit}]},
                 'requirements': [{'role': 'filter', 'path': 'action.conditions[0].value', 'quote': '30'}]}
     with planned_client([proposal, proposal], upstream) as client:
-        answer = send(client, f'列出条件 {field_word} 大于 30 {unit} 的实验。')
-    assert answer['status'] == ('empty' if can_query else 'clarification')
+        if can_query:
+            answer = send(client, f'列出条件 {field_word} 大于 30 {unit} 的实验。')
+            assert answer['status'] == 'empty'
+        else:
+            expect_plan_unverified(client, 'p1', f'列出条件 {field_word} 大于 30 {unit} 的实验。')
     assert requests == ([{'field': field_name, 'op': 'gt', 'value': 30, 'unit': unit, 'scope': 'record'}]
                         if can_query else [])
 
@@ -533,7 +532,7 @@ def test_exact_comparison_wording_preserves_record_scoped_custom_field(compariso
     assert {source['sourceId'] for source in answer['sources']} == {'experiment:23'}
 
 
-@pytest.mark.parametrize('record_id, expected', [('r_4', 'answer'), ('r_', 'clarification')])
+@pytest.mark.parametrize('record_id, expected', [('r_4', 'answer'), ('r_', 'plan_unverified')])
 def test_raw_measurement_wording_keeps_exact_record_from_current_experiment(record_id, expected):
     reads = []
 
@@ -550,16 +549,19 @@ def test_raw_measurement_wording_keeps_exact_record_from_current_experiment(reco
     proposal = {'action': {'tool': 'record_measurements', 'target': {'mode': 'reference', 'type': 'experiment',
                                                                       'reference': 'page'}, 'recordId': record_id},
                 'presentation': {'columns': ['recordId', 'value', 'unit', 'source']}}
+    question = '请给出当前实验记录 r_4 的原始测量值和单位，保留储存的 0。'
+    page = {'type': 'experiment', 'id': '23'}
     with planned_client([proposal, proposal], upstream) as client:
-        answer = send(client, '请给出当前实验记录 r_4 的原始测量值和单位，保留储存的 0。',
-                      pageObject={'type': 'experiment', 'id': '23'})
-    assert answer['status'] == expected
+        if expected == 'answer':
+            answer = send(client, question, pageObject=page)
+            assert answer['status'] == 'answer'
+        else:
+            expect_plan_unverified(client, 'p1', question, pageObject=page)
     if expected == 'answer':
         assert [(fact['experimentId'], fact['recordId'], fact['value'], fact['unit'])
                 for fact in answer['facts']] == [('23', 'r_4', 0, '')]
         assert answer['sources'][0]['sourceId'] == 'experiment:23'
     else:
-        assert answer['sources'] == answer['facts'] == []
         assert '/api/experiment/detail/23' not in reads
 
 
@@ -620,9 +622,7 @@ def test_record_read_requires_the_complete_record_and_its_parent(question, propo
                            'target': {'mode': 'id', 'type': 'experiment', 'id': proposed_experiment},
                            'recordId': proposed_record}}
     with planned_client([proposal, proposal], upstream) as client:
-        answer = send(client, question)
-    assert answer['status'] == 'clarification'
-    assert answer['facts'] == answer['sources'] == []
+        expect_plan_unverified(client, 'p1', question)
     assert all(path == '/api/part/view' for path in reads)
 
 
@@ -689,7 +689,9 @@ def test_date_prefix_and_example_do_not_override_literal_experiment_name(questio
                         'fields': ['name']}}
     proper = {'action': {'tool': 'object_details', 'target': {'mode': 'name', 'type': 'experiment',
                                                             'value': '2026-09-11 assay A'}, 'fields': ['name']}}
-    with planned_client([wrong, proper], upstream) as client:
+    repair = {'changes': [{'operation': 'set', 'field': 'action.target', 'value': proper['action']['target'],
+                           'quote': '2026-09-11 assay A'}]}
+    with planned_client([wrong, repair], upstream) as client:
         answer = send(client, question, pageObject={'type': 'experiment', 'id': '87'})
     assert answer['status'] == 'answer'
     assert [source['sourceId'] for source in answer['sources']] == ['experiment:41']
@@ -807,8 +809,7 @@ def test_numeric_filter_cannot_drift_from_quoted_value():
         return httpx.Response(200,json={'items':[]})
     proposal={'action':{'tool':'experiment_search','conditions':[{'field':'Temperature','op':'eq','value':300,'unit':'C'}]},'requirements':[{'quote':'30 C','role':'filter','path':'action.conditions[0].value'}]}
     with planned_client([proposal,proposal],upstream) as client:
-        answer=send(client,'查询温度30 C的实验')
-    assert answer['status']=='clarification'
+        expect_plan_unverified(client, 'p1', '查询温度30 C的实验')
     assert '/api/experiment/search' not in reads
 
 
@@ -885,8 +886,7 @@ def test_duplicate_projection_columns_are_rejected_before_reading_an_object():
         return httpx.Response(200,json={'items':[]})
     proposal={'action':{'tool':'object_details','target':{'mode':'id','type':'part','id':'58'}},'presentation':{'columns':['source','source']}}
     with planned_client([proposal,proposal],upstream) as client:
-        answer=send(client,'元件58的信息，附来源')
-    assert answer['status']=='clarification'
+        expect_plan_unverified(client, 'p1', '元件58的信息，附来源')
     assert not any('/detail/' in path for path in reads)
 
 
@@ -912,8 +912,10 @@ def test_known_chinese_species_name_can_map_but_explicit_label_is_literal():
             return httpx.Response(200,json={'items':[],'total':0,'hasMore':False,'nextCursor':None,'generation':'v1'})
         proposal={'action':{'tool':'experiment_search','hosts':[{'value':'Saccharomyces cerevisiae'}]},'requirements':[{'quote':'酿酒酵母','role':'filter','path':'action.hosts[0].value'}]}
         with planned_client([proposal,proposal],upstream) as client:
-            answer=send(client,message)
-        assert answer['status']==('empty' if expected else 'clarification')
+            if expected:
+                assert send(client, message)['status'] == 'empty'
+            else:
+                expect_plan_unverified(client, 'p1', message)
         assert captured==([['Saccharomyces cerevisiae']] if expected else [])
 
 
@@ -928,7 +930,7 @@ def test_schema_repair_explains_name_used_as_numeric_identifier():
             assert any('positive' in error.lower() and 'name' in error.lower() for error in payload['validationErrors'])
             target={'mode':'name','type':'part','value':'RBS-Alpha'}
         proposal={'action':{'tool':'object_details','target':target}}
-        return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps(proposal)},'finish_reason':'stop'}]})
+        return httpx.Response(200,json={'choices':[{'message':{'content':model_content(req, proposal)},'finish_reason':'stop'}]})
     def upstream(req):
         if req.url.path=='/api/part/view':
             return httpx.Response(200,json={'items':[{'ID':58,'name':'RBS-Alpha'}]})
@@ -1047,7 +1049,7 @@ def test_empty_column_reference_repair_identifies_the_parameter_and_keeps_tool()
         if len(planning)>1:
             assert any('presentation.columns' in error and 'populate' in error.lower() for error in payload['validationErrors'])
             proposal['presentation']={'columns':['methodId']}
-        return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps(proposal)},'finish_reason':'stop'}]})
+        return httpx.Response(200,json={'choices':[{'message':{'content':model_content(req, proposal)},'finish_reason':'stop'}]})
     def upstream(req):
         if req.url.path=='/api/part/view': return httpx.Response(200,json={'items':[]})
         return httpx.Response(200,json={'ID':91,'name':'E','records':[],'methodID':0})

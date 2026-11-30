@@ -192,7 +192,7 @@ resumable 只反映当前进程 RAM 中该会话是否仍有效；闲置达到 3
 | experimentSearch | 对象或 null；宿主与条件查询的实验列表、方法登记及分页覆盖，见相应查询章节 |
 | visibleFields | 对象或 null；当前可读字段或片段、页码及表示方式，见可见字段读取 |
 | methodSearch | 对象或 null；方法正文搜索的 page、pageSize、total、hasMore、generation、queryId 和 nextCursor |
-| display | 对象或 null；format、columns、unavailableColumns及columnIssues，选择展示列并保留逐单元格缺失原因 |
+| display | 对象或 null，含 format、columns、sourcePlacement、unavailableColumns 和 columnIssues。网页和 Markdown 使用同一组列、来源位置和逐单元格缺失原因。 |
 | appliedQuery | 对象或 null；实际执行的宿主匹配方式、条件及作用范围、AND/同记录要求和关系类型，用于展示本次筛选说明 |
 | presentation | text或measurements，默认为text；只有明确数据回答才能启用无摘要时的事实表回退，旧JSON不从facts猜测意图 |
 
@@ -220,7 +220,11 @@ partOverview.partId 对应已验证的 part 来源，名称从该来源取得。
 
 GET capabilities 失败响应的 requestId 可为 null；POST 的 requestId 使用客户端请求值，格式不合法时由服务生成。首次 query 必须校验 capabilities 是否 available，false 时返回 503 scope_unresolved 或 gpcs_unavailable。
 
-当前活动会话确认本轮因 GPCS、模型暂不可用或超时而失败时，错误响应额外返回 `retryable: true` 和 `conversationId`。客户端可在该会话使用新 requestId 重试原问题、页面与展示偏好。未收到确定响应时，重发相同 requestId 和完整原请求。权限或范围失效时清理重试上下文。
+当前活动会话确认本轮因 GPCS、模型暂不可用、超时或规划无法核实而失败时，错误响应额外返回 `retryable: true` 和 `conversationId`。包括首次提问在内，客户端可在该会话使用新 requestId 重试原问题、页面与展示偏好，也可主动修改问题。未收到确定响应时，重发相同 requestId 和完整原请求。权限或范围失效时清理重试上下文。
+
+网页发送前以 `X-Assistant-Request-ID` 传递本次请求的 UUID 给 capabilities。诊断日志可按该编号关联预检、探测错误类别和后续查询 POST。服务器独立核对身份和访问范围。
+
+`display.sourcePlacement` 缺省为 `default`，旧历史沿用原布局。`afterTable` 将可打开的来源列在表后，适用于显式列和默认实验表。表内的编号与名称显示为普通文本，之前的 `source` 列移至表后。页面和复制的 Markdown 使用相同顺序。对象候选的 `referenceScope` 为 `page` 时指发送时页面，为 `previous` 时指前次查询，缺省或 null 表示普通候选。按钮优先显示已核实名称，只有编号时显示对应角色与编号。提交选择时使用 `candidateId`。
 
 重复请求复核当前授权及缓存答案来源。临时无法复核时，错误返回 `recoverRequest: true`，客户端保留原 requestId，待恢复后取回既有结果。缓存的失败请求也须通过当前授权检查才可返回其重试信息。
 
@@ -238,6 +242,7 @@ GET capabilities 失败响应的 requestId 可为 null；POST 的 requestId 使�
 | 422 tool_budget | 固定读取次数耗尽，提示本次请求超过调用限额 |
 | 502 upstream_invalid | 上游返回内容或身份校验无效，提示本次结果无法核实 |
 | 503 / 504 | gpcs_unavailable、model_unavailable、query_timeout 表示 GPCS、规划服务暂不可用或超时，按响应给出的恢复方式操作；本机历史不可读或不可删除返回 503 history_unavailable |
+| 500 | plan_unverified 表示核验后仍有查询要求无法确认。本次目标查询尚未执行，服务端不新增成功历史；响应携带 requestId、conversationId 和 retryable=true，供用户重试或修改。 |
 
 下列数值为初始配置，真实联调后按测量调整并记录。每轮执行一个经校验的数据查询，最多20次GPCS HTTP请求、2次模型请求，同一会话串行，GPCS并发最多3。模型第二次调用用于修正规划或可选摘要，不能同时超出总额。关系pageSize=20，默认有限批次；请求全部时在预算内续取，每响应最多核验10个实验详情，余下保留游标。连接超时5秒，GPCS单请求15秒，模型单请求60秒，全轮120秒。规划调用实际超时还需扣除一次GPCS请求和响应预留，避免模型用尽检索时间。网络重试沿用requestId，数据版本变化要求从头查询。
 

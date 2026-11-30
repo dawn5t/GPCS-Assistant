@@ -52,6 +52,7 @@ class Source(BaseModel):
     label: str
 
 class Candidate(BaseModel):
+    referenceScope: Literal['page', 'previous'] | None = None
     candidateId: str
     type: Literal['part','experiment','method','context','calibration','sample']
     id: str
@@ -234,6 +235,7 @@ class AnswerDisplay(BaseModel):
     model_config = ConfigDict(extra='forbid')
     format: Literal['default', 'table', 'brief'] = 'default'
     columns: list[str] = Field(default_factory=list)
+    sourcePlacement: Literal['default', 'afterTable'] = 'default'
     unavailableColumns: list[str] = Field(default_factory=list)
     columnIssues: list[ColumnIssue] = Field(default_factory=list)
 

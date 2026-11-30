@@ -77,7 +77,8 @@ def test_responses_have_private_request_logs(caplog, path, status):
     with TestClient(create_app()) as client:
         response = client.get(
             path + "?private=synthetic-query",
-            headers={"Authorization": "Bearer synthetic-token"},
+            headers={"Authorization": "Bearer synthetic-token",
+                     "X-Assistant-Request-ID": "31a0e9ee-cf23-4aff-82f6-c73c28d969be"},
         )
 
     assert response.status_code == status
@@ -93,3 +94,6 @@ def test_responses_have_private_request_logs(caplog, path, status):
     assert "duration_ms=" in messages
     assert "synthetic-query" not in messages
     assert "synthetic-token" not in messages
+    if path == "/assistant/capabilities":
+        assert "stage=preflight query_id=31a0e9ee-cf23-4aff-82f6-c73c28d969be" in messages
+        assert "available=False reason=scope_unresolved probe_error=-" in messages

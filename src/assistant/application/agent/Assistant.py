@@ -25,8 +25,7 @@ from assistant.application.query.Measurements import record_measurements
 from assistant.application.query.Pagination import search_pages
 from assistant.application.agent.Summary import summarize
 from assistant.application.agent.QueryIntent import (
-    OVERALL, QUOTED_NAME, explicit_context_scope, has_named_target, numbered_mentions, record_operand_texts,
-    typed_reference, without_format_examples,
+    OVERALL, has_named_target, numbered_mentions, record_operand_texts, short_context_scope, typed_reference,
 )
 from assistant.application.query.Fields import visible_fields, method_body_search, catalog_fields
 from assistant.application.query.Methods import method_detail, method_search, experiment_method
@@ -48,16 +47,24 @@ DIALOGUE = {
 
 
 
-def _offer(result, session: QueryState, question: str, intent: DataIntent, objects: list[SessionObject]) -> None:
+def _offer(result, session: QueryState, question: str, intent: DataIntent, objects: list[SessionObject],
+           *, page_or_previous: bool = False) -> None:
     pending = PendingChoice(question, intent, {str(uuid4()): obj for obj in objects})
     pending.reply = ReplyOptions(language=result['answerLanguage'], style=result['responseStyle'],
                                  methodContent=reply_options(question).methodContent)
     session.pending = pending
+    if page_or_previous:
+        pending.scopes = dict(zip(pending.candidates, ('page', 'previous'), strict=True))
     result.update(status='clarification', summary=text(result['answerLanguage'], 'choose'))
+    _show_candidates(result, pending)
+
+
+def _show_candidates(result, pending: PendingChoice) -> None:
     for key, obj in pending.candidates.items():
         result['candidates'].append(dict(candidateId=key, type=obj['type'], id=obj['id'],
-                                         name=obj.get('name', obj['id']), experimentId=obj.get('experimentId'),
-                                         sampleId=obj.get('sampleId')))
+                                         name=obj.get('name', obj['id']),
+                                         experimentId=obj.get('experimentId'),
+                                         sampleId=obj.get('sampleId'), referenceScope=pending.scopes.get(key)))
 
 
 def _catalog_object(match: CatalogMatch) -> SessionObject:
@@ -101,26 +108,9 @@ def _missing_target_prompt(question: str, page, session: QueryState, hint: Targe
     target = typed_reference(question)
     if target is None and hint is not None:
         target = Target(mode='reference', type=hint, reference='demonstrative')
-    if target and not numbered_mentions(question) and not has_named_target(question) and resolve_reference(target, page, session) is None:
+    if target and not numbered_mentions(question) and not has_named_target(question) and resolve_reference(target, page, session.current) is None:
         return _target_prompt(target.type)
     return None
-
-
-_UNQUALIFIED_OBJECT = re.compile(r'它|这(?:个|项)|那(?:个|项)|\b(?:it|this|that)\b', re.I)
-
-
-def _competing_objects(question: str, kind: TargetKind | None,
-                       page: SessionObject | None, current: SessionObject | None) -> bool:
-    return bool(page and current and page['type'] == current['type'] and page['id'] != current['id']
-                and (kind is None or kind == page['type']) and not numbered_mentions(question)
-                and not has_named_target(question) and explicit_context_scope(question) is None)
-
-
-def _ask_which_object(result, session: QueryState, page: SessionObject, question: str,
-                      plan: QueryPlan | None = None) -> None:
-    session.clarification = PendingClarification(question[:2000], 'target', page['type'], page, plan)
-    result.update(status='clarification', summary=text(result['answerLanguage'], 'target_page_or_previous',
-                  page_id=page['id'], previous_id=session.current['id']))
 
 
 async def _checked_detail(gpcs: GPCS, obj: SessionObject):
@@ -168,6 +158,9 @@ class Assistant:
         requested_fields = ()
         selection = body.selection.candidateId if body.selection else None
         if not selection and session.pending and not body.pageCursor:
+            scope = short_context_scope(question)
+            if scope:
+                selection = next((key for key, value in session.pending.scopes.items() if value == scope), None)
             ordinal = _candidate_number(question)
             if ordinal is not None:
                 candidates = list(session.pending.candidates)
@@ -175,6 +168,7 @@ class Assistant:
                     result.update(status='clarification', summary=text(session.pending.reply.language, 'choice_range',
                                                                       count=len(candidates)),
                                   answerLanguage=session.pending.reply.language)
+                    _show_candidates(result, session.pending)
                     return result
                 selection = candidates[ordinal - 1]
         if body.pageCursor:
@@ -184,10 +178,12 @@ class Assistant:
             result.update(answerLanguage=options.language,responseStyle=options.style)
             if isinstance(pending,PendingQuery):
                 proposal=pending.plan
+                selected_obj = (resolve_reference(proposal.action.target, page, session.current)
+                                if isinstance(proposal.action, ObjectAction) else None)
             else:
                 await search_pages(gpcs,result,None,session,body,plan=pending.plan)
                 if pending.plan:
-                    result['display']=dict(format=pending.plan.presentation.format,columns=pending.plan.presentation.columns,unavailableColumns=[c for c in pending.plan.presentation.columns if c not in SUPPORTED_COLUMNS['experiment_search']],columnIssues=[])
+                    result['display']=dict(format=pending.plan.presentation.format,columns=pending.plan.presentation.columns,sourcePlacement=pending.plan.presentation.sourcePlacement,unavailableColumns=[c for c in pending.plan.presentation.columns if c not in SUPPORTED_COLUMNS['experiment_search']],columnIssues=[])
                     _applied_search(result, pending.plan.action)
                     if session.pending_page: session.pending_page.plan=pending.plan
                 self._limit_continuation(session,result)
@@ -195,58 +191,74 @@ class Assistant:
         elif selection:
             choice=session.pending
             obj=choice.candidates.get(selection) if choice else None
-            if obj is None or choice.plan is None:
+            if obj is None:
                 raise Failure(422,'invalid_request','候选不属于当前查询。')
-            proposal=choice.plan.model_copy(deep=True)
-            selected_obj=obj
             question=choice.question
-            proposal.action.chooseRelated=None
             options=choice.reply
+            if choice.plan is None:
+                scope = choice.scopes.get(selection)
+                pending_target = session.clarification
+                if not scope or not pending_target:
+                    raise Failure(422,'invalid_request','候选不属于当前查询。')
+                prepared = await plan(model, question, pending_target.page, pending_target.previous,
+                                      selected_scope=scope, language=options.language)
+                if not isinstance(prepared, PlannedQuery) or not isinstance(prepared.plan.action, ObjectAction):
+                    raise Failure(500, 'plan_unverified', '未能核实本次查询的要求，尚未执行。')
+                proposal = prepared.plan
+            else:
+                proposal=choice.plan.model_copy(deep=True)
+            selected_obj=obj
+            proposal.action.chooseRelated=None
+            if session.clarification:
+                page = session.clarification.page
+            session.clarification = None
+            session.failed_request = session.failed_plan = None
+            session.attempting_plan = PlannedQuery(proposal, question, bound_target=obj, page=page)
             result.update(answerLanguage=options.language,responseStyle=options.style)
         else:
             dialogue=DIALOGUE.get(body.message.strip().casefold().rstrip('!?！？。.,，;；').strip())
             if dialogue:
-                session.pending = None
                 result.update(status='answer',summary=text(options.language,dialogue)[:self.config.chat_reply_chars])
                 return result
             clarification = session.clarification
             prepared = await plan(model, body.message, page, session.current, language=options.language,
                                   pending=clarification, last=session.last_query,
-                                  failed_request=session.failed_request, failed_plan=session.failed_plan)
-            if prepared is None:
-                if model.last_failure not in (None, 'ValidationError'):
-                    raise Failure(503, 'model_unavailable', '本次查询暂时无法规划，请重试本次查询。')
-                association = association_intent(question)
-                prompt = _missing_target_prompt(question, page, session)
-                if not prompt and association and association.clarification:
-                    prompt = association.clarification
-                summary = text(options.language, prompt or 'plan_unverified')
-                result.update(status='clarification',summary=summary)
+                                  failed_request=session.failed_request, failed_plan=session.failed_plan,
+                                  failed_draft=session.failed_draft)
+            if isinstance(prepared, PendingClarification):
+                session.pending = session.pending_page = None
+                session.clarification = prepared
+                if prepared.plan and prepared.plan.continuation == 'new':
+                    session.failed_request = session.failed_plan = None
+                summary = text(options.language, _target_prompt(prepared.target) if prepared.target else 'target')
+                if prepared.missing == 'record':
+                    summary = ('Which record ID should I read in the new experiment?' if options.language == 'en'
+                               else '要查新实验里的哪条记录？请提供记录编号。')
+                elif prepared.revision_base:
+                    summary = ('Which condition should I remove? Specify the field or the upper or lower bound.'
+                               if options.language == 'en' else '你想去掉哪条条件？请指出字段或上、下限。')
+                if prepared.previous and prepared.page:
+                    _offer(result, session, prepared.question, 'overview', [prepared.page, prepared.previous],
+                           page_or_previous=True)
+                    session.pending.plan = prepared.plan
+                    summary = text(options.language, 'target_page_or_previous', page_id=prepared.page['id'],
+                                   previous_id=prepared.previous['id'])
+                result.update(status='clarification', summary=summary)
                 return result
             proposal, question = prepared.plan, prepared.question
-            session.attempting_plan = prepared
-            if proposal.basis == 'failed' and session.failed_request is not None:
-                original_page = session.failed_request.pageObject
-                page = original_page.model_dump() if original_page is not None else None
+            if prepared.display_limited:
+                result['notices'].append(dict(code='display_limited', text=text(options.language, 'display_limited')))
+            page, selected_obj = prepared.page, prepared.bound_target
             requested_fields = prepared.requested_fields
-            if clarification and proposal.continuation == 'clarification':
-                page = (page or clarification.page) if clarification.missing == 'target' else clarification.page
             if not (isinstance(proposal.action, DialogueAction) and proposal.action.tool=='conversation'):
+                session.attempting_plan = prepared
+                session.failed_request = session.failed_plan = None
                 session.pending = None
                 session.pending_page = None
                 session.clarification = None
-            if isinstance(proposal.action, ObjectAction):
-                deciding = body.message if proposal.continuation == 'revision' else question
-                wording = QUOTED_NAME.sub(' ', without_format_examples(deciding))
-                target = proposal.action.target
-                relative = (target.mode == 'reference' or proposal.continuation == 'revision')
-                if ((target.reference == 'demonstrative' or (relative and _UNQUALIFIED_OBJECT.search(wording)))
-                        and _competing_objects(deciding, proposal.action.target.type, page, session.current)):
-                    _ask_which_object(result, session, page, deciding, proposal)
-                    return result
         action=proposal.action
         columns=proposal.presentation.columns
-        result['display']=dict(format=proposal.presentation.format,columns=columns,
+        result['display']=dict(format=proposal.presentation.format,columns=columns,sourcePlacement=proposal.presentation.sourcePlacement,
             unavailableColumns=[c for c in columns if c not in SUPPORTED_COLUMNS.get(action.tool,set(columns))],columnIssues=[])
         if isinstance(action,DialogueAction):
             if action.tool == 'unsupported':
@@ -261,9 +273,6 @@ class Assistant:
             if action.tool == 'clarification':
                 result.update(status='clarification', summary=text(options.language, 'target'))
                 missing = action.missingSlot or ('target' if action.missingTarget else None)
-                if missing == 'target' and _competing_objects(question, action.missingTarget, page, session.current):
-                    _ask_which_object(result, session, page, question)
-                    return result
                 if missing:
                     session.clarification = PendingClarification(question[:2000], missing, action.missingTarget, page)
                 if missing == 'target':
@@ -271,7 +280,8 @@ class Assistant:
                 elif missing == 'result_kind':
                     prompt = 'association_grain'
                 elif missing == 'relationship':
-                    prompt = 'association_scope'
+                    prompt = ('association_context_measurements' if action.reason == 'association_context_measurements'
+                              else 'association_scope')
                 elif missing in ('condition', 'unit'):
                     prompt = None if action.reason else ('condition_unit' if missing == 'unit' else 'condition_required')
                 else:
@@ -284,7 +294,6 @@ class Assistant:
                 elif action.reason:
                     result['summary'] = literal(action.reason[:self.config.chat_reply_chars])
             else:
-                session.pending = None
                 reason = action.reason if action.reason in ('greeting', 'thanks', 'help') else 'help'
                 result.update(status='answer', summary=text(options.language, reason))
             return result
@@ -331,7 +340,7 @@ class Assistant:
                 _remember_query(session, result, proposal, question)
             return result
         target=action.target
-        obj=selected_obj if selection else resolve_reference(target,page,session)
+        obj=selected_obj
         if target.mode=='name' and not selection:
             intent={'part_experiments':'part_experiments','experiment_method':'experiment_method','measurements':'measurements'}.get(action.tool,'overview')
             if target.match=='contains': intent='find'
@@ -344,10 +353,6 @@ class Assistant:
             if session.pending:
                 session.pending.plan=proposal
             if obj is None: return result
-        if obj is None:
-            result.update(status='clarification',summary=text(options.language,_target_prompt(target.type)))
-            session.clarification = PendingClarification(question[:2000], 'target', target.type, page, proposal)
-            return result
         if action.chooseRelated:
             await self._offer_related(gpcs,result,session,body.message,action.chooseRelated,obj)
             if session.pending: session.pending.plan=proposal

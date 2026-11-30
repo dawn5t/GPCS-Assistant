@@ -1,16 +1,26 @@
 """Plan one bounded read-only query and repair invalid proposals once."""
 import re
+from dataclasses import replace
 from time import perf_counter
+from typing import Literal
 from assistant.application.Conversation import PendingClarification
+from assistant.application.Query import MAX_SEARCH_CONDITIONS
+from assistant.application.Reply import text
 from assistant.contracts.Contracts import Query
 from assistant.application.agent.AssociationIntent import association_intent, association_errors, quoted_relationship_kinds
-from assistant.application.Query import DialogueAction, ObjectAction, PlannedQuery, QueryPlan, SearchAction, Target
-from assistant.application.agent.ConditionFields import FIELD_ALIASES, check_conditions, normalize_condition_fields
+from assistant.application.Query import PlanUnverified, UnverifiedDraft, DialogueAction, ObjectAction, PlannedQuery, QueryPlan, SearchAction, Target
+from assistant.application.agent.ConditionFields import (
+    FIELD_ALIASES, UNSPECIFIED_REMOVAL, ambiguous_condition_value, check_conditions, condition_mentions, normalize_condition_fields,
+    requested_removals, standalone_bound,
+)
 from assistant.application.agent.Followups import remove_search_echoes, revise_query
 from assistant.application.agent.QueryIntent import (
-    ENTITY, ID_WIDTH, QUOTED_NAME, entity_kind, explicit_context_scope, numbered_mentions, short_context_scope, typed_reference, without_format_examples,
+    ENTITY, ID_WIDTH, QUOTED_NAME, entity_kind, explicit_context_scope, has_named_target, numbered_mentions,
+    short_context_scope, typed_reference, without_format_examples,
 )
-from assistant.application.agent.Validation import identifies_successful_task, normalize_hosts, validate_plan
+from assistant.application.agent.Validation import identifies_successful_task, normalize_hosts, resolve_reference, validate_plan
+from assistant.application.agent.PlanRepair import ActionCorrection, Correction, merge_correction
+from assistant.contracts.Failure import Failure
 from assistant.application.query.Fields import FIELDS
 
 INSTRUCTION = """
@@ -18,12 +28,12 @@ Interpret the original GPCS question into the supplied typed QueryPlan. Return o
 When failedRequest exists, an unqualified retry or change refers to that failed task: set basis="failed", continuation="revision". To explicitly return to the previous successful query, set basis="last". A wholly new task uses continuation="new" and no basis.
 For a revision changing only an object use the newly stated explicit ID/name as target and cite it under action.target. To delete a filter use removeConditions with its canonical field name and quote the removal request as action.removeConditions[index]. Keep other filters by omission.
 For record lookup, bind the complete literal (including separators) in a target requirement at action.recordId even if the user omitted the noun "record". Ignore IDs in format examples.
-Bind each requirement to its exact phrase in the current message or the retained question (source=current or context). If the same phrase has distinct uses, give its zero-based character offset start in that source. During review reconstruct the requirements from the original message first; then return the complete corrected plan with any remaining gaps in unresolvedRequirements.
+Bind each requirement to its exact phrase in the current message or the retained question (source=current or context). If the same phrase has distinct uses, give its zero-based character offset start in that source.
 Use continuation="new" for a new request. A new request can still refer to a previous object when explicitly asked.
 Use continuation="clarification" only when the new message fills the pending clarification. Interpret the pending question and the new reply together. Keep its conditions, result range and output requirements. If the user changes topic, use "new".
 Use continuation="revision" to edit the last executed query, only if lastQuery exists. Keep its tool. For an object revision use target.reference="previous". For experiment_search supply only newly stated hosts or conditions, not unchanged filters. Copy newly supplied values verbatim. A change of a value keeps its previous comparison, unit and scope unless you cite explicit changes in the corresponding requirements. For new formatting or columns bind the request to presentation or its specific field. The server retains earlier settings that were not changed.
 After a verified host-and-medium search, "培养基换成新值，其他不变" revises only the Medium value. After a part question waiting for result_kind, "实验清单" completes that part's query, even if another part was retrieved previously.
-When validationErrors are provided, first read the original question independently for its target, all filter pairs, comparisons, scopes and presentation. Check for omitted requirements, then repair previousPlan while retaining its valid parameters. Output the complete corrected plan.
+Use sourcePlacement=afterTable when sources are requested below or after the table. Set columns to the requested data columns in their original order. For a schema error, re-read the original request and return a valid first proposal.
 answerLanguage is resolved by the server; preserve it and do not infer a replacement from question language.
 Separate presentation requirements (table, IDs, names, sources, language) from database target and filters.
 Use reference mode for current/this page, previous for the previously queried object. Explicit typed IDs override page context.
@@ -76,6 +86,8 @@ _KEEP_FILTERS = re.compile(
 )
 
 _REPLY_PUNCTUATION = ' \t\r\n.。，、?!？！'
+_AFTER_TABLE = re.compile(r'(?:来源|出处|链接)\s*(?:放|列|写|附|置)?(?:在|于|到)?\s*表(?:格)?(?:的)?(?:后|下)|(?:sources?|links?|references?)\s+(?:go\s+)?(?:after|below|beneath|under)\s+(?:the\s+)?table', re.I)
+_ID_NAME_COLUMNS = re.compile(r'(?:给|列出|显示|只列|只要)\s*(?:实验)?(?:编号|ID)\s*(?:和|、|及)\s*(?:实验)?名称(?=[，,。；;]|$)', re.I)
 _EXPERIMENT_COLUMNS = {'名字':'name', '名称':'name', 'name':'name', 'names':'name',
                        '编号':'experimentId', 'id':'experimentId', 'ids':'experimentId',
                        '来源':'source', '链接':'source', 'source':'source', 'sources':'source', 'links':'source'}
@@ -92,7 +104,9 @@ def _only_supplies_target(message: str, target: Target, pending: PendingClarific
         digits = reply.translate(ID_WIDTH)
         if digits.isascii() and digits.isdecimal() and digits.lstrip('0') == target.id:
             return True
-        return any(item.type == target.type and item.id == target.id and match.span() == (0, len(reply))
+        return any(item.type == target.type and item.id == target.id
+                   and re.fullmatch(r'(?:在|属于|in(?:\s+the)?)?', reply[:match.start()].strip(), re.I)
+                   and reply[match.end():].strip() in ('', '里', '中', '里面')
                    for item, match in numbered_mentions(reply))
     if target.mode == 'name':
         if reply == target.value:
@@ -108,12 +122,76 @@ def _only_supplies_target(message: str, target: Target, pending: PendingClarific
 async def plan(model, message, current, previous=None, *, language=None,
                pending: PendingClarification | None = None,
                last: PlannedQuery | None = None, failed_request: Query | None = None,
-               failed_plan: PlannedQuery | None = None) -> PlannedQuery | None:
+               failed_plan: PlannedQuery | None = None,
+               selected_scope: Literal['page','previous'] | None = None,
+               failed_draft: UnverifiedDraft | None = None) -> PlannedQuery | PendingClarification:
+    if pending and pending.revision_base and standalone_bound(message):
+        base = pending.revision_base
+        question = pending.question + '\n' + message
+        removed = requested_removals(question, base.plan.action)
+        if len(removed) == 1:
+            field = base.plan.action.conditions[next(iter(removed))].field
+            change = QueryPlan(continuation='revision', action=SearchAction(tool='experiment_search', removeConditions=[field]))
+            return revise_query(base, change, question, ())
+    prepared = await _propose(model, message, current, previous, language=language, pending=pending,
+                              last=last, failed_request=failed_request, failed_plan=failed_plan,
+                              selected_scope=selected_scope, failed_draft=failed_draft)
+    if selected_scope:
+        return replace(prepared, page=current, bound_target=current if selected_scope == 'page' else previous)
+    if isinstance(prepared, PendingClarification):
+        return prepared
+    proposal = prepared.plan
+    action = proposal.action
+    page = current
+    if proposal.basis == 'failed' and failed_request:
+        page = failed_request.pageObject.model_dump() if failed_request.pageObject else None
+        if (failed_plan and failed_plan.bound_target and isinstance(action, ObjectAction)
+                and isinstance(failed_plan.plan.action, ObjectAction) and action.target == failed_plan.plan.action.target
+                and not numbered_mentions(message) and not has_named_target(message) and not explicit_context_scope(message)):
+            return replace(prepared, page=failed_plan.page, bound_target=failed_plan.bound_target)
+    elif pending and proposal.continuation == 'clarification':
+        page = (current or pending.page) if pending.missing == 'target' else pending.page
+    target = action.target if isinstance(action, ObjectAction) else None
+    missing_target = (isinstance(action, DialogueAction) and action.tool == 'clarification'
+                      and (action.missingSlot == 'target' or (not action.missingSlot and action.missingTarget)))
+    if not target and not missing_target:
+        return replace(prepared, page=page)
+    kind = target.type if target else action.missingTarget
+    deciding = message if proposal.continuation == 'revision' else prepared.question
+    wording = QUOTED_NAME.sub(' ', without_format_examples(deciding))
+    relative = bool(target and (target.mode == 'reference' or proposal.continuation == 'revision'))
+    ambiguous = (page and previous and page['type'] == previous['type'] and page['id'] != previous['id']
+                 and kind in (None, page['type']) and not numbered_mentions(deciding)
+                 and not has_named_target(deciding) and explicit_context_scope(deciding) is None
+                 and (missing_target or target.reference == 'demonstrative'
+                      or (relative and re.search(r'它|这(?:个|项)|那(?:个|项)|\b(?:it|this|that)\b', wording, re.I))))
+    if ambiguous:
+        return PendingClarification(deciding, 'target', page['type'], page, proposal if target else None, previous)
+    if missing_target:
+        return PendingClarification(prepared.question, 'target', kind, page)
+    obj = resolve_reference(target, page, previous)
+    if target.mode != 'name' and obj is None:
+        return PendingClarification(prepared.question, 'target', kind, page, proposal)
+    return replace(prepared, page=page, bound_target=obj)
+
+
+async def _propose(model, message, current, previous=None, *, language=None,
+               pending: PendingClarification | None = None,
+               last: PlannedQuery | None = None, failed_request: Query | None = None,
+               failed_plan: PlannedQuery | None = None,
+               selected_scope: Literal['page','previous'] | None = None,
+               failed_draft: UnverifiedDraft | None = None) -> PlannedQuery | PendingClarification:
     payload={'message':message,'pageObject':current,'previousObject':previous,'answerLanguage':language,
              'publicFields':{kind:['ID','name',*fields] for kind,fields in FIELDS.items()}}
+    if selected_scope:
+        selected = current if selected_scope == 'page' else previous
+        payload['confirmedSelection'] = {'scope':selected_scope, 'type':selected['type'], 'id':selected['id']}
     if pending:
         payload['pendingClarification'] = dict(question=pending.question, missingSlot=pending.missing,
                                                target=pending.target, pageObject=pending.page)
+        if pending.plan is not None:
+            payload['pendingClarification']['verified'] = pending.plan.model_dump(include={
+                'action', 'presentation', 'requirements'})
     if last:
         payload['lastQuery'] = last.plan.model_dump(include={'action', 'presentation'})
     if failed_request is not None:
@@ -121,24 +199,97 @@ async def plan(model, message, current, previous=None, *, language=None,
         if failed_plan:
             payload['failedRequest']['plan'] = failed_plan.plan.model_dump(include={'action','presentation'})
     earlier_scope = None
-    for attempt in range(2):
+    allowed: set[str] = set()
+    repair_draft = None
+    verified_data = None
+    saved_draft = None
+    if failed_draft is not None and failed_request is not None:
+        payload['failedRequest']['draft'] = failed_draft.proposal.model_dump(exclude_defaults=True)
+        payload['failedRequest']['unverifiedFields'] = failed_draft.allowed
+        original_page = failed_request.pageObject.model_dump() if failed_request.pageObject else None
+        if failed_request.message == message and original_page == current:
+            saved_draft = failed_draft
+            repair_draft = saved_draft.proposal
+            allowed.update(saved_draft.allowed)
+            sources = {'current': message}
+            if saved_draft.question.endswith('\n' + message):
+                sources['context'] = saved_draft.question[:-len(message)-1]
+            payload.update(validationErrors=saved_draft.issues, allowed=sorted(allowed), repair=True,
+                           previousPlan=repair_draft.model_dump())
+    for attempt in range(int(saved_draft is not None), 2):
         remaining=model.deadline-perf_counter()-model.config.gpcs_timeout-model.config.response_reserve_seconds
-        if remaining<=0: return None
+        if remaining<=0:
+            raise Failure(504, 'query_timeout', '本轮查询规划超时。')
         limit=model.config.local_model_plan_tokens if model.config.model_provider=='local' else None
-        proposal=await model.structured(INSTRUCTION,payload,QueryPlan,max_output_tokens=limit,
-                                       timeout_seconds=min(model.config.model_timeout,remaining))
+        if repair_draft is not None:
+            correction = await model.structured(
+                'Review the specified differences against the original wording. Return only changes for allowed fields. '
+                'Quote the exact evidence and its turn. Use set for an existing field, append with its next index for a new filter. '
+                'Keep the draft intact elsewhere. If it already meets the checks, return empty changes.',
+                payload, ActionCorrection if 'action' in allowed else Correction,
+                max_output_tokens=limit, timeout_seconds=min(model.config.model_timeout, remaining))
+            if correction is None:
+                if verified_data is not None:
+                    return verified_data
+                if model.last_failure not in ('ValidationError', None):
+                    raise Failure(503, 'model_unavailable', '本次查询暂时无法规划，请重试本次查询。')
+                raise PlanUnverified(saved_draft)
+            try:
+                proposal = merge_correction(repair_draft, correction, allowed, sources)
+            except ValueError:
+                if verified_data is not None:
+                    return verified_data
+                raise PlanUnverified(saved_draft) from None
+        else:
+            proposal=await model.structured(INSTRUCTION,payload,QueryPlan,max_output_tokens=limit,
+                                           timeout_seconds=min(model.config.model_timeout,remaining))
         if proposal is None:
-            if model.last_failure!='ValidationError': return None
+            if model.last_failure!='ValidationError':
+                raise Failure(503, 'model_unavailable', '本次查询暂时无法规划，请重试本次查询。')
             errors=model.validation_errors or ['Response did not match the typed JSON schema.']
         else:
             question = message
             errors = []
+            if selected_scope:
+                action = proposal.action
+                if (not isinstance(action, ObjectAction) or action.target.type != selected['type']
+                        or not ((action.target.mode == 'id' and action.target.id == selected['id'])
+                                or action.target.reference in (selected_scope, 'demonstrative'))):
+                    errors.append('Use the selected object and reconstruct the operation in the original message.')
+                else:
+                    action.target = Target(type=selected['type'], mode='reference', reference=selected_scope)
+                    proposal.continuation = 'new'
             prior = None
             base = last
             unit_reply = None
             # An edit of the previous result is still bound to its task when the
             # model labels the turn "new". This also applies after a failed read.
             edit_base = failed_plan if failed_request is not None else last
+            if (pending and pending.missing == 'result_kind' and isinstance(proposal.action, ObjectAction)
+                    and proposal.action.tool == 'part_experiments'
+                    and message.strip(' 。.!?').casefold() in ('实验清单', '实验列表', 'experiment list', 'list of experiments')):
+                identities = {ref.id for ref, _ in numbered_mentions(pending.question) if ref.type == 'part'}
+                if len(identities) == 1:
+                    proposal.continuation = 'clarification'
+                    proposal.action.target = Target(type='part', mode='id', id=identities.pop())
+            if pending and pending.missing == 'condition' and ambiguous_condition_value(pending.question, message):
+                reason = ('Which field does this value belong to?' if language == 'en' else '这个值对应哪个条件字段？')
+                waiting = QueryPlan(action=DialogueAction(tool='clarification', missingSlot='condition', reason=reason))
+                return PlannedQuery(waiting, pending.question + '\n' + message)
+            if (edit_base and isinstance(edit_base.plan.action, ObjectAction)
+                    and edit_base.plan.action.tool == 'record_measurements' and proposal.continuation == 'revision'
+                    and isinstance(proposal.action, ObjectAction) and proposal.action.tool == 'record_measurements'):
+                target = proposal.action.target
+                if (target.mode == 'id' and target.type == 'experiment' and target != edit_base.plan.action.target
+                        and any(ref.type == target.type and ref.id == target.id for ref, _ in numbered_mentions(message))
+                        and (not proposal.action.recordId or proposal.action.recordId == edit_base.plan.action.recordId)
+                        and not re.search(r'记录|\brecord\b', without_format_examples(message), re.I)
+                        and (not proposal.action.recordId or proposal.action.recordId not in message)):
+                    retained = edit_base.plan.model_copy(deep=True)
+                    retained.action.target = target
+                    retained.action.recordId = None
+                    retained.requirements = [item for item in proposal.requirements if item.path.startswith('action.target')]
+                    return PendingClarification(message, 'record', target.type, current, retained)
             # With an unresolved failure, "previous" cannot bind to the stale
             # success just because the model mislabeled a follow-up as new.
             if (failed_request is not None and not pending and proposal.continuation == 'new'
@@ -155,6 +306,9 @@ async def plan(model, message, current, previous=None, *, language=None,
                 proposal.continuation = 'revision'
             supplied_target = bool(pending and isinstance(proposal.action, ObjectAction)
                                    and _only_supplies_target(message, proposal.action.target, pending))
+            if (edit_base and isinstance(edit_base.plan.action, SearchAction) and len(edit_base.plan.action.conditions) > 1
+                    and UNSPECIFIED_REMOVAL.fullmatch(message.strip())):
+                return PendingClarification(message, 'condition', page=current, revision_base=edit_base)
             wording = QUOTED_NAME.sub(' ', without_format_examples(message))
             column_edit = _SINGLE_COLUMN.fullmatch(wording.strip(_REPLY_PUNCTUATION))
             if (column_edit and edit_base and isinstance(edit_base.plan.action, ObjectAction)
@@ -162,13 +316,15 @@ async def plan(model, message, current, previous=None, *, language=None,
                     and (proposal.presentation.columns != [_EXPERIMENT_COLUMNS[column_edit[1].casefold()]] or not any(
                         req.role == 'presentation' and (req.path in ('presentation', 'presentation.columns')
                         or req.path.startswith('presentation.columns[')) for req in proposal.requirements))):
+                allowed.add('presentation.columns')
                 errors.append('The user requested a single output column: ' + _EXPERIMENT_COLUMNS[column_edit[1].casefold()]
                               + '. Bind this display requirement to that column and preserve the verified query.')
             if (proposal.continuation == 'new' and not isinstance(proposal.action, DialogueAction)
                     and _KEEP_FILTERS.search(wording)):
+                allowed.add('continuation')
                 errors.append('The user explicitly keeps other parameters. Revise the verified query or ask for its missing context.')
-            if supplied_target and proposal.continuation != 'clarification':
-                errors.append('The reply only supplies the missing object. Complete pendingClarification with its original tool and parameters.')
+            if supplied_target:
+                proposal.continuation = 'clarification'
             if (pending and proposal.continuation == 'new' and isinstance(proposal.action, ObjectAction)
                     and proposal.action.target.mode == 'reference' and typed_reference(message) is None):
                 errors.append('Use the pending question for a short reply without a new object. Ask which question if ambiguous.')
@@ -179,22 +335,37 @@ async def plan(model, message, current, previous=None, *, language=None,
                     errors.append('A newly specified object is a new query, not an answer to this missing slot.')
                 else:
                     question = pending.question + '\n' + message
+                    if pending.missing == 'record' and pending.plan and isinstance(proposal.action, ObjectAction):
+                        retained = pending.plan.action
+                        proposal.action.target = retained.target
+                        proposal.presentation = pending.plan.presentation.model_copy(deep=True)
                     if pending.missing == 'unit':
                         unit_reply = message.strip(_REPLY_PUNCTUATION)
                     if pending.target and isinstance(proposal.action, ObjectAction) and proposal.action.target.type != pending.target:
                         errors.append('Resolve the missing object type from the pending question.')
                     if pending.plan is not None and isinstance(pending.plan.action, ObjectAction):
                         action = proposal.action
-                        if (not isinstance(action, ObjectAction) or action.tool != pending.plan.action.tool
-                                or action.recordId != pending.plan.action.recordId):
-                            errors.append('Keep the original pending tool and full record identifier.')
-                        elif supplied_target or short_context_scope(message):
-                            retained = pending.plan.action
-                            action.fields = retained.fields.copy()
-                            action.relationshipKinds = retained.relationshipKinds.copy()
-                            action.segment = retained.segment
-                            action.content = retained.content
+                        retained = pending.plan.action
+                        if supplied_target or (isinstance(action, ObjectAction) and short_context_scope(message)):
+                            # A standalone identity supplies only the missing target. Revalidate the
+                            # retained operation and its evidence together with the current identity.
+                            proposal.action = retained.model_copy(update={'target': action.target})
                             proposal.presentation = pending.plan.presentation.model_copy(deep=True)
+                            proposal.requirements = [
+                                item.model_copy(update={'source': 'context'})
+                                for item in pending.plan.requirements if not item.path.startswith('action.target')
+                            ] + [item for item in proposal.requirements if item.path.startswith('action.target')]
+                        elif (not isinstance(action, ObjectAction) or action.tool != retained.tool
+                              or (action.recordId != retained.recordId and not any(
+                                  item.path == 'action.recordId' and item.quote in message
+                                  and action.recordId and action.recordId in item.quote
+                                  for item in proposal.requirements))):
+                            errors.append('Keep the original pending tool and full record identifier, or ground a new record in this reply.')
+                    elif supplied_target and not any(item.quote in pending.question and item.role != 'presentation'
+                            and not item.path.startswith('action.target') for item in proposal.requirements):
+                        allowed.add('action')
+                        errors.append('Reconstruct the original operation using pendingClarification.question. '
+                                      'Bind its tool or requested parameter to the original wording before reading the supplied object.')
             elif proposal.continuation == 'revision':
                 reference = typed_reference(message)
                 selected_success = (failed_request is not None and last is not None
@@ -217,7 +388,8 @@ async def plan(model, message, current, previous=None, *, language=None,
                         prior = base.plan.action
                 elif failed_request is not None and not selected_success:
                     errors.append('An unqualified revision belongs to the failed task. Explicitly identify a return to the last successful task.')
-                elif pending and (reference is None or reference.reference != 'previous'):
+                elif (pending and not UNSPECIFIED_REMOVAL.fullmatch(pending.question.strip())
+                      and (reference is None or reference.reference != 'previous')):
                     errors.append('Complete the pending question first, or ask which question the user wants to change.')
                 elif last is None:
                     errors.append('There is no verified query to revise. Ask what should be queried.')
@@ -243,7 +415,12 @@ async def plan(model, message, current, previous=None, *, language=None,
                 # quotation can always be located exactly by the server.
                 if len(found) > 1 and requirement.start is not None:
                     found = [entry for entry in found if entry[1] == requirement.start]
-                if not found:
+                if (len(found) > 1 and requirement.start is None and isinstance(proposal.action, SearchAction)
+                        and requirement.role == 'filter' and re.fullmatch(r'action\.conditions\[\d+\](?:\.(?:field|value))?', requirement.path)):
+                    # The condition checker binds a field, operator and value
+                    # to the same clause, including repeated literal values.
+                    continue
+                if len(found) != 1:
                     errors.append('Quote the exact source phrase in its own turn.')
                 elif len(found) == 1:
                     requirement.source, requirement.start, requirement.quote = found[0]
@@ -252,24 +429,59 @@ async def plan(model, message, current, previous=None, *, language=None,
                         end = requirement.start + len(requirement.quote)
                         if source_text[requirement.start:end] != requirement.quote:
                             errors.append('Use the actual query for lookup evidence. A format example only specifies presentation.')
+            mentions = condition_mentions(question, proposal.action.conditions if isinstance(proposal.action, SearchAction) else [])
+            if (proposal.action.tool in ('experiment_search', 'clarification') and proposal.continuation == 'new'
+                    and len({(item.field, item.op, item.scope) for item in mentions}) > MAX_SEARCH_CONDITIONS):
+                request = DialogueAction(tool='clarification', missingSlot='condition', reason=text(language, 'conditions_limit'))
+                return PlannedQuery(QueryPlan(action=request), question)
             condition_errors, matched = check_conditions(
-                proposal, question, reviewed=attempt>0, unit_reply=unit_reply, current_message=message,
+                proposal, question, mentions, repair_fields=allowed, reviewed=attempt>0, unit_reply=unit_reply, current_message=message,
                 pending_question=pending.question if pending and pending.missing == 'condition' and proposal.continuation == 'clarification' else None,
                 previous=prior if isinstance(prior, SearchAction) else None)
             errors.extend(condition_errors)
             action = proposal.action
             intent = association_intent(question, assumed_part=isinstance(action, ObjectAction) and action.target.type=='part')
+            if intent and intent.clarification and isinstance(action, ObjectAction) and action.target.type == 'part':
+                request = DialogueAction(tool='clarification', reason=intent.clarification, missingSlot='relationship')
+                return PlannedQuery(QueryPlan(action=request), question)
             quoted_scope = quoted_relationship_kinds(proposal, question)
-            errors.extend(association_errors(proposal, intent, quoted_scope, reviewed=attempt>0,
-                                            prior=prior if isinstance(prior, ObjectAction) else None,
-                                            before_repair=earlier_scope))
-            errors.extend(validate_plan(proposal, question, previous_action=prior,
+            relation_errors = association_errors(proposal, intent, quoted_scope, reviewed=attempt>0,
+                                                prior=prior if isinstance(prior, ObjectAction) else None,
+                                                before_repair=earlier_scope)
+            errors.extend(relation_errors)
+            if isinstance(action, ObjectAction) and intent and intent.tool in ('part_experiments', 'measurements'):
+                if action.tool != intent.tool:
+                    allowed.update(('action.tool', 'presentation.columns'))
+                if intent.explicit_scope and set(action.relationshipKinds) != set(intent.kinds):
+                    allowed.add('action.relationshipKinds')
+                if relation_errors and not intent.explicit_scope:
+                    allowed.add('action.relationshipKinds')
+                if _ID_NAME_COLUMNS.search(question) and proposal.presentation.columns != ['experimentId', 'name']:
+                    allowed.add('presentation.columns')
+                    errors.append('Use exactly the two requested data columns: experimentId, name.')
+            if _AFTER_TABLE.search(without_format_examples(question)) and proposal.presentation.sourcePlacement != 'afterTable':
+                allowed.add('presentation.sourcePlacement')
+                errors.append('List the verified sources after the table.')
+            errors.extend(validate_plan(proposal, question, repair_fields=allowed, previous_action=prior,
                                         supplied_target=supplied_target and proposal.continuation=='clarification'))
+            if intent and intent.clarification:
+                allowed.add('clarification')
+            if pending and pending.missing in ('condition', 'unit'):
+                allowed.add('clarification')
+            if any('AND only' in e for e in condition_errors):
+                allowed.add('clarification')
             if attempt == 0 and quoted_scope and len(quoted_scope) == 1:
                 earlier_scope = quoted_scope
             if (prior is not None and isinstance(proposal.action, SearchAction)
                     and (proposal.action.conditions or proposal.action.hosts) and attempt == 0):
                 errors.append('Independently verify the requested changes and preserve all other verified filters.')
+            if (errors and prior is None and not isinstance(action, DialogueAction) and
+                    all(error in ('Use exactly the two requested data columns: experimentId, name.',
+                                  'List the verified sources after the table.') for error in errors)):
+                fallback = proposal.model_copy(deep=True)
+                normalize_hosts(fallback, without_format_examples(question))
+                fields = tuple(normalize_condition_fields(fallback, matched))
+                verified_data = PlannedQuery(fallback, question, fields, display_limited=True)
             if not errors:
                 query_wording = without_format_examples(question)
                 normalize_hosts(proposal,query_wording)
@@ -287,5 +499,13 @@ async def plan(model, message, current, previous=None, *, language=None,
                     return revised
                 except ValueError as exc:
                     errors.append(str(exc))
-        payload={**payload,'validationErrors':errors,'previousPlan':proposal.model_dump() if proposal is not None else None}
-    return None
+        if attempt and repair_draft is not None:
+            if verified_data is not None:
+                return verified_data
+            raise PlanUnverified(saved_draft)
+        if proposal is not None:
+            repair_draft = proposal
+            saved_draft = UnverifiedDraft(proposal, question, tuple(sorted(allowed)), tuple(errors))
+        payload={**payload,'validationErrors':errors,'previousPlan':proposal.model_dump() if proposal is not None else None,
+                 'allowed':sorted(allowed), 'repair':repair_draft is not None}
+    raise PlanUnverified(saved_draft)

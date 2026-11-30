@@ -1,7 +1,7 @@
 """HTTP entry points; trusted scope never comes from browser headers."""
 import logging
 from time import perf_counter
-from uuid import uuid4
+from uuid import UUID, uuid4
 from fastapi import Request, Query as QueryParam
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -19,6 +19,14 @@ from typing import Literal
 logger = logging.getLogger('uvicorn.error')
 
 
+def diagnostic_query_id(value: str) -> str:
+    # Non-browser clients may use arbitrary text as a valid request ID.
+    try:
+        return str(UUID(value))
+    except ValueError:
+        return '-'
+
+
 def register_routes(app, config, assistant, conversations, history, *, gpcs_transport=None):
     @app.middleware('http')
     async def envelope(request, call_next):
@@ -26,7 +34,8 @@ def register_routes(app, config, assistant, conversations, history, *, gpcs_tran
         response = await call_next(request)
         response.headers['X-Request-ID'] = request_id
         response.headers['Cache-Control'] = 'no-store'
-        logger.info('request_completed request_id=%s status=%s duration_ms=%.3f', request_id, response.status_code, (perf_counter()-started)*1000)
+        logger.info('request_completed request_id=%s status=%s duration_ms=%.3f%s', request_id, response.status_code,
+                    (perf_counter()-started)*1000, getattr(request.state, 'query_diagnostic', ''))
         return response
 
     @app.exception_handler(RequestValidationError)
@@ -39,6 +48,8 @@ def register_routes(app, config, assistant, conversations, history, *, gpcs_tran
     @app.get('/assistant/capabilities')
     async def get_capabilities(request: Request, locale: Literal['zh', 'en'] = 'zh'):
         state = capabilities(config)
+        query_id = diagnostic_query_id(request.headers.get('X-Assistant-Request-ID', ''))
+        probe_error = '-'
         if state.scopeKey is None and locale == 'en':
             state.scopeLabel = 'Readable scope not confirmed'
         if state.available:
@@ -47,12 +58,15 @@ def register_routes(app, config, assistant, conversations, history, *, gpcs_tran
                 await GPCS(config, gpcs_transport, assistant.gpcs_semaphore).probe()
                 conversations.verify_authorization(epoch)
             except Failure as exc:
+                probe_error = exc.code
                 if exc.status in (401, 403):
                     conversations.revoke_all()
+                    request.state.query_diagnostic = f' stage=preflight query_id={query_id} available=False reason={exc.code} probe_error={probe_error}'
                     return JSONResponse(status_code=exc.status, content={'requestId':None,'code':exc.code,'message':error_message(exc.code, exc.message, locale)})
                 state.available = False
                 state.recordTypes = []
                 state.reasonCode = 'gpcs_unavailable'
+        request.state.query_diagnostic = f' stage=preflight query_id={query_id} available={state.available} reason={state.reasonCode or "-"} probe_error={probe_error}'
         response = JSONResponse(state.model_dump())
         owner = request.cookies.get('gpcs_assistant_browser') or str(uuid4())
         response.set_cookie('gpcs_assistant_browser', owner, max_age=365 * 24 * 60 * 60,
@@ -122,6 +136,8 @@ def register_routes(app, config, assistant, conversations, history, *, gpcs_tran
 
     @app.post('/assistant/query', response_model=Answer)
     async def query(body: Query, request: Request):
+        query_id = diagnostic_query_id(body.requestId)
+        request.state.query_diagnostic = f' stage=query query_id={query_id}'
         language = conversations.reply_language(request.cookies.get('gpcs_assistant_browser'), body)
         try:
             authorize(config, body.scopeKey)
@@ -150,6 +166,7 @@ def register_routes(app, config, assistant, conversations, history, *, gpcs_tran
         except Failure as exc:
             if exc.status in (401,403):
                 conversations.revoke_all()
+            request.state.query_diagnostic += f' reason={exc.code}'
             content = {'requestId':body.requestId,'code':exc.code,'message':error_message(exc.code, exc.message, language)}
             if exc.retry_conversation is not None:
                 content.update(retryable=True, conversationId=exc.retry_conversation)

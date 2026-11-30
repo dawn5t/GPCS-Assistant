@@ -4,7 +4,7 @@ from typing import TypeVar
 
 from assistant.application.Query import Condition, Host
 from assistant.application.Query import CatalogAction, MethodAction, ObjectAction, PlannedQuery, QueryPlan, SearchAction
-from assistant.application.agent.ConditionFields import condition_change_evidence
+from assistant.application.agent.ConditionFields import bound_ops, condition_change_evidence, requested_removals
 from assistant.application.agent.Validation import SPECIES_ALIASES, host_change_operands, host_label_in
 
 
@@ -58,12 +58,11 @@ def revise_query(previous: PlannedQuery, change: QueryPlan, message: str,
     action = original.model_copy(deep=True)
     fields = list(previous.requested_fields)
     if isinstance(action, SearchAction) and isinstance(update, SearchAction):
-        action.removeConditions = update.removeConditions.copy()
-        for field in update.removeConditions:
-            matches = [i for i, item in enumerate(action.conditions) if item.field.casefold() == field.casefold()]
-            if len(matches) != 1 or any(item.field.casefold() == field.casefold() for item in update.conditions):
+        # Removal evidence has already been bound to indices in the unmodified query.
+        action.removeConditions = []
+        for index in sorted(requested_removals(message, original), reverse=True):
+            if any(item.field.casefold() == original.conditions[index].field.casefold() for item in update.conditions):
                 raise ValueError('Select one existing condition to remove, without replacing the same condition.')
-            index = matches[0]
             del action.conditions[index]
             del fields[index]
         if update.hosts:
@@ -87,6 +86,11 @@ def revise_query(previous: PlannedQuery, change: QueryPlan, message: str,
                        if prior.field.casefold() == condition.field.casefold()]
             if len(indexes) > 1:
                 indexes = [index for index in indexes if action.conditions[index].scope == condition.scope]
+                if len(indexes) > 1:
+                    operands = [item.quote for item in change.requirements if item.role == 'filter' and
+                                item.path in (f'action.conditions[{i}]', f'action.conditions[{i}].value')]
+                    ops = bound_ops(' '.join(operands))
+                    indexes = [index for index in indexes if action.conditions[index].op in ops]
                 if len(indexes) != 1:
                     raise ValueError('Specify which condition scope to change.')
             if not indexes:

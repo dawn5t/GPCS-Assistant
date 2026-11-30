@@ -41,6 +41,7 @@ def reply_options(message: str, locale: Language | None = None) -> ReplyOptions:
 
 
 MESSAGES: dict[str, tuple[str, str]] = {
+    'display_limited': ('已按核实的范围查询，部分列或来源布局未能按要求显示。', 'The verified results are shown. Some columns or source placement could not be formatted as requested.'),
     'greeting': ('你好！你可以直接发 GPCS 元件或实验的名称、编号，查询概览、关联实验和测量数据。', 'Hello! Give me a GPCS part or experiment name or ID to query its overview, associated experiments or measurements.'),
     'thanks': ('不客气！需要时可以继续询问 GPCS 中的元件、实验和测量数据。', 'You are welcome! You can ask about GPCS parts, experiments and measurements.'),
     'help': ('我是 GPCS 科研助手，可以按名称或编号检索元件、实验和测量数据，并整理已核实的查询结果。', 'I am the GPCS research assistant. I can look up parts, experiments and measurements by name or ID and organize verified results.'),
@@ -165,6 +166,7 @@ def text(language: Language, key: str, **values: object) -> str:
 
 
 ERRORS: dict[str, str] = {
+    'plan_unverified': 'The query requirements could not be verified. No query was run. Retry or revise your question.',
     'invalid_request': 'The request fields are invalid.',
     'scope_changed': 'The readable scope has changed. Refresh and ask again.',
     'scope_unresolved': 'The server has not confirmed the readable scope.',

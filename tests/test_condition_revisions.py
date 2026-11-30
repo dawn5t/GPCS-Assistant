@@ -1,3 +1,4 @@
+from QueryErrors import expect_plan_unverified
 import json
 
 import httpx
@@ -38,8 +39,10 @@ def test_remove_only_the_named_filter(removed, valid):
         client.get('/assistant/capabilities')
         first = ask(client, 'initial', initial)
         assert first['status'] == 'empty', first['summary']
-        answer = ask(client, 'revise', change, first)
-        assert (answer['status'] == 'empty') is valid
+        if valid:
+            assert ask(client, 'revise', change, first)['status'] == 'empty'
+        else:
+            expect_plan_unverified(client, 'revise', change, first)
         assert calls == ([['Medium', 'Condition'], ['Condition']] if valid else [['Medium', 'Condition']])
 
 
@@ -50,8 +53,7 @@ def test_value_evidence_must_point_to_the_real_filter_occurrence():
     calls = []
     with scenario_client({message: proposal}, catalog(calls)) as client:
         client.get('/assistant/capabilities')
-        answer = ask(client, 'example', message)
-        assert answer['status'] == 'clarification'
+        expect_plan_unverified(client, 'example', message)
     assert calls == []
 
 
@@ -60,11 +62,20 @@ def test_bare_value_cannot_choose_between_two_unfilled_fields():
     reply = '就 LB。'
     proposal = search([('Medium', 'LB')])
     proposal['continuation'] = 'clarification'
+    complete = '培养基为 LB，记录温度等于 37 °C。'
+    both = search([('Medium', 'LB'), ('Temperature', 37)])
+    both['continuation'] = 'clarification'
+    both['action']['conditions'][1]['unit'] = 'C'
+    both['requirements'][1]['quote'] = '37 °C'
     calls = []
     with scenario_client({initial: {'action': {'tool': 'clarification', 'missingSlot': 'condition',
-                                              'reason': '筛选条件的值是什么？'}}, reply: proposal}, catalog(calls)) as client:
+                                              'reason': '筛选条件的值是什么？'}}, reply: proposal,
+                          complete:both}, catalog(calls)) as client:
         client.get('/assistant/capabilities')
         pending = ask(client, 'initial', initial)
         assert pending['status'] == 'clarification'
-        assert ask(client, 'answer', reply, pending)['status'] == 'clarification'
-    assert calls == []
+        clarify = ask(client, 'answer', reply, pending)
+        assert clarify['status'] == 'clarification' and calls == []
+        done = ask(client, 'both-fields', complete, clarify)
+        assert done['status'] == 'empty'
+    assert calls == [['Medium','Temperature']]

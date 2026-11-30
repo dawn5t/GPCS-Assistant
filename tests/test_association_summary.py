@@ -1,3 +1,5 @@
+from QueryErrors import assert_plan_unverified
+from ModelReplies import model_content
 import json
 import pytest
 from assistant.infrastructure.History import History
@@ -31,7 +33,7 @@ def fixture(total=105, override=None, history_path=None, columns=None, kinds=Non
         p={'action':{'tool':'part_experiments','target':{'mode':'id','type':'part','id':'58'},'relationshipKinds':kinds or ['direct-records','context-records']},'presentation':{'columns':columns or ['experimentId','name','source']}}
         if proposals:
             p['action'].update(proposals[min(state['model_calls']-1, len(proposals)-1)])
-        return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps(p)},'finish_reason':'stop'}]})
+        return httpx.Response(200,json={'choices':[{'message':{'content':model_content(req, p)},'finish_reason':'stop'}]})
     config=Settings(_env_file=None,access_mode='shared',scope_confirmed=True,scope_key='fixture',gpcs_url='http://fixture',model_url='http://model/v1',model_name='fixture', **({'history_path':history_path} if history_path else {}))
     return TestClient(create_app(config,gpcs_transport=httpx.MockTransport(upstream),model_transport=httpx.MockTransport(model))),calls,state
 
@@ -134,11 +136,7 @@ def test_relation_repair_cannot_drop_restriction_or_change_explicit_part(repair)
         client.get('/assistant/capabilities')
         response = client.post('/assistant/query', json=dict(requestId='first', scopeKey='fixture',
             message='请列出元件 58 的直接关联实验编号和来源。当前页是元件 12。'))
-    assert response.status_code == 200, response.text
-    answer = response.json()
-    assert answer['status'] == 'clarification'
-    assert answer['sources'] == []
-    assert answer['appliedQuery'] is None
+    assert_plan_unverified(response, 'first')
     assert all(path == '/api/part/view' for path, _ in calls)
     assert state['model_calls'] == 2
 

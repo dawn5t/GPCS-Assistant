@@ -352,6 +352,8 @@ def test_sample_followup_keeps_selected_scope_when_model_names_same_experiment()
                     repairs.extend(payload['validationErrors'])
                     action['target']={'mode':'reference','type':'sample','reference':'previous'}
             content={'action':action}
+            if payload.get('repair'):
+                content={'changes':[{'operation':'set','field':'action.target','value':action['target'],'quote':'它'}]}
         return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps(content)}}]})
     with TestClient(create_app(configured(model_url='http://model/v1',model_name='fixture'),gpcs_transport=httpx.MockTransport(fixture),model_transport=httpx.MockTransport(model))) as client:
         one=ask(client).json()

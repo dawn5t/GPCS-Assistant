@@ -1,3 +1,5 @@
+from ModelReplies import model_content
+from QueryErrors import expect_plan_unverified
 from LegacyPlanning import association_identities
 import json
 import sqlite3
@@ -245,29 +247,40 @@ def test_candidate_visibility_must_be_verified_before_showing_any_match(failure)
 def test_model_fallback_requires_a_literal_complete_target(proposal, selected):
     def model(request):
         target = {'mode':'name','type':proposal['type'],'value':proposal['name']} if 'name' in proposal else {'mode':'id',**proposal}
-        content = json.dumps({'action': {'tool':'object_details','target':target}})
+        content = model_content(request, {'action': {'tool':'object_details','target':target}})
         return httpx.Response(200, json={'choices': [{'message': {'content': content}}]})
 
     config = configured(model_url='http://model/v1', model_name='fixture')
-    with TestClient(create_app(config, gpcs_transport=httpx.MockTransport(catalog_fixture),
+    def upstream(request):
+        if not selected:
+            assert request.url.path == '/api/part/view' and 'filter' not in request.url.params
+        return catalog_fixture(request)
+
+    with TestClient(create_app(config, gpcs_transport=httpx.MockTransport(upstream),
                                model_transport=httpx.MockTransport(model))) as client:
-        answer = ask(client, message='在库里可否帮我确认 BCD8 这条有没有公开的资料', pageObject=None).json()
-        assert answer['status'] == ('answer' if selected else 'clarification')
-        assert [source['entityId'] for source in answer['sources']] == (['32'] if selected else [])
+        question = '在库里可否帮我确认 BCD8 这条有没有公开的资料'
+        if selected:
+            answer = ask(client, message=question, pageObject=None).json()
+            assert answer['status'] == 'answer'
+            assert [source['entityId'] for source in answer['sources']] == ['32']
+        else:
+            expect_plan_unverified(client, 'r1', question, scope_key='fixture-v1')
 
 
 @pytest.mark.parametrize('name', ['BCD8 Variant', 'BCD8 in Mg1655'])
 def test_model_cannot_shorten_a_multiword_name(name):
     def model(request):
-        content = json.dumps({'action': {'tool':'object_details','target':{'mode':'name','type':'part','value':'BCD8'}}})
+        content = model_content(request, {'action': {'tool':'object_details','target':{'mode':'name','type':'part','value':'BCD8'}}})
         return httpx.Response(200, json={'choices': [{'message': {'content': content}}]})
 
     config = configured(model_url='http://model/v1', model_name='fixture')
-    with TestClient(create_app(config, gpcs_transport=httpx.MockTransport(catalog_fixture),
+    def upstream(request):
+        assert request.url.path == '/api/part/view' and 'filter' not in request.url.params
+        return catalog_fixture(request)
+
+    with TestClient(create_app(config, gpcs_transport=httpx.MockTransport(upstream),
                                model_transport=httpx.MockTransport(model))) as client:
-        answer = ask(client, message=f'在库里可否帮我确认 {name} 这条有没有公开的资料', pageObject=None).json()
-        assert answer['status'] == 'clarification'
-        assert not answer['sources']
+        expect_plan_unverified(client, 'r1', f'在库里可否帮我确认 {name} 这条有没有公开的资料', scope_key='fixture-v1')
 
 
 @pytest.mark.parametrize('removed', [False, True])
@@ -298,8 +311,11 @@ def test_retry_and_selection_refuse_changed_catalog_matches(removed):
 def test_model_can_supply_an_intent_without_replacing_a_typed_target():
     def model(request):
         data = json.loads(json.loads(request.content)['messages'][-1]['content'])
-        if 'message' in data:
-            content = {'action': {'tool':'part_experiments','target':{'mode':'id','type':'part','id':'1211' if 'validationErrors' not in data else '32'}}}
+        if data.get('repair'):
+            content = {'changes': [{'operation': 'set', 'field': 'action.target', 'quote': '元件编号32',
+                                    'value': {'mode': 'id', 'type': 'part', 'id': '32'}}]}
+        elif 'message' in data:
+            content = {'action': {'tool':'part_experiments','target':{'mode':'id','type':'part','id':'1211'}}}
         else:
             content = {'notes': ['Unverified design assertion'], 'sourceIds': ['experiment:7']}
         return httpx.Response(200, json={'choices': [{'message': {'content': json.dumps(content)}}]})
@@ -326,6 +342,7 @@ def test_archived_overview_and_pre_overview_answers_roundtrip(tmp_path):
         query, body = db.execute("SELECT query_json, answer_json FROM turns WHERE request_id='legacy'").fetchone()
         previous = json.loads(body)
         del previous['partOverview']
+        previous['display'].pop('sourcePlacement', None)
         archived = json.dumps(previous, ensure_ascii=False)
         size = len(query.encode('utf-8')) + len(archived.encode('utf-8'))
         db.execute("UPDATE turns SET answer_json=?, body_bytes=? WHERE request_id='legacy'", (archived, size))
@@ -337,7 +354,8 @@ def test_archived_overview_and_pre_overview_answers_roundtrip(tmp_path):
         history = response.json()
         assert history['resumable'] is False
         assert history['turns'][0]['answer'] == overview
-        assert history['turns'][1]['answer'] == {**previous, 'partOverview': None}
+        assert history['turns'][1]['answer'] == {
+            **previous, 'partOverview': None, 'display': {**previous['display'], 'sourcePlacement': 'default'}}
 
 
 def test_archived_strength_with_legacy_key_returns_selection_outcome(tmp_path):

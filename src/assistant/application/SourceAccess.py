@@ -27,7 +27,9 @@ async def verify_answers(gpcs, answers, page_objects, *, recheck_candidate_names
                 raise Failure(502,'upstream_invalid','候选实验身份缺失。')
             entities.add(key)
             strict.add(key)
-            if recheck_candidate_names and candidate.type!='sample': names[key]=candidate.name
+            if recheck_candidate_names and candidate.type != 'sample' and (
+                    candidate.referenceScope is None or candidate.name != candidate.id):
+                names[key] = candidate.name
     light = sorted([identity for kind,identity in entities-strict if kind=='experiment'], key=int)
     if recheck_candidate_names:
         for answer in answers:

@@ -184,7 +184,12 @@ def test_mixed_known_and_custom_conditions_are_all_sent(message, fields):
 
 
 def test_mixed_conditions_count_towards_shared_limit():
-    with TestClient(create_app(configured(),gpcs_transport=httpx.MockTransport(fixture))) as client:
+    def upstream(request):
+        assert request.url.path == '/api/part/view'
+        return fixture(request)
+
+    with TestClient(create_app(configured(),gpcs_transport=httpx.MockTransport(upstream))) as client:
         answer=ask(client,message='培养基是 YPD，温度是30 C，条件Antibiotic=Kan，条件Gain=80 的实验',pageObject=None).json()
         assert answer['status']=='clarification'
+        assert '三项' in answer['summary']
         assert answer['sources']==[]

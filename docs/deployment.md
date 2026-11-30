@@ -71,6 +71,8 @@ RAM 容量满时返回明确错误；闲置活动会话回收；分页未读完�
 
 ## 查询版本升级与回退
 
+查询接续版本与配套 Web 一起升级。升级前保留一致的 SQLite 历史副本，试运行使用独立副本。表后来源偏好保存为回答顶层的可选归档扩展，HTTP 返回在 `display.sourcePlacement`。上一版会忽略此偏好，仍可按原布局回读同一轮的列和来源。旧历史缺省沿用原布局。回退时切回配套 Web 与 Assistant，保留试运行期间产生的历史副本。
+
 关联汇总需要配套 `GET /part/{ID}/experiments`、`GET /experiment/summaries` 及带 associationSummaryStatus=ready 标记的关系索引。旧索引需在停写/备份后显式重建，GET不会补标记。索引503不代表旧服务；只有明确未注册路由才使用旧记录遍历。升级保留原始历史JSON，旧程序可能无法读取新证据描述，回退保留升级后历史独立副本。
 
 完整宿主/条件查询需要配套的 Core schema 2 关系索引和 API `GET /experiment/search`；方法标题与步骤正文搜索需要同版 API `GET /method/search`。Web 与 Assistant 同步使用支持实验续查、方法翻页、字段分段及校准预览的响应契约，发布时记录四个仓库的实际版本。接口与升级细节见 [Core 实验搜索](../../GPCS/docs/experiment-search.md)、[API 方法搜索](../../GPCS-API/docs/method-search.md)，源数据及协调文件的备份要求见 [Core 部署说明](../../GPCS/docs/deployment.md)。

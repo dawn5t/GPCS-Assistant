@@ -1,6 +1,7 @@
 """Local SQLite archive; each completed answer is one atomic, owner-scoped write."""
 from contextlib import closing
 from datetime import datetime, timezone
+import json
 import re
 import sqlite3
 
@@ -57,7 +58,12 @@ class History:
             raise
 
     def append(self, owner: str, body: Query, answer: Answer) -> None:
-        query_json, answer_json = body.model_dump_json(), answer.model_dump_json()
+        query_json = body.model_dump_json()
+        # Older archive readers accept answer extensions but strictly validate display.
+        stored = answer.model_dump(mode='json', exclude={'display': {'sourcePlacement'}})
+        if answer.display and answer.display.sourcePlacement != 'default':
+            stored['sourcePlacement'] = answer.display.sourcePlacement
+        answer_json = json.dumps(stored, ensure_ascii=False, separators=(',', ':'))
         size = len(query_json.encode('utf-8')) + len(answer_json.encode('utf-8'))
         timestamp = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
         try:
@@ -95,8 +101,12 @@ class History:
     @staticmethod
     def _turn(row: sqlite3.Row) -> HistoryTurn:
         query = Query.model_validate_json(row['query_json'])
+        stored = json.loads(row['answer_json'])
+        if isinstance(stored, dict) and 'sourcePlacement' in stored and isinstance(stored.get('display'), dict):
+            stored['display']['sourcePlacement'] = stored.pop('sourcePlacement')
+        answer = Answer.model_validate(stored)
         return HistoryTurn(sequence=row['sequence'], message=query.message, pageObject=query.pageObject,
-                           answer=Answer.model_validate_json(row['answer_json']))
+                           answer=answer)
 
     def list(self, owner: str, scope: str, offset: int) -> tuple[ConversationList, list[HistoryTurn]]:
         """Return page metadata and the first turns whose entities protect its titles."""
@@ -118,7 +128,7 @@ class History:
                 return (ConversationList(scopeKey=scope, items=items, total=total,
                                          hasMore=offset + len(items) < total),
                         [self._turn(row) for row in rows])
-        except (sqlite3.Error, OSError, ValidationError):
+        except (sqlite3.Error, OSError, ValidationError, json.JSONDecodeError):
             raise Failure(503, 'history_unavailable', '本地历史暂时无法读取。') from None
 
     @staticmethod
@@ -147,7 +157,7 @@ class History:
                     nextBefore=selected[0]['sequence'] if has_more else None)
                 first = db.execute('SELECT sequence, query_json, answer_json FROM turns WHERE conversation_id = ? AND sequence = 1', (cid,)).fetchone()
                 return detail, self._turn(first)
-        except (sqlite3.Error, OSError, ValidationError):
+        except (sqlite3.Error, OSError, ValidationError, json.JSONDecodeError):
             raise Failure(503, 'history_unavailable', '本地历史暂时无法读取。') from None
 
     def delete(self, owner: str, cid: str, scope: str) -> None:

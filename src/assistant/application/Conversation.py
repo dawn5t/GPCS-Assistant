@@ -3,25 +3,18 @@ import asyncio
 from copy import deepcopy
 from dataclasses import dataclass, field
 from collections.abc import Awaitable, Callable
-from typing import Literal, NotRequired, TypedDict
+from typing import Literal
 from assistant.contracts.Contracts import Answer, Notice, Query
 from assistant.infrastructure.History import History
 from assistant.application.Query import DataIntent
 from assistant.application.Query import ExperimentSearch
 from assistant.Settings import Settings
-from assistant.application.Query import MissingSlot, PlannedQuery, QueryPlan, TargetKind
+from assistant.application.Query import MissingSlot, PlannedQuery, PlanUnverified, QueryPlan, SessionObject, TargetKind, UnverifiedDraft
 from assistant.application.query.Associations import AssociationState
 from assistant.application.query.AssociationSummary import SummaryState
 from assistant.application.Reply import Language, ReplyOptions, reply_options, text
 from uuid import uuid4
 from assistant.contracts.Failure import Failure
-
-class SessionObject(TypedDict):
-    type: Literal['part','experiment','method','context','calibration','sample']
-    id: str
-    name: NotRequired[str]
-    experimentId: NotRequired[str]
-    sampleId: NotRequired[str]
 
 @dataclass
 class PendingChoice:
@@ -30,6 +23,7 @@ class PendingChoice:
     candidates: dict[str, SessionObject]
     reply: ReplyOptions = field(default_factory=ReplyOptions)
     plan: QueryPlan | None = None
+    scopes: dict[str, Literal['page', 'previous']] = field(default_factory=dict)
 
 @dataclass
 class PendingPage:
@@ -66,6 +60,8 @@ class PendingClarification:
     target: TargetKind | None = None
     page: SessionObject | None = None
     plan: QueryPlan | None = None
+    previous: SessionObject | None = None
+    revision_base: PlannedQuery | None = None
 
 
 @dataclass
@@ -79,6 +75,7 @@ class QueryState:
     last_query: PlannedQuery | None = None
     failed_request: Query | None = None
     failed_plan: PlannedQuery | None = None
+    failed_draft: UnverifiedDraft | None = None
     attempting_plan: PlannedQuery | None = None
 
 
@@ -199,9 +196,9 @@ class Conversations:
                 if self.sessions.get(cid) is not s:
                     raise Failure(409,'conversation_expired','会话授权已经失效。')
                 self.verify_authorization(epoch)
-                proposed.failed_request = None
-                proposed.failed_plan = None
                 proposed.attempting_plan = None
+                if proposed.failed_request is None:
+                    proposed.failed_draft = None
                 s.query = proposed
                 try:
                     self.history.append(owner, body, answer)
@@ -213,11 +210,12 @@ class Conversations:
                 # The browser waiter can be cancelled while this shielded task continues.
                 if exc.status in (401, 403):
                     self.revoke_all()
-                elif exc.code in ('query_timeout', 'gpcs_unavailable', 'model_unavailable'):
+                elif exc.code in ('query_timeout', 'gpcs_unavailable', 'model_unavailable', 'plan_unverified'):
                     self.verify_authorization(epoch)
                     if self.sessions.get(cid) is s:
                         s.query.failed_request = body
                         s.query.failed_plan = proposed.attempting_plan
+                        s.query.failed_draft = exc.draft if isinstance(exc, PlanUnverified) else None
                         exc.retry_conversation = cid
                 elif (exc.code in ('source_changed', 'search_changed') and body.pageCursor
                       and s.query.pending_page and body.pageCursor == s.query.pending_page.token):
