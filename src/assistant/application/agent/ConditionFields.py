@@ -20,6 +20,7 @@ _LITERAL_FIELD = re.compile(
 _COMPARISON = re.compile(
     r'\s*(?:(?:[，,]\s*)?(?:且\s*)?(?:其|它的|该字段的?)?\s*(?:的值|值)\s*|'
     r'(?:with\s+)?(?:a\s+|its\s+)?value\s+)?'
+    r'(?:(?:column|field)\s+)?(?P<modal>(?:must|should)\s+(?:be\s+)?)?'
     r'(?:(?P<gte>>=|≥|大于等于|不(?:少|低|小)于|至少|\bat\s+least\b|\bgreater\s+than\s+or\s+equal\s+to\b)|'
     r'(?P<lte><=|≤|小于等于|不(?:多|高|大)于|不超过|至多|\bat\s+most\b|\bless\s+than\s+or\s+equal\s+to\b)|'
     r'(?P<gt>>|大于|高于|超过|\bgreater\s+than\b|\babove\b)|'
@@ -27,6 +28,7 @@ _COMPARISON = re.compile(
     r'(?P<contains>#|包含|含有|\bcontains?\b)|'
     r'(?P<eq>==?|＝|(?:(?:精确|严格|恰好)\s*)?等于|恰好是|为|是|'
     r'\bis(?:\s+(?:exactly\s+)?equal\s+to)?\b|\b(?:exactly\s+)?equals?(?:\s+to)?\b|'
+    r'\b(?:must|should)\s+be(?:\s+exactly)?\b|'
     r'\b(?:with\s+)?(?:a\s+)?value\s+of\b))\s*', re.I,
 )
 _NUMBER = re.compile(r'[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?')
@@ -127,7 +129,9 @@ def condition_mentions(message: str, planned: list[Condition]) -> list[Condition
         comparison = _COMPARISON.match(message, end)
         value_update = name.casefold() in planned_names and _SET_VALUE.match(message, end) is not None
         assignment = comparison is not None and comparison['eq'] in ('=', '==', '＝')
-        if name.casefold() not in planned_names and not (literal_name or labeled or conventional_name or assignment):
+        modal_field = bool(comparison and name[0].isupper() and (
+            comparison['modal'] or (comparison['eq'] or '').casefold().startswith(('must ', 'should '))))
+        if name.casefold() not in planned_names and not (literal_name or labeled or conventional_name or assignment or modal_field):
             continue
         if name.casefold() in ('host', 'label', 'field') and not literal_name:
             continue
@@ -160,7 +164,7 @@ def condition_mentions(message: str, planned: list[Condition]) -> list[Condition
         scope, scope_match = next(((key, match) for key, pattern in _FIELD_SCOPES.items()
                                    if (match := pattern.search(prefix))), (default_scope, None))
         mentions.append(ConditionMention(name, field, op, value_start, scope,
-                                         scope_match[0] if scope_match else None, explicit,
+                                         scope_match[0] if scope_match else None, explicit or modal_field,
                                          comparison is None, comparison_text, value_update,
                                          start if value_start < start else None))
     return mentions

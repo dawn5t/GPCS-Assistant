@@ -107,6 +107,45 @@ def test_record_rows_cannot_be_replaced_with_experiments_because_of_an_id_column
         expect_plan_unverified(client, 'record-rows-id-column', question)
 
 
+@pytest.mark.parametrize('question,operator', [
+    ('List experiments where Condition must equal Run-X and Batch must be at least 4 in the same record.', 'gte'),
+    ('The Condition column must equal Run-X and Batch must be at least 4 in the same record. Which experiments match?', 'gte'),
+    ('The Condition column must equal Run-X and Batch must be at least 4 in the same record. Which experiments match?', 'gt'),
+    ('The Condition column must equal Run-X and Batch must be at least 4 in the same record. Which experiments match?', None),
+])
+def test_a_modal_comparison_does_not_become_a_second_condition_field(question, operator):
+    reads = []
+
+    def upstream(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        assert request.url.path == '/api/experiment/search'
+        reads.append([json.loads(value) for value in request.url.params.get_list('condition')])
+        return httpx.Response(200, json=dict(items=[dict(experimentId=77, name='Run 77',
+            methodId=None, contextIds=[], recordIds=['R-A'], conditions=[])],
+            total=1, nextCursor=None, hasMore=False, generation='fixture'))
+
+    conditions = [dict(field='Condition', op='eq', value='Run-X')]
+    if operator:
+        conditions.append(dict(field='Batch', op=operator, value=4))
+    proposal = dict(action=dict(tool='experiment_search', conditions=conditions),
+                    requirements=[
+                        dict(role='filter', path='action.conditions[0].value', quote='Run-X'),
+                        dict(role='filter', path='action.conditions[1].value', quote='at least 4'),
+                    ])
+    if not operator:
+        proposal['requirements'].pop()
+    with planned_client([proposal, {'changes': []}], upstream) as client:
+        if operator != 'gte':
+            expect_plan_unverified(client, 'stricter-bound', question)
+            assert not reads
+            return
+        answer = send(client, question)
+    assert answer.get('status') == 'answer', answer
+    assert [source['sourceId'] for source in answer['sources']] == ['experiment:77']
+    assert reads == [[dict(condition, scope='record', unit=None) for condition in conditions]]
+
+
 @pytest.mark.parametrize('edit', ['evidence', 'same_match', 'broaden', 'wrong_mode_evidence', 'narrow'])
 def test_repair_method_match_role_keeps_exact_title(edit):
     reads = []
