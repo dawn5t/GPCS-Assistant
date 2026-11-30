@@ -4,9 +4,10 @@ from decimal import Decimal, InvalidOperation
 from assistant.application.Query import ObjectAction, SearchAction, MethodAction, CatalogAction, DialogueAction, QueryPlan
 from assistant.application.agent.QueryIntent import (
     ENTITY, QUOTED_NAME, explicit_context_scope, numbered_mentions, has_named_target, record_reference_matches, typed_reference,
-    without_format_examples,
+    requested_object_ids, without_format_examples,
 )
 from assistant.application.agent.ConditionFields import previous_condition, requested_removals
+from assistant.application.agent.AssociationIntent import requests_record_rows
 from assistant.application.Query import CATALOG_FIELDS
 from assistant.application.query.Fields import FIELDS
 
@@ -20,6 +21,19 @@ _HOST_CHANGE = re.compile(
     r'(?P<prefix>[^，,。？！?!；;\r\n]*?)(?:改为|改成|换成|换为|换到|换作|替换为|设为|设置为|\b(?:to|with)\b)', re.I,
 )
 _HOST_FROM = re.compile(r'^\s*(?:从|由|\bfrom\b)\s*', re.I)
+_EXACT_TITLE = re.compile(
+    r'(?:^|[，,。;；:：]\s*|请)(?:按|用|使用|只按)?(?:完整(?:的)?标题|标题(?:完全一致|精确匹配))|'
+    r'\b(?:by|with|using|match)\s+(?:the\s+)?(?:exact|full)\s+title\b', re.I,
+)
+_EXPERIMENT_ROWS = re.compile(
+    r'(?:^|[，,。；;？！?!.\n])\s*(?:请)?(?:哪些实验|(?:它们|这些记录)属于哪些实验|'
+    r'(?:给|列出|返回|显示)[^，,。；;？！?!\n]*?实验编号|'
+    r'(?:please\s+)?(?:which|list|return|show)\s+(?:all\s+)?(?:the\s+)?(?:experiments\b|experiment\s+IDs?\b))', re.I,
+)
+
+
+def requires_exact_title(message: str) -> bool:
+    return bool(_EXACT_TITLE.search(QUOTED_NAME.sub(' ', without_format_examples(message))))
 
 
 def normalize_hosts(plan: QueryPlan, message: str) -> None:
@@ -171,6 +185,10 @@ def validate_plan(plan: QueryPlan, message: str, *, repair_fields: set[str],
             if error := requirement_error(requirement,plan):
                 if requirement.role == 'presentation' and requirement.path in ('presentation.columns', 'presentation.sourcePlacement'):
                     repair_fields.add(requirement.path)
+                if (isinstance(plan.action, MethodAction) and plan.action.searchIn == 'title'
+                        and requirement.path == 'action.match' and requirement.role == 'presentation'):
+                    repair_fields.add('action.match')
+                    errors.append('Keep the method title and match mode. Bind the matching instruction to action.match as filter evidence.')
                 errors.append(error)
     message = without_format_examples(message)
     action=plan.action
@@ -183,7 +201,11 @@ def validate_plan(plan: QueryPlan, message: str, *, repair_fields: set[str],
         if target.mode=='id':
             if not target.id or not target.id.isdigit() or int(target.id)<1:
                 errors.append('Target ID must be positive.')
-            if not (supplied_target or retained_target) and not any(item.id==target.id and item.type==target.type for item, _ in mentions):
+            identities = requested_object_ids(mentions, target.type)
+            if len(identities) > 1:
+                repair_fields.add('action.target')
+                errors.append('This operation reads one object. Resolve the conflicting IDs of the same type.')
+            elif not (supplied_target or retained_target) and target.id not in identities:
                 repair_fields.add('action.target')
                 errors.append('Explicit typed ID must be present in question; page references use reference mode.')
         elif target.mode=='name':
@@ -243,7 +265,13 @@ def validate_plan(plan: QueryPlan, message: str, *, repair_fields: set[str],
         if destination is not None and not action.hosts:
             errors.append('The user asked to change the host. Supply the new host or ask for it.')
         if not (action.hosts or action.conditions or previous_search): errors.append('At least one filter is required.')
-        if action.combination!='and' or not action.sameRecord or action.resultKind!='experiments': errors.append('Only AND on the same record returning experiments is supported.')
+        if action.combination != 'and' or not action.sameRecord:
+            errors.append('Only AND on the same record is supported.')
+        if action.resultKind != 'experiments':
+            wording = QUOTED_NAME.sub(' ', message)
+            if _EXPERIMENT_ROWS.search(wording) and not requests_record_rows(wording):
+                repair_fields.add('action.resultKind')
+            errors.append('experiment_search returns experiments. If records only constrain the search, cite the requested experiments and set action.resultKind to experiments.')
         for index,host in enumerate(action.hosts):
             aliases=() if re.search(r'标签|label',message,re.I) else SPECIES_ALIASES.get(host.value,())
             if not filter_evidence(plan,f'action.hosts[{index}]',host.value,aliases=aliases,within=destination):
@@ -259,6 +287,9 @@ def validate_plan(plan: QueryPlan, message: str, *, repair_fields: set[str],
                     errors.append('Specify the unit of a numeric time or temperature filter.')
     if isinstance(action,MethodAction):
         if action.term not in message and action != previous_action: errors.append('Search term must occur in question.')
+        if action.searchIn == 'title' and action.match != 'exact' and requires_exact_title(message):
+            repair_fields.add('action.match')
+            errors.append('The user requested the full title. Set action.match to exact and preserve the title.')
         if action.searchIn=='body' and action.match=='exact': errors.append('Exact method-body matching is not supported; ask for clarification rather than changing it to contains.')
     if isinstance(action,CatalogAction):
         if action.value not in message and action != previous_action: errors.append('Catalog value lacks question evidence.')

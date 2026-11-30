@@ -4,8 +4,9 @@ import re
 
 from pydantic import Field, ValidationError
 
-from assistant.application.Query import Action, Condition, DialogueAction, Host, ObjectAction, QueryPlan, QueryValue, Requirement, SearchAction, Target
+from assistant.application.Query import Action, Condition, DialogueAction, Host, MethodAction, ObjectAction, QueryPlan, QueryValue, Requirement, SearchAction, Target
 from assistant.application.agent.QueryIntent import without_format_examples
+from assistant.application.agent.Validation import requires_exact_title
 
 
 class Change(QueryValue):
@@ -85,6 +86,15 @@ def merge_correction(draft: QueryPlan, correction: Correction, allowed: set[str]
         elif isinstance(plan.action, ObjectAction) and path == 'action.fields' and isinstance(value, list):
             plan.action.fields = value
             role = 'presentation'
+        elif isinstance(plan.action, MethodAction) and path == 'action.match' and (
+                value == plan.action.match or (value == 'exact' and requires_exact_title(sources[change.source]))):
+            plan.action.match = value
+            role = 'filter'
+        elif isinstance(plan.action, SearchAction) and path == 'action.resultKind' and value == 'experiments':
+            if not re.search(r'实验|\bexperiments?\b', change.quote, re.I):
+                raise ValueError('The result kind requires evidence identifying experiments.')
+            plan.action.resultKind = 'experiments'
+            role = 'range'
         elif isinstance(plan.action, SearchAction) and path.startswith(('action.conditions[', 'action.hosts[')):
             is_host = path.startswith('action.hosts[')
             if not isinstance(value, Host if is_host else Condition):

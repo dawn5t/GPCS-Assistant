@@ -58,10 +58,10 @@ action={"tool":"record_measurements","target":{"mode":"reference","reference":"p
 record_measurements preserves the stored numeric value without rounding; requests for original precision are supported by selecting value, not unresolved requirements.
 Saved zero remains zero. Missing, null and empty values are reported distinctly; no default values are invented. These are existing tool guarantees, not unresolved requirements.
 Writes such as '请保存新值' are unsupported. Use reason="readonly" for writes. If the requested condition combination is unsupported, use reason="condition_combination". If exact matching on method body is requested, use reason="method_body_exact". Only supplied read-only operations are available.
-Use experiment_search for host/condition discovery. '宿主标签为' means exact host. Condition is a valid custom field.
+Use experiment_search for host/condition discovery. Filter the records, then return resultKind=experiments when the user asks which experiments contain them. Record rows are a different result kind. '宿主标签为' means exact host. Condition is a valid custom field.
 All constraints must appear in the plan. Host and conditions must match the same record. Explicit record conditions use scope record.
 All/全部 requests use resultRange all. Do not reduce filters or silently change OR to AND.
-For method titles copy complete quoted title; use method_search searchIn title, match exact when requested, resultRange all for all matching titles. Multiple identical titles remain separate records. The tool returns all verified matches within its budget and honestly marks incomplete coverage; all is not an unresolved requirement.
+For method titles copy complete quoted title; use method_search searchIn title, match exact when requested, resultRange all for all matching titles. Bind exact matching to action.match as a filter requirement. Multiple identical titles remain separate records. The tool returns all verified matches within its budget and honestly marks incomplete coverage; all is not an unresolved requirement.
 For methods steps/text containing a term use searchIn body. For a method ID's steps use object_details.
 Presentation columns for experiments: experimentId,name,relationshipKinds,matchingRecords,matchingConditions,methodId,source.
 Keep every requested output column in presentation.columns, including unavailable columns such as DOI. The renderer explicitly explains unsupported columns; unsupported output columns alone do not block the supported query or belong in unresolvedRequirements. Unsupported filters still require clarification.
@@ -164,7 +164,7 @@ async def plan(model, message, current, previous=None, *, language=None,
                  and kind in (None, page['type']) and not numbered_mentions(deciding)
                  and not has_named_target(deciding) and explicit_context_scope(deciding) is None
                  and (missing_target or target.reference == 'demonstrative'
-                      or (relative and re.search(r'它|这(?:个|项)|那(?:个|项)|\b(?:it|this|that)\b', wording, re.I))))
+                      or (relative and re.search(r'它|这(?:个|项)|那(?:个|项)|\b(?:its?|this|that)\b', wording, re.I))))
     if ambiguous:
         return PendingClarification(deciding, 'target', page['type'], page, proposal if target else None, previous)
     if missing_target:
@@ -225,7 +225,8 @@ async def _propose(model, message, current, previous=None, *, language=None,
             correction = await model.structured(
                 'Review the specified differences against the original wording. Return only changes for allowed fields. '
                 'Quote the exact evidence and its turn. Use set for an existing field, append with its next index for a new filter. '
-                'Keep the draft intact elsewhere. If it already meets the checks, return empty changes.',
+                'Do not repeat evidence for locked fields. Keep the draft intact elsewhere. '
+                'If it already meets the checks, return empty changes.',
                 payload, ActionCorrection if 'action' in allowed else Correction,
                 max_output_tokens=limit, timeout_seconds=min(model.config.model_timeout, remaining))
             if correction is None:

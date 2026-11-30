@@ -675,6 +675,28 @@ def test_ambiguous_page_and_previous_object_asks_and_resumes_selection(model_sco
     assert retrieved == ['/api/part/84/experiments'] * 3 + ['/api/part/85/experiments']
 
 
+def test_possessive_reference_after_page_change_waits_before_reading_either_part():
+    question = 'List its associated experiments.'
+    first = 'Which experiments used part 84?'
+    requests = []
+
+    def catalog(request):
+        requests.append(request.url.path)
+        return part_and_experiment(request)
+
+    page_guess = {'action': {'tool': 'part_experiments', 'target': {
+        'mode': 'reference', 'type': 'part', 'reference': 'page'}}}
+    with scenario_client({first: part_plan('84'), question: page_guess}, catalog) as client:
+        client.get('/assistant/capabilities')
+        previous = ask(client, 'directory', first)
+        assert previous['sources'][0]['sourceId'] == 'part:84'
+        requests.clear()
+        waiting = ask(client, 'new-page', question, previous, pageObject={'type': 'part', 'id': '85'})
+        assert waiting['status'] == 'clarification'
+        assert {candidate['id'] for candidate in waiting['candidates']} == {'84', '85'}
+        assert set(requests) <= {'/api/part/view'}
+
+
 @pytest.mark.parametrize('switch_before_choice', [False, True])
 def test_missing_experiment_name_and_candidate_keep_the_record_identity(switch_before_choice):
     details = []

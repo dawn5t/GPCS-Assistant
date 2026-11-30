@@ -18,9 +18,9 @@ QUOTED_NAME = re.compile(
 _FORMAT_EXAMPLE = re.compile(r'(?:格式|表格)示例|\b(?:format(?:ting)?|table)\s+examples?\b', re.I)
 _EXAMPLE_END = re.compile(r'[。？！；?!;\r\n]|\.(?=\s|$)|[,，]\s*(?=实际|真正|actually\b)', re.I)
 
-_NUMBER_LABEL_SUFFIX = r'\s*(?:为|\bis\b|[:=])?\s*'
+_NUMBER_LABEL_SUFFIX = r'\s*(?:为|是|\bis\b|[:=])?\s*'
 
-ID_END = r'(?![0-9A-Za-z_×+\-/]|\.[0-9])'
+ID_END = r'(?![0-9A-Za-z_|×+\-/]|\.[0-9])'
 
 FORWARD_ID = re.compile(
     rf'(?P<kind>{ENTITY})\s*:?\s*(?:'
@@ -139,6 +139,44 @@ def numbered_mentions(question: str) -> list[tuple[ObjectRef, re.Match[str]]]:
                 raise QueryError('number_invalid')
             mentions.append((ObjectRef(type=kind, id=identity), match))
     return mentions
+
+
+_QUERY_VERB = r'(?:查(?:看|询)?|看|(?:look\s+up|check|query)\s+)'
+_EXCLUDE_OBJECT = re.compile(r'(?:不要|别|不用|无需|\bdo\s+not\s+|\bdon[’\x27]t\s+)\s*' + _QUERY_VERB +
+                             r'\s*$', re.I)
+_SELECT_OBJECT = re.compile(r'\s*(?:请|please\s+)?(?:改(?:为)?|只|instead\s+)?' + _QUERY_VERB + r'\s*$', re.I)
+_TARGET_CLAUSE_END = re.compile(r'[，,。；;！？!?\n]|\.(?=\s|$)')
+
+
+def requested_object_ids(mentions: list[tuple[ObjectRef, re.Match[str]]], kind: str) -> set[str]:
+    """Resolve explicitly excluded and selected objects without guessing between declarations."""
+    ids = set()
+    selected = set()
+    excluded = set()
+    clause_start = None
+    role = None
+    for ref, match in sorted(mentions, key=lambda item: item[1].start()):
+        if ref.type != kind:
+            continue
+        ids.add(ref.id)
+        # Use the same masked source as the identifier matcher. A quoted example
+        # cannot change which verb governs the IDs in this clause.
+        prefix = _TARGET_CLAUSE_END.split(match.string[:match.start()])[-1]
+        start = match.start() - len(prefix)
+        if start != clause_start:
+            clause_start = start
+            role = None
+            if _EXCLUDE_OBJECT.search(prefix):
+                role = 'exclude'
+            elif _SELECT_OBJECT.fullmatch(prefix):
+                role = 'select'
+        if role == 'exclude':
+            excluded.add(ref.id)
+        elif role == 'select':
+            selected.add(ref.id)
+    if not excluded:
+        return ids
+    return selected - excluded if ids <= selected | excluded else set()
 
 
 def _record_mentions(question: str, identity: str) -> list[tuple[int, int, str]]:

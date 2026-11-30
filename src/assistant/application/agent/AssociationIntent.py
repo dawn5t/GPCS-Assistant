@@ -59,7 +59,8 @@ _RECORD_GRAIN = re.compile(
     r'逐条(?:测量|记录)?|每(?:一)?条(?:测量)?记录|(?:逐个|每个)测量记录|'
     r'(?:关联(?:的)?|列出(?:所有|全部)?)\s*(?:测量)?记录|'
     r'\b(?:each|every|per)\s+(?:measurement\s+)?record\b|\brecord\s+by\s+record\b|'
-    r'\b(?:associated|linked)\s+(?:measurement\s+)?records\b|\b(?:list|show)\s+(?:all\s+)?measurement\s+records\b', re.I,
+    r'\b(?:associated|linked)\s+(?:measurement\s+)?records\b|'
+    r'\b(?:list|show|return)\s+(?:(?:all|the)\s+)?(?:measurement\s+)?records\b', re.I,
 )
 _MEASUREMENT_FACTS = re.compile(
     r'测量名(?:称)?|测量值|原始(?:测量)?(?:数)?值|原值|记录(?:号|编号)|单位|'
@@ -110,13 +111,17 @@ def _association_text(message: str) -> str:
     return QUOTED_NAME.sub(keep_quoted_predicate, question)
 
 
+def requests_record_rows(wording: str) -> bool:
+    return bool(_RECORD_GRAIN.search(wording) or _MEASUREMENT_FACTS.search(wording))
+
+
 def association_intent(message: str, *, assumed_part: bool = False) -> AssociationIntent | None:
     question = _association_text(message)
     question = _DISAVOWED_LOOKUP.sub('', question)
     direct = list(_DIRECT.finditer(question))
     context = list(_CONTEXT.finditer(question))
     shared_relation = _SHARED_RELATION.search(question)
-    records = _RECORD_GRAIN.search(question) or _MEASUREMENT_FACTS.search(question)
+    records = requests_record_rows(question)
     relation_words = direct or context or shared_relation
     experiment_list = (_EXPERIMENT_LIST_FOR_PART.search(question)
                        or (_EXPERIMENT.search(question) and (_ASSOCIATION.search(question) or relation_words)))
