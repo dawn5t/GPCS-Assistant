@@ -156,6 +156,7 @@ class UnverifiedDraft:
     question: str
     allowed: tuple[str, ...]
     issues: tuple[str, ...]
+    evidence_paths: tuple[str, ...] = ()
 
 
 class PlanUnverified(Failure):

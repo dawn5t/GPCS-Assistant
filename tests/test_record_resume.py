@@ -5,6 +5,57 @@ from QueryErrors import assert_plan_unverified, expect_plan_unverified
 from test_query_followups import ask, scenario_client
 
 
+@pytest.mark.parametrize('repair,expected', [
+    ('evidence', True), ('replace-target', False), ('invent-quote', False), ('replace-role', False),
+    ('quote-display-instruction', False),
+    ('cut-a-longer-record', False),
+])
+def test_record_evidence_repair_keeps_the_valid_identity_and_display(repair, expected):
+    question = 'Read record QA-2_5 in experiment 742. Include the value and source.'
+    if repair == 'cut-a-longer-record':
+        question += ' Caption: QA-2_50.'
+    target = {'type': 'experiment', 'mode': 'id', 'id': '742'}
+    draft = {'action': {'tool': 'record_measurements', 'target': target, 'recordId': 'QA-2_5'},
+             'presentation': {'format': 'table', 'columns': ['value', 'source']},
+             'requirements': [{'role': 'target', 'path': 'action.recordId', 'quote': 'QA-2_5', 'source': 'context'}]}
+    reads = []
+
+    def catalog(request):
+        path = request.url.path
+        if path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(path)
+        return httpx.Response(200, json={'ID': 742, 'name': 'Fixture', 'records': [
+            {'ID': 'QA-2_5', 'name': 'Reading', 'value': 0, 'unit': ''}]})
+
+    def model(payload):
+        if not payload.get('repair'):
+            return draft
+        evidence = {'role': 'filter' if repair == 'replace-role' else 'target',
+                    'path': 'action.recordId', 'source': 'current',
+                    'quote': {'invent-quote': 'fabricated evidence',
+                              'quote-display-instruction': 'the value and source'}.get(repair, 'QA-2_5')}
+        if repair == 'cut-a-longer-record':
+            evidence['start'] = question.index('QA-2_50')
+        changes = []
+        if repair == 'replace-target':
+            changes.append({'operation': 'set', 'field': 'action.target', 'quote': '742',
+                            'value': {**target, 'id': '743'}})
+        return {'changes': changes, 'evidence': [evidence]}
+
+    with scenario_client({question: model}, catalog) as client:
+        client.get('/assistant/capabilities')
+        if not expected:
+            expect_plan_unverified(client, 'record-evidence', question)
+            assert not reads
+            return
+        answer = ask(client, 'record-evidence', question)
+    assert reads == ['/api/experiment/detail/742']
+    assert answer['display']['columns'] == ['value', 'source']
+    assert [(fact['recordId'], fact['value']) for fact in answer['facts']] == [('QA-2_5', 0)]
+    assert [source['sourceId'] for source in answer['sources']] == ['experiment:742']
+
+
 @pytest.mark.parametrize('instruction,replacement,expected,parent_phrase', [
     ('Use Y_9', 'Y_9', True, 'in the same experiment'),
     ('Use Y_9', 'Y_9', True, 'in that same experiment'),

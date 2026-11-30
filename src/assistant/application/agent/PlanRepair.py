@@ -29,8 +29,26 @@ class ActionCorrection(Correction):
     reconstructedAction: Action
 
 
+def _supports_record_evidence(draft: QueryPlan, item: Requirement, sources: dict[str, str]) -> bool:
+    if not isinstance(draft.action, ObjectAction) or not draft.action.recordId or not item.quote:
+        return False
+    identity = re.compile(r'(?<![\w./+|\-])' + re.escape(draft.action.recordId) + r'(?![\w/+|\-]|\.\w)', re.ASCII)
+    valid_spans = 0
+    for source, message in sources.items():
+        if item.source is not None and item.source != source:
+            continue
+        wording = without_format_examples(message)
+        records = list(identity.finditer(wording))
+        for quote in re.finditer(re.escape(item.quote), wording):
+            if item.start is not None and item.start != quote.start():
+                continue
+            if any(quote.start() <= record.start() and record.end() <= quote.end() for record in records):
+                valid_spans += 1
+    return valid_spans == 1
+
+
 def merge_correction(draft: QueryPlan, correction: Correction, allowed: set[str],
-                     sources: dict[str, str]) -> QueryPlan:
+                     sources: dict[str, str], *, evidence_paths: set[str]) -> QueryPlan:
     plan = draft.model_copy(deep=True)
     if correction.unresolvedRequirements:
         raise ValueError('The correction still has unresolved requirements.')
@@ -120,9 +138,17 @@ def merge_correction(draft: QueryPlan, correction: Correction, allowed: set[str]
             raise ValueError('Only filter evidence can be confirmed without replacing the filter.')
         plan.requirements = [r for r in plan.requirements if r.path != path and not r.path.startswith(path + '.')]
         plan.requirements.append(Requirement(path=path, role=role, quote=change.quote, source=change.source, start=start))
+    seen_evidence: set[str] = set()
     for requirement in correction.evidence:
-        if not any(requirement.path == p or requirement.path.startswith((p + '.', p + '[')) for p in allowed):
+        path = requirement.path
+        can_change_parameter = any(path == p or path.startswith((p + '.', p + '[')) for p in allowed)
+        original = [item for item in draft.requirements if item.path == path]
+        evidence_only = path in evidence_paths and len(original) == 1 and original[0].role == requirement.role
+        if path in seen_evidence or not (can_change_parameter or evidence_only):
             raise ValueError('The evidence addresses a locked field.')
+        if evidence_only and not can_change_parameter and not _supports_record_evidence(draft, requirement, sources):
+            raise ValueError('The evidence must support the unchanged record identity.')
+        seen_evidence.add(path)
         plan.requirements = [r for r in plan.requirements if r.path != requirement.path]
         plan.requirements.append(requirement)
     try:

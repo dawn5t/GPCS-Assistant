@@ -302,6 +302,7 @@ async def _propose(model, message, current, previous=None, *, language=None,
             payload['failedRequest']['plan'] = failed_plan.plan.model_dump(include={'action','presentation'})
     earlier_scope = None
     allowed: set[str] = set()
+    evidence_paths: set[str] = set()
     repair_draft = None
     verified_data = None
     saved_draft = None
@@ -313,11 +314,14 @@ async def _propose(model, message, current, previous=None, *, language=None,
             saved_draft = failed_draft
             repair_draft = saved_draft.proposal
             allowed.update(saved_draft.allowed)
+            evidence_paths.update(saved_draft.evidence_paths)
             sources = {'current': message}
             if saved_draft.question.endswith('\n' + message):
                 sources['context'] = saved_draft.question[:-len(message)-1]
             payload.update(validationErrors=saved_draft.issues, allowed=sorted(allowed), repair=True,
                            previousPlan=repair_draft.model_dump())
+            if evidence_paths:
+                payload['evidenceOnly'] = sorted(evidence_paths)
     for attempt in range(int(saved_draft is not None), 2):
         if model.calls >= model.config.model_calls:
             raise PlanUnverified(saved_draft)
@@ -329,7 +333,9 @@ async def _propose(model, message, current, previous=None, *, language=None,
             correction = await model.structured(
                 'Review the specified differences against the original wording. Return only changes for allowed fields. '
                 'Quote the exact evidence and its turn. Use set for an existing field, append with its next index for a new filter. '
-                'Do not repeat evidence for locked fields. Keep the draft intact elsewhere. '
+                'For paths in evidenceOnly, return a replacement requirement in evidence with the same role '
+                'and a verbatim quote from the correct turn. Keep their parameter values intact. '
+                'Do not repeat evidence for other locked fields. Keep the draft intact elsewhere. '
                 'If it already meets the checks, return empty changes.',
                 payload, ActionCorrection if 'action' in allowed else Correction,
                 max_output_tokens=limit, timeout_seconds=min(model.config.model_timeout, remaining))
@@ -340,7 +346,7 @@ async def _propose(model, message, current, previous=None, *, language=None,
                     raise Failure(503, 'model_unavailable', '本次查询暂时无法规划，请重试本次查询。')
                 raise PlanUnverified(saved_draft)
             try:
-                proposal = merge_correction(repair_draft, correction, allowed, sources)
+                proposal = merge_correction(repair_draft, correction, allowed, sources, evidence_paths=evidence_paths)
             except ValueError:
                 if verified_data is not None:
                     return verified_data
@@ -355,6 +361,7 @@ async def _propose(model, message, current, previous=None, *, language=None,
         else:
             question = message
             errors = []
+            evidence_paths.clear()
             if selected_scope:
                 action = proposal.action
                 if (not isinstance(action, ObjectAction) or action.target.type != selected['type']
@@ -580,7 +587,9 @@ async def _propose(model, message, current, previous=None, *, language=None,
                     # to the same clause, including repeated literal values.
                     continue
                 if len(found) != 1:
-                    errors.append('Quote the exact source phrase in its own turn.')
+                    errors.append(f'{requirement.path}: Quote the exact source phrase in its own turn.')
+                    if requirement.path == 'action.recordId':
+                        evidence_paths.add(requirement.path)
                 elif len(found) == 1:
                     requirement.source, requirement.start, requirement.quote = found[0]
                     if requirement.role != 'presentation':
@@ -588,6 +597,8 @@ async def _propose(model, message, current, previous=None, *, language=None,
                         end = requirement.start + len(requirement.quote)
                         if source_text[requirement.start:end] != requirement.quote:
                             errors.append('Use the actual query for lookup evidence. A format example only specifies presentation.')
+                            if requirement.path == 'action.recordId':
+                                evidence_paths.add(requirement.path)
             mentions = condition_mentions(question, proposal.action.conditions if isinstance(proposal.action, SearchAction) else [])
             if filled_condition:
                 mentions = [mention for mention in mentions if mention.field.casefold() != filled_condition.field.casefold()]
@@ -678,7 +689,10 @@ async def _propose(model, message, current, previous=None, *, language=None,
             raise PlanUnverified(saved_draft)
         if proposal is not None:
             repair_draft = proposal
-            saved_draft = UnverifiedDraft(proposal, question, tuple(sorted(allowed)), tuple(errors))
+            saved_draft = UnverifiedDraft(proposal, question, tuple(sorted(allowed)), tuple(errors),
+                                          tuple(sorted(evidence_paths)))
         payload={**payload,'validationErrors':errors,'previousPlan':proposal.model_dump() if proposal is not None else None,
                  'allowed':sorted(allowed), 'repair':repair_draft is not None}
+        if evidence_paths:
+            payload['evidenceOnly'] = sorted(evidence_paths)
     raise PlanUnverified(saved_draft)
