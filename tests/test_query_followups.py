@@ -666,6 +666,67 @@ def test_a_negated_registration_does_not_change_the_missing_object(question):
     assert answer['status'] == 'clarification' and '哪个元件' in answer['summary']
 
 
+@pytest.mark.parametrize('echoes', [False, True])
+def test_an_incomplete_search_waits_for_the_value_and_retains_verified_filters(echoes):
+    first = ('查精确宿主为 Host-X 且 Batch >= 4 的实验，还要限定培养基。'
+             '请列实验编号和来源，培养基名称我下一条补。')
+    reply = '培养基名称是 Broth-A。'
+    partial = dict(action=dict(tool='experiment_search', hosts=[dict(value='Host-X', match='exact')],
+                   conditions=[dict(field='Batch', op='gte', value=4)]),
+                   presentation=dict(columns=['experimentId', 'source']),
+                   requirements=[
+                       dict(role='filter', path='action.hosts[0].value', quote='Host-X'),
+                       dict(role='filter', path='action.conditions[0].value', quote='Batch >= 4'),
+                   ], unresolvedRequirements=['Medium value not provided'])
+    filled_action = dict(tool='experiment_search',
+                         conditions=[dict(field='Medium', op='eq', value='Broth-A')])
+    index = 0
+    if echoes:
+        filled_action['hosts'] = [dict(value='Host-Y', match='exact')]
+        filled_action['conditions'].insert(0, dict(field='Batch', op='gt', value=40))
+        index = 1
+    filled = dict(continuation='clarification', action=filled_action,
+                  requirements=[dict(role='filter', path=f'action.conditions[{index}].value',
+                                     quote='Broth-A', source='current')])
+    uncertain = '我还没选。'
+    guessed = dict(continuation='clarification', action=dict(tool='experiment_search',
+                    conditions=[dict(field='Medium', op='eq', value='我还没选')]))
+    alternatives = 'Broth-A or Broth-B'
+    guessed_combined = dict(continuation='clarification', action=dict(tool='experiment_search',
+                             conditions=[dict(field='Medium', op='eq', value=alternatives)]))
+    searches = []
+
+    def catalog(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        assert request.url.path == '/api/experiment/search'
+        searches.append((request.url.params.get_list('host'),
+                         [json.loads(value) for value in request.url.params.get_list('condition')]))
+        return httpx.Response(200, json=dict(items=[dict(experimentId=77, name='Run 77',
+            methodId=None, contextIds=[], recordIds=['R-A'], conditions=[])],
+            total=1, nextCursor=None, hasMore=False, generation='fixture'))
+
+    with scenario_client({first: [partial, {'changes': []}], uncertain: guessed, alternatives: guessed_combined,
+                          reply: [filled, {'changes': []}]}, catalog) as client:
+        client.get('/assistant/capabilities')
+        waiting = ask(client, 'await-medium', first)
+        assert waiting['status'] == 'clarification' and '培养基' in waiting['summary']
+        assert searches == [] and waiting['sources'] == []
+        if echoes:
+            waiting = ask(client, 'undecided-medium', uncertain, waiting)
+            assert waiting['status'] == 'clarification' and searches == []
+            waiting = ask(client, 'medium-alternatives', alternatives, waiting)
+            assert waiting['status'] == 'clarification' and searches == []
+        answer = ask(client, 'fill-medium', reply, waiting)
+    assert answer['status'] == 'answer'
+    assert answer['display']['columns'] == ['experimentId', 'source']
+    assert [item['sourceId'] for item in answer['sources']] == ['experiment:77']
+    assert searches == [(['Host-X'], [
+        dict(field='Batch', op='gte', value=4, scope='record', unit=None),
+        dict(field='Medium', op='eq', value='Broth-A', scope='record', unit=None),
+    ])]
+
+
 def test_spoken_condition_value_fills_the_pending_field_then_can_change_again():
     first = '筛实验时宿主标签必须精确是 Host-Fixture，培养基也要在同条记录里筛，我下一条给培养基值。'
     reply = '就 Broth-A。'

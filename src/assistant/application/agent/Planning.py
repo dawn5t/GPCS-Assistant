@@ -13,7 +13,7 @@ from assistant.application.agent.AssociationIntent import (
 from assistant.application.Query import PlanUnverified, UnverifiedDraft, DialogueAction, ObjectAction, PlannedQuery, QueryPlan, SearchAction, Target
 from assistant.application.agent.ConditionFields import (
     FIELD_ALIASES, UNSPECIFIED_REMOVAL, ambiguous_condition_value, check_conditions, condition_mentions, normalize_condition_fields,
-    requested_removals, standalone_bound,
+    fill_search_value, missing_search_value, requested_removals, standalone_bound,
 )
 from assistant.application.agent.Followups import remove_search_echoes, revise_query
 from assistant.application.agent.RecordResume import resume_record
@@ -73,6 +73,7 @@ For record measurements: recordId,measurementName,value,unit,source. fields in o
 For measurements: experimentId,name,relationshipKinds,recordId,measurementName,value,unit,source.
 publicFields lists valid object_details fields by entity type. A request for the raw records field selects fields=["records"].
 Return requirements with verbatim quote, role and exactly ONE existing parameter path (e.g. action.conditions[0].value). Never join multiple paths with / or commas. Every host and condition MUST have its own filter requirement quoting its exact value, pointing to action.hosts[i].value or action.conditions[i].value. User wording can state a field and its value without a formal comparison, or put the comparison in a separate clause. Interpret the wording and preserve the field, comparison, value, unit and scope. For an unusual comparison phrase also quote the whole condition or bind its wording to action.conditions[i].op. Unexecutable requirements go in unresolvedRequirements.
+When the user explicitly defers one condition value, use experiment_search with the known filters and put the missing value in unresolvedRequirements (for example, "Medium value not provided"). Do not invent its value. On the following turn, bind the supplied value to pendingClarification.conditionField and keep the remaining filters.
 For 'which sample?' after experiment measurements use measurements, reference previous experiment and chooseRelated=sample.
 For a list of matching entity names use a name target with match=contains; this yields choices.
 When the requested operation is clear but its object is unidentified, propose the data tool with the object type it consumes and target={mode:"reference",reference:"demonstrative",type:<required type>}. The server resolves the object or asks for its name or ID while retaining the tool. Registered method and provenance of an experiment use experiment_method with an experiment target. A pronoun alone supplies no evidence of a part. A record of an unidentified experiment uses record_measurements with an experiment target and the complete literal record ID. Use clarification when the operation or another required slot remains unclear. Set missingSlot to target, result_kind, relationship, condition or unit; ask only for what is needed, in answerLanguage. For an ordinary "which experiments used this part" question, give the experiment list directly with both relationship kinds when unspecified. Never invent a name from politeness or output text.
@@ -104,6 +105,24 @@ _EXPERIMENT_REGISTRATION = re.compile(
     r'\bmethod\s+registered\s+for\s+(?:(?:that|this|the)\s+)?experiment\b', re.I,
 )
 _SKIPPED_REGISTRATION = re.compile(r'不(?:要|必|用|查|需要)|无需|忽略|\b(?:do not|don\x27t|ignore|skip)\b', re.I)
+_METHOD_STEPS = re.compile(r'步骤|操作流程|操作过程|\b(?:steps?|procedure|operations?)\b', re.I)
+_METHOD_SUBJECT = re.compile(r'方法|\b(?:methods?|protocols?)\b', re.I)
+_METHOD_DISPLAY = re.compile(
+    r'^\s*(?:请\s*)?(?:表头|列名|(?:把|将).{0,30}(?:叫做|标作|作为)(?:表头|列名)|'
+    r'(?:(?:please\s+)?(?:name|label|call)\s+)?(?:the\s+)?(?:column|header|heading)\b)', re.I)
+_STEP_EXCLUSION = re.compile(r'\b(?:no|without|omit)\b', re.I)
+
+
+def _method_evidence_content(question: str) -> Literal['registration', 'steps'] | None:
+    wording = QUOTED_NAME.sub(' ', without_format_examples(question))
+    clauses = [clause for clause in re.split(r'[，,。；;？！?!\n]|\.(?=\s|$)', wording)
+               if not (_SKIPPED_REGISTRATION.search(clause) or _STEP_EXCLUSION.search(clause)
+                       or _METHOD_DISPLAY.match(clause))]
+    if any(_METHOD_STEPS.search(clause) for clause in clauses):
+        return 'steps'
+    if any(_METHOD_SUBJECT.search(clause) for clause in clauses):
+        return 'registration'
+    return None
 
 
 async def plan(model, message, current, previous=None, *, language=None,
@@ -192,6 +211,8 @@ async def _propose(model, message, current, previous=None, *, language=None,
     if pending:
         payload['pendingClarification'] = dict(question=pending.question, missingSlot=pending.missing,
                                                target=pending.target, pageObject=pending.page)
+        if pending.condition_field:
+            payload['pendingClarification']['conditionField'] = pending.condition_field
         if pending.plan is not None:
             payload['pendingClarification']['verified'] = pending.plan.model_dump(include={
                 'action', 'presentation', 'requirements'})
@@ -268,6 +289,13 @@ async def _propose(model, message, current, previous=None, *, language=None,
             prior = None
             base = last
             unit_reply = None
+            filled_condition = None
+            if pending and pending.condition_field and pending.plan:
+                filled = fill_search_value(pending.plan, proposal, pending.condition_field, pending.question, message)
+                if filled:
+                    proposal, filled_condition = filled
+                elif proposal.continuation == 'clarification' and isinstance(proposal.action, SearchAction):
+                    return pending
             # An edit of the previous result is still bound to its task when the
             # model labels the turn "new". This also applies after a failed read.
             edit_base = failed_plan if failed_request is not None else last
@@ -278,7 +306,8 @@ async def _propose(model, message, current, previous=None, *, language=None,
                 if len(identities) == 1:
                     proposal.continuation = 'clarification'
                     proposal.action.target = Target(type='part', mode='id', id=identities.pop())
-            if pending and pending.missing == 'condition' and ambiguous_condition_value(pending.question, message):
+            if (pending and pending.missing == 'condition' and not pending.condition_field
+                    and ambiguous_condition_value(pending.question, message)):
                 reason = ('Which field does this value belong to?' if language == 'en' else '这个值对应哪个条件字段？')
                 waiting = QueryPlan(action=DialogueAction(tool='clarification', missingSlot='condition', reason=reason))
                 return PlannedQuery(waiting, pending.question + '\n' + message)
@@ -427,7 +456,13 @@ async def _propose(model, message, current, previous=None, *, language=None,
             sources = {'current': message}
             if question != message and question.endswith('\n' + message):
                 sources['context'] = question[:-len(message)-1]
+            action = proposal.action
+            method_content = (_method_evidence_content(question)
+                              if isinstance(action, ObjectAction) and action.tool == 'experiment_method' else None)
             for requirement in proposal.requirements:
+                if (method_content is not None and method_content == action.content and requirement.role == 'presentation'
+                        and requirement.path in ('action.tool', 'action.content')):
+                    requirement.role = 'target'
                 found = []
                 quote = requirement.quote.translate(delimiters)
                 carried_identity = (association_choice and proposal.continuation == 'clarification'
@@ -461,6 +496,11 @@ async def _propose(model, message, current, previous=None, *, language=None,
                         if source_text[requirement.start:end] != requirement.quote:
                             errors.append('Use the actual query for lookup evidence. A format example only specifies presentation.')
             mentions = condition_mentions(question, proposal.action.conditions if isinstance(proposal.action, SearchAction) else [])
+            if filled_condition:
+                mentions = [mention for mention in mentions if mention.field.casefold() != filled_condition.field.casefold()]
+                mentions.append(filled_condition)
+            waiting_field = (missing_search_value(proposal, question, mentions)
+                             if proposal.continuation == 'new' else None)
             if (proposal.action.tool in ('experiment_search', 'clarification') and proposal.continuation == 'new'
                     and len({(item.field, item.op, item.scope) for item in mentions}) > MAX_SEARCH_CONDITIONS):
                 request = DialogueAction(tool='clarification', missingSlot='condition', reason=text(language, 'conditions_limit'))
@@ -496,7 +536,8 @@ async def _propose(model, message, current, previous=None, *, language=None,
                 allowed.add('presentation.sourcePlacement')
                 errors.append('List the verified sources after the table.')
             errors.extend(validate_plan(proposal, question, repair_fields=allowed, previous_action=prior,
-                                        supplied_target=supplied_target and proposal.continuation=='clarification'))
+                                        supplied_target=supplied_target and proposal.continuation=='clarification',
+                                        awaiting_condition=bool(waiting_field)))
             if intent and intent.clarification:
                 allowed.add('clarification')
             if pending and pending.missing in ('condition', 'unit'):
@@ -519,6 +560,10 @@ async def _propose(model, message, current, previous=None, *, language=None,
                 query_wording = without_format_examples(question)
                 normalize_hosts(proposal,query_wording)
                 requested_fields = tuple(normalize_condition_fields(proposal, matched))
+                if waiting_field:
+                    proposal.unresolvedRequirements = []
+                    return PendingClarification(question, 'condition', page=current, plan=proposal,
+                                                condition_field=waiting_field)
                 if isinstance(action, ObjectAction) and action.target.mode == 'reference':
                     reference = typed_reference(query_wording)
                     if reference and reference.type == action.target.type and explicit_context_scope(query_wording) is None:

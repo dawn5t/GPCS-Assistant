@@ -62,6 +62,7 @@ class PendingClarification:
     plan: QueryPlan | None = None
     previous: SessionObject | None = None
     revision_base: PlannedQuery | None = None
+    condition_field: str | None = None
 
 
 @dataclass

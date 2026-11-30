@@ -173,10 +173,10 @@ def filter_evidence(plan, path, value, unit=None, aliases=(), *, within=None):
 
 def validate_plan(plan: QueryPlan, message: str, *, repair_fields: set[str],
                   previous_action: ObjectAction | SearchAction | MethodAction | CatalogAction | DialogueAction | None = None,
-                  supplied_target: bool = False) -> list[str]:
+                  supplied_target: bool = False, awaiting_condition: bool = False) -> list[str]:
     previous_search = previous_action if isinstance(previous_action, SearchAction) else None
     errors = []
-    if plan.unresolvedRequirements and not isinstance(plan.action,DialogueAction):
+    if plan.unresolvedRequirements and not isinstance(plan.action,DialogueAction) and not awaiting_condition:
         errors.append('Unresolved requirements: ' + '; '.join(plan.unresolvedRequirements))
     for requirement in plan.requirements:
         if not requirement.quote or requirement.quote not in message:
@@ -264,7 +264,7 @@ def validate_plan(plan: QueryPlan, message: str, *, repair_fields: set[str],
         _, destination = host_change_operands(message) if previous_search else (None, None)
         if destination is not None and not action.hosts:
             errors.append('The user asked to change the host. Supply the new host or ask for it.')
-        if not (action.hosts or action.conditions or previous_search): errors.append('At least one filter is required.')
+        if not (action.hosts or action.conditions or previous_search or awaiting_condition): errors.append('At least one filter is required.')
         if action.combination != 'and' or not action.sameRecord:
             errors.append('Only AND on the same record is supported.')
         wording = QUOTED_NAME.sub(' ', message)

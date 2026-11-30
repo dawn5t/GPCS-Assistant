@@ -34,6 +34,45 @@ def planned_client(proposals, upstream, **settings):
     return TestClient(create_app(config,gpcs_transport=httpx.MockTransport(upstream),model_transport=httpx.MockTransport(model)))
 
 
+@pytest.mark.parametrize('path,question,quote,content,expected', [
+    ('action.content', '给我实验“Fixture A”的登记方法及来源。', '登记方法及来源', 'registration', 'answer'),
+    ('action.tool', 'Show the registered method for experiment "Fixture A".', 'registered method', 'registration', 'answer'),
+    ('action.content', 'Show the registered method’s steps for experiment "Fixture A".', 'steps', 'steps', 'answer'),
+    ('action.content', '查实验“Fixture A”的登记方法。不要步骤。', '登记方法', 'steps', None),
+    ('action.content', '查实验“Fixture A”的登记方法。表头写步骤。', '步骤', 'steps', None),
+    ('action.content', 'Show an overview of experiment "Fixture A".', 'overview', 'registration', None),
+    ('action.tool', '查看实验“Fixture A”的概览。格式示例：登记方法。', '登记方法', 'registration', None),
+])
+def test_method_operation_evidence_is_bound_to_the_requested_read(path, question, quote, content, expected):
+    reads = []
+
+    def upstream(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(request.url.path)
+        if request.url.path == '/api/experiment/view':
+            return httpx.Response(200, json={'items': [{'ID': 77, 'name': 'Fixture A'}]})
+        if request.url.path == '/api/experiment/detail/77':
+            return httpx.Response(200, json={'ID': 77, 'name': 'Fixture A', 'records': [], 'methodID': 42})
+        assert request.url.path == '/api/method/detail/42'
+        return httpx.Response(200, json={'ID': 42, 'name': 'Fixture Method', 'operations': []})
+
+    proposal = dict(action=dict(tool='experiment_method', content=content,
+                    target=dict(type='experiment', mode='name', value='Fixture A')),
+                    requirements=[dict(path=path, role='presentation', quote=quote)])
+    with planned_client([proposal, {'changes': []}], upstream) as client:
+        if expected is None:
+            expect_plan_unverified(client, 'method-evidence', question)
+            assert reads == []
+            return
+        answer = send(client, question)
+    assert answer.get('status') == expected, answer
+    assert reads == ['/api/experiment/view', '/api/experiment/detail/77', '/api/method/detail/42']
+    assert {item['sourceId'] for item in answer['sources']} == {'experiment:77', 'method:42'}
+    if content == 'registration':
+        assert answer['experimentMethod']['registrationState'] == 'verified'
+
+
 @pytest.mark.parametrize('message',['元件Marker-X8的名称','Show part Marker-X8 information','元件“Marker-X8”的名称'])
 def test_explicit_named_target_repairs_page_reference_before_reading_page(message):
     reads=[]

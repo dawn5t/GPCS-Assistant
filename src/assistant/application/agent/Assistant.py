@@ -232,6 +232,10 @@ class Assistant:
                 if prepared.plan and prepared.plan.continuation == 'new':
                     session.failed_request = session.failed_plan = None
                 summary = text(options.language, _target_prompt(prepared.target) if prepared.target else 'target')
+                if prepared.condition_field:
+                    field = '培养基' if options.language == 'zh' and prepared.condition_field == 'Medium' else prepared.condition_field
+                    summary = (f'What value should I use for {field}?' if options.language == 'en'
+                               else f'请提供{field}的值。')
                 if prepared.missing == 'record':
                     summary = ('Which record ID should I read in the new experiment?' if options.language == 'en'
                                else '要查新实验里的哪条记录？请提供记录编号。')

@@ -3,7 +3,7 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal
 
-from assistant.application.Query import MAX_SEARCH_CONDITIONS, Condition, DialogueAction, QueryPlan, SearchAction
+from assistant.application.Query import MAX_SEARCH_CONDITIONS, Condition, DialogueAction, QueryPlan, Requirement, SearchAction
 from assistant.application.agent.QueryIntent import QUOTED_NAME, without_format_examples
 
 
@@ -50,6 +50,15 @@ _DISPLAY_SUFFIX = re.compile(r'\s*(?:这一列|这列|的列名|字段名|(?:col
 _SET_VALUE = re.compile(r'\s*(?:(?:改|换|替换|设置)(?:成|为|用)|(?:set|change|switch)(?:\s+it)?\s+to)\s*', re.I)
 _BARE_VALUE = re.compile(r'\s*([A-Za-z0-9][A-Za-z0-9_.+-]*[A-Za-z0-9_+-]|[A-Za-z0-9])')
 _NEGATED = re.compile(r'不(?:是|为|等于|含)|排除|除外|\b(?:not|except|exclude)\b|[!≠]=?', re.I)
+_VALUE_TO_BE_GIVEN = re.compile(
+    r'下一(?:条|轮)|(?:稍后|之后|回头)(?:再)?\s*(?:给|补|告诉|提供)|(?:还没|尚未|未)\s*(?:给|提供|指定|确定)|'
+    r'待定|待补|缺少|问我|\b(?:later|missing|not\s+(?:provided|specified|given|set)|ask\s+me|'
+    r'will\s+(?:give|provide|specify)|not\s+yet\s+specified)\b', re.I,
+)
+_UNSUPPLIED_VALUE = re.compile(
+    r'不知道|不确定|没决定|还没(?:选|想好|确定)|取消|算了|'
+    r"\b(?:i\s+don[’']t\s+know|not\s+sure|undecided|never\s+mind|skip|cancel)\b", re.I)
+_ALTERNATIVE_FILTER = re.compile(r'或者?|\s+or\s+', re.I)
 
 
 @dataclass(frozen=True)
@@ -65,6 +74,84 @@ class ConditionMention:
     comparison_text: str
     value_update: bool
     operand_end: int | None = None
+
+
+def missing_search_value(plan: QueryPlan, message: str, mentions: list[ConditionMention]) -> str | None:
+    """Identify an explicitly deferred equality operand, independently of the model's error label."""
+    action = plan.action
+    if (not isinstance(action, SearchAction) or len(plan.unresolvedRequirements) != 1
+            or len(action.conditions) >= MAX_SEARCH_CONDITIONS):
+        return None
+    wording = QUOTED_NAME.sub(' ', without_format_examples(message))
+    if _ALTERNATIVE_FILTER.search(wording):
+        return None
+    labels = {name: name for name in _CONDITION_NAMES}
+    labels.update(FIELD_ALIASES)
+    labels.update(_FIELD_DESCRIPTIONS)
+    unresolved = plan.unresolvedRequirements[0]
+    if not _VALUE_TO_BE_GIVEN.search(unresolved):
+        return None
+    fields = set()
+    for label, field in labels.items():
+        declared = re.compile(r'(?<![A-Za-z0-9_.-])' + re.escape(label) + r'(?![A-Za-z0-9_.-])', re.I)
+        if not declared.search(unresolved) and not re.search(r'\b' + re.escape(field) + r'\b', unresolved, re.I):
+            continue
+        for occurrence in declared.finditer(wording):
+            prefix = wording[:occurrence.start()]
+            comparison = _COMPARISON.match(wording, occurrence.end())
+            if (comparison and comparison.lastgroup != 'eq') or any(
+                    pattern.search(prefix) for scope, pattern in _FIELD_SCOPES.items() if scope != 'record'):
+                return None
+            clause = _CLAUSE_END.split(prefix)[-1] + re.split(_CLAUSE_END, wording[occurrence.start():], maxsplit=1)[0]
+            if _VALUE_TO_BE_GIVEN.search(clause) and not _COLUMN_LABEL.search(prefix):
+                fields.add(field)
+    if len(fields) != 1:
+        return None
+    field = fields.pop()
+    if any(item.field.casefold() == field.casefold() for item in (*mentions, *action.conditions)):
+        return None
+    return field
+
+
+def fill_search_value(saved: QueryPlan, proposal: QueryPlan, field: str,
+                      question: str, reply: str) -> tuple[QueryPlan, ConditionMention] | None:
+    """Append the literal reply to a verified non-executed search."""
+    if not isinstance(saved.action, SearchAction) or not isinstance(proposal.action, SearchAction):
+        return None
+    supplied = [item for item in proposal.action.conditions
+                if FIELD_ALIASES.get(item.field, item.field).casefold() == field.casefold()]
+    if len(supplied) != 1:
+        return None
+    condition = supplied[0]
+    if condition.op != 'eq' or condition.scope != 'record' or condition.unit is not None:
+        return None
+    labels = {field, *(label for label, key in (FIELD_ALIASES | _FIELD_DESCRIPTIONS).items() if key == field)}
+    name = '(?:' + '|'.join(re.escape(label) for label in sorted(labels, key=len, reverse=True)) + ')'
+    value = str(condition.value)
+    if not value.strip():
+        return None
+    wording = without_format_examples(reply)
+    unquoted = QUOTED_NAME.sub(' ', wording)
+    if _NEGATED.search(unquoted) or _UNSUPPLIED_VALUE.search(unquoted) or _ALTERNATIVE_FILTER.search(unquoted):
+        return None
+    literal = re.fullmatch(
+        r'\s*(?:' + name + r'\s*(?:名称|名字|(?:的)?值|name|value)?\s*(?:是|为|用|就用|is|=)?\s*)?'
+        r'(?:(?:那就|就|用|选)\s*|(?:use|try|just|make it)\s+)?'
+        r'["“「『]?(?P<value>' + re.escape(value) + r')["”」』]?\s*(?:吧|即可|please)?[。.!！\s]*',
+        wording, re.I)
+    if literal is None or literal['value'] != value:
+        return None
+    value_start = len(question) + 1 + literal.start('value')
+    index = len(saved.action.conditions)
+    completed = saved.model_copy(deep=True)
+    completed.action.conditions.append(condition.model_copy(update={'field': field}))
+    completed.continuation = 'clarification'
+    completed.requirements = [item.model_copy(update={'source': 'context'}) for item in completed.requirements]
+    completed.requirements.append(Requirement(role='filter', path=f'action.conditions[{index}].value',
+                                              quote=value, source='current', start=literal.start('value')))
+    mention = ConditionMention(field, field, 'eq', value_start, 'record', None,
+                               True, False, '', False, value_start + len(value))
+    return completed, mention
 
 
 def _spoken_operand(message: str, unquoted: str, field_end: int) -> tuple[int, str | None, str] | None:
