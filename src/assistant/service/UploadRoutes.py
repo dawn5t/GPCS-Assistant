@@ -36,17 +36,17 @@ FILE_REQUEST = {
 
 
 def register_upload_routes(app: FastAPI, config: Settings, upload: ExperimentUpload | None,
-                           drafts: ExperimentDrafts | None, *, method_target_label: str | None = None):
+                           drafts: ExperimentDrafts | None):
     access = UploadAccess(config)
 
     @app.get(ROOT)
     async def upload_availability(request: Request):
-        if (upload is None and method_target_label is None) or not access.authorized(request):
+        if (upload is None and not config.upload_entry_types) or not access.authorized(request):
             return {'available': False}
-        result = {'available': True, 'targetLabel': upload.profile.targetLabel if upload else method_target_label,
-                  'draftsAvailable': drafts is not None}
-        if method_target_label is not None:
-            result['entryTypes'] = ['method']
+        label = upload.profile.targetLabel if upload else config.upload_target_label or config.upload_target_key
+        result = {'available': True, 'targetLabel': label, 'draftsAvailable': drafts is not None}
+        if config.upload_entry_types:
+            result['entryTypes'] = list(config.upload_entry_types)
         if upload is None:
             result['experimentAvailable'] = False
         return result

@@ -72,6 +72,12 @@ authenticated 尚未接入可信身份适配，当前保持不可用；shared �
 
 草稿响应包含 `draftId`、`version`、`status`、`targetLabel`、`fields`、`issues`、`receipt` 与 `previousReceipts`。回执包含 `requestId`、`status`、`objectId` 与 `reportUrl`。确认只作用于显示的版本。核验对照标题、日期、作者、步骤及其顺序和空引用。已进入可能写入状态的任务按原回执读取恢复。目标拒绝和名称占用冲突可以重新预检，旧报告连同确认内容继续可查。
 
+### 元件 GenBank 草稿
+
+能力返回 `entryTypes` 中的 `part` 时，使用 `/assistant/experiment-uploads/parts/drafts/{draftId}`。建立草稿用 multipart 的单个 `file` 和 `data`，后者为 JSON 文本 `{name, functionality, note}`。文件接受一个 `.gb` 或 `.gbk`。名称由用户给出，需匹配原件中一个明确的标签以及该名称、类型、原件对应的目标库审批。预检保留文件原始字节。QC 显示审批依据，原核非 CDS 的审批参照项目 V1.0。
+
+GET 恢复草稿，POST `/edit` 接收完整字段和 `version`，POST `/confirm` 或 `/recheck` 接收 `{version}`。报告位于 `/assistant/experiment-uploads/parts/receipts/{requestId}/report`。回执沿用方法的字段，`source` 额外提供文件名、大小、SHA-256 和已经匹配的标签。已取得编号的核验包括名称、类型、说明、原件归档记录和下载内容。
+
 ## 2. 会话与请求
 
 活动对话采用服务端短时内存会话，完整成功回答另存本机 SQLite 历史。会话绑定可信身份和 scopeKey，闲置 30 分钟失效，最近 6 轮结果留在内存，并保留当前对象选择，每个身份最多 5 个会话。初版部署单进程。进程重启后旧 conversationId 追问返回 conversation_expired，历史仍可读取，网页可复制旧问题开始新会话。对话状态存对象编号和简短问句，证据每轮重新读取。

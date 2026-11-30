@@ -78,7 +78,8 @@ class Settings(BaseSettings):
 
     # Opt-in isolated registration. Query settings confer no write access.
     upload_profile: Path | None = None
-    upload_entry_types: tuple[Literal['method'], ...] = Field(default=(), max_length=1)
+    upload_entry_types: tuple[Literal['method', 'part'], ...] = ()
+    upload_part_name_approvals: Path | None = None
     upload_url: HttpUrl | None = None
     upload_authorization: SecretStr | None = None
     upload_token: SecretStr | None = None
@@ -98,6 +99,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode='after')
     def validate_upload_preview(self):
+        if len(self.upload_entry_types) != len(set(self.upload_entry_types)):
+            raise ValueError('Upload entry types must be unique.')
         if self.upload_profile is None and not self.upload_entry_types:
             return self
         if not all((self.upload_url, self.upload_token, self.upload_origin, self.upload_directory)):

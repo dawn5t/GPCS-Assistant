@@ -5,6 +5,7 @@ from time import perf_counter
 
 import httpx
 from fastapi import FastAPI
+from pydantic import TypeAdapter
 
 from assistant.Settings import Settings
 from assistant.application.agent.Assistant import Assistant
@@ -12,6 +13,8 @@ from assistant.application.conversation.Conversation import Conversations
 from assistant.application.upload.ExperimentDrafts import ExperimentDrafts
 from assistant.application.upload.ExperimentUpload import ExperimentUpload
 from assistant.application.upload.MethodDrafts import MethodDrafts
+from assistant.application.upload.PartDrafts import PartDrafts
+from assistant.contracts.Part import PartNameApproval
 from assistant.contracts.Upload import UploadProfile
 from assistant.infrastructure.DraftStore import DraftStore
 from assistant.infrastructure.ExperimentClient import ExperimentClient
@@ -19,8 +22,11 @@ from assistant.infrastructure.History import History
 from assistant.infrastructure.MethodClient import MethodClient
 from assistant.infrastructure.MethodDraftStore import MethodDraftStore
 from assistant.infrastructure.ModelClient import Model
+from assistant.infrastructure.PartClient import PartClient
+from assistant.infrastructure.PartDraftStore import PartDraftStore
 from assistant.infrastructure.UploadReceipt import UploadReceipts
 from assistant.service.MethodRoutes import register_method_routes
+from assistant.service.PartRoutes import register_part_routes
 from assistant.service.Routes import register_routes
 from assistant.service.UploadRoutes import register_upload_routes
 
@@ -30,6 +36,7 @@ def create_app(settings=None, *, gpcs_transport=None, model_transport=None, uplo
     upload = None
     drafts = None
     methods = None
+    parts = None
     upload_http = None
     profile = UploadProfile.model_validate_json(config.upload_profile.read_bytes()) if config.upload_profile else None
     if profile or config.upload_entry_types:
@@ -51,12 +58,22 @@ def create_app(settings=None, *, gpcs_transport=None, model_transport=None, uplo
                 upload, DraftStore(config.upload_directory, scope, config.upload_operator_key),
                 lambda request_id: Model(config, model_transport, request_id=request_id),
             )
+        label = config.upload_target_label or (profile.targetLabel if profile else config.upload_target_key)
         if 'method' in config.upload_entry_types:
-            label = config.upload_target_label or (profile.targetLabel if profile else config.upload_target_key)
             methods = MethodDrafts(
                 MethodClient(upload_http, config.response_bytes, config.upload_catalog_pages, config.upload_objects),
                 MethodDraftStore(config.upload_directory, scope, config.upload_operator_key),
                 label, deadline=config.upload_deadline,
+            )
+        if 'part' in config.upload_entry_types:
+            approval_path = config.upload_part_name_approvals
+            approvals = (TypeAdapter(list[PartNameApproval]).validate_json(approval_path.read_bytes())
+                         if approval_path is not None else [])
+            parts = PartDrafts(
+                PartClient(upload_http, config.response_bytes, config.upload_max_bytes,
+                           config.upload_catalog_pages, config.upload_objects),
+                PartDraftStore(config.upload_directory, scope, config.upload_operator_key),
+                label, deadline=config.upload_deadline, name_approvals=approvals,
             )
 
     @asynccontextmanager
@@ -72,6 +89,7 @@ def create_app(settings=None, *, gpcs_transport=None, model_transport=None, uplo
     conversations = Conversations(config, clock, history)
     assistant = Assistant(config, gpcs_transport, model_transport)
     register_routes(app, config, assistant, conversations, history, gpcs_transport=gpcs_transport)
-    register_upload_routes(app, config, upload, drafts, method_target_label=methods.target_label if methods else None)
+    register_upload_routes(app, config, upload, drafts)
     register_method_routes(app, config, methods)
+    register_part_routes(app, config, parts)
     return app
