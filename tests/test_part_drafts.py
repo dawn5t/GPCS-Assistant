@@ -1,6 +1,7 @@
 import hashlib
 import json
-from contextlib import asynccontextmanager
+import sqlite3
+from contextlib import asynccontextmanager, closing
 from email import policy
 from email.parser import BytesParser
 from uuid import uuid4
@@ -299,6 +300,32 @@ def test_positive_id_is_preserved_while_original_is_unavailable_or_changed(tmp_p
         verified = action(client, url, 'recheck', 1).raise_for_status().json()
         assert verified['receipt']['status'] == 'verified' and verified['receipt']['objectId'] == 31
     assert target.detail_requests == [31, 31, 31, 31]
+    assert len(target.received) == 1
+
+
+def test_legacy_part_receipt_can_be_rechecked_after_reopening(tmp_path):
+    target = Target()
+    target.download_status = 404
+    url = f'{ROOT}/drafts/{uuid4()}'
+    with client_for(tmp_path, target) as client:
+        create(client, url).raise_for_status()
+        waiting = action(client, url, 'confirm', 1).raise_for_status().json()['receipt']
+        assert waiting['status'] == 'awaiting_readback'
+
+    # Before name approvals, the persisted receipt omitted this optional field.
+    request_id = waiting['requestId']
+    with closing(sqlite3.connect(tmp_path / 'parts.sqlite3')) as connection, connection:
+        row = connection.execute('SELECT state FROM part_receipt WHERE request_id=?', (request_id,)).fetchone()
+        legacy = json.loads(row[0])
+        legacy['frozen'].pop('naming_approval')
+        connection.execute('UPDATE part_receipt SET state=? WHERE request_id=?', (json.dumps(legacy), request_id))
+
+    target.download_status = None
+    with client_for(tmp_path, target) as client:
+        assert client.get(url, headers=AUTH).json()['receipt'] == waiting
+        verified = action(client, url, 'recheck', 1).raise_for_status().json()['receipt']
+        assert verified['status'] == 'verified' and verified['objectId'] == waiting['objectId']
+        assert verified['requestId'] == request_id
     assert len(target.received) == 1
 
 

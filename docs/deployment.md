@@ -51,6 +51,8 @@ python -m venv .venv
 
 元件录入将 `part` 加到 `GPCS_ASSISTANT_UPLOAD_ENTRY_TYPES`。目标需启用单文件 GenBank，并放行[元件草稿及报告路由](api.md#元件-genbank-草稿)。`GPCS_ASSISTANT_UPLOAD_PART_NAME_APPROVALS` 指向部署侧的私有 JSON 数组，元素包含已批准的 `name`、`functionality`、原件 `sha256` 和审批 `reference`。应用启动时读取。元件预检和确认都要求三个字段精确匹配一条审批，审批依据随确认版本保留。配置缺省时仍能预检并查看具体待办原因。
 
+遗传背景录入将 `context` 加到 `GPCS_ASSISTANT_UPLOAD_ENTRY_TYPES`，目标需启用单文件背景 GenBank，并放行[遗传背景草稿及报告路由](api.md#遗传背景-genbank-草稿)。备份保留各已启用类型的私有存储及回执。
+
 以下配置使用合成名称与编号。启用前，在目标库核实对象详情、CSV 模板及元数据规格。`templateFile` 默认要求 `experiment-registration.csv`，可显式配置其他已获准模板。变更 API 地址前先归档待核对回执，并核实迁移后的库和实验身份。
 
 ```json

@@ -78,7 +78,7 @@ class Settings(BaseSettings):
 
     # Opt-in isolated registration. Query settings confer no write access.
     upload_profile: Path | None = None
-    upload_entry_types: tuple[Literal['method', 'part'], ...] = ()
+    upload_entry_types: tuple[Literal['method', 'part', 'context'], ...] = ()
     upload_part_name_approvals: Path | None = None
     upload_url: HttpUrl | None = None
     upload_authorization: SecretStr | None = None

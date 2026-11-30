@@ -78,6 +78,12 @@ authenticated 尚未接入可信身份适配，当前保持不可用；shared �
 
 GET 恢复草稿，POST `/edit` 接收完整字段和 `version`，POST `/confirm` 或 `/recheck` 接收 `{version}`。报告位于 `/assistant/experiment-uploads/parts/receipts/{requestId}/report`。回执沿用方法的字段，`source` 额外提供文件名、大小、SHA-256 和已经匹配的标签。已取得编号的核验包括名称、类型、说明、原件归档记录和下载内容。
 
+### 遗传背景 GenBank 草稿
+
+能力返回 `entryTypes` 中的 `context` 时，使用 `/assistant/experiment-uploads/contexts/drafts/{draftId}`。multipart 接收单个 `.gb` 或 `.gbk` 文件及 `data`，后者为 JSON 文本 `{name, host, contextType}`。类型可选 `replication`、`transcription`、`translation` 或 `other`。其他字段沿用草稿的版本、确认和回执约定。报告路径为 `/assistant/experiment-uploads/contexts/receipts/{requestId}/report`。
+
+正编号回读核验名称、宿主、类型、引用与单元概要。原始文件由 Assistant 私有保存并记录 SHA-256。报告列出 GPCS 实际提供的回读范围。响应丢失且缺少正编号时，原请求保持待核对，不按同名记录确认。
+
 ## 2. 会话与请求
 
 活动对话采用服务端短时内存会话，完整成功回答另存本机 SQLite 历史。会话绑定可信身份和 scopeKey，闲置 30 分钟失效，最近 6 轮结果留在内存，并保留当前对象选择，每个身份最多 5 个会话。初版部署单进程。进程重启后旧 conversationId 追问返回 conversation_expired，历史仍可读取，网页可复制旧问题开始新会话。对话状态存对象编号和简短问句，证据每轮重新读取。

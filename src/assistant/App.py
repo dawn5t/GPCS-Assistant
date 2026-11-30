@@ -10,12 +10,15 @@ from pydantic import TypeAdapter
 from assistant.Settings import Settings
 from assistant.application.agent.Assistant import Assistant
 from assistant.application.conversation.Conversation import Conversations
+from assistant.application.upload.ContextDrafts import ContextDrafts
 from assistant.application.upload.ExperimentDrafts import ExperimentDrafts
 from assistant.application.upload.ExperimentUpload import ExperimentUpload
 from assistant.application.upload.MethodDrafts import MethodDrafts
 from assistant.application.upload.PartDrafts import PartDrafts
 from assistant.contracts.Part import PartNameApproval
 from assistant.contracts.Upload import UploadProfile
+from assistant.infrastructure.ContextClient import ContextClient
+from assistant.infrastructure.ContextDraftStore import ContextDraftStore
 from assistant.infrastructure.DraftStore import DraftStore
 from assistant.infrastructure.ExperimentClient import ExperimentClient
 from assistant.infrastructure.History import History
@@ -25,6 +28,7 @@ from assistant.infrastructure.ModelClient import Model
 from assistant.infrastructure.PartClient import PartClient
 from assistant.infrastructure.PartDraftStore import PartDraftStore
 from assistant.infrastructure.UploadReceipt import UploadReceipts
+from assistant.service.ContextRoutes import register_context_routes
 from assistant.service.MethodRoutes import register_method_routes
 from assistant.service.PartRoutes import register_part_routes
 from assistant.service.Routes import register_routes
@@ -37,6 +41,7 @@ def create_app(settings=None, *, gpcs_transport=None, model_transport=None, uplo
     drafts = None
     methods = None
     parts = None
+    contexts = None
     upload_http = None
     profile = UploadProfile.model_validate_json(config.upload_profile.read_bytes()) if config.upload_profile else None
     if profile or config.upload_entry_types:
@@ -75,6 +80,12 @@ def create_app(settings=None, *, gpcs_transport=None, model_transport=None, uplo
                 PartDraftStore(config.upload_directory, scope, config.upload_operator_key),
                 label, deadline=config.upload_deadline, name_approvals=approvals,
             )
+        if 'context' in config.upload_entry_types:
+            contexts = ContextDrafts(
+                ContextClient(upload_http, config.response_bytes, config.upload_catalog_pages),
+                ContextDraftStore(config.upload_directory, scope, config.upload_operator_key),
+                label, deadline=config.upload_deadline,
+            )
 
     @asynccontextmanager
     async def lifespan(app):
@@ -92,4 +103,5 @@ def create_app(settings=None, *, gpcs_transport=None, model_transport=None, uplo
     register_upload_routes(app, config, upload, drafts)
     register_method_routes(app, config, methods)
     register_part_routes(app, config, parts)
+    register_context_routes(app, config, contexts)
     return app
