@@ -14,6 +14,7 @@ from assistant.application.Conversation import PendingChoice, PendingClarificati
 from assistant.infrastructure.GPCSClient import CatalogMatch, GPCS
 from assistant.infrastructure.ModelClient import Model
 from assistant.application.agent.Planning import plan
+from assistant.application.agent.RecordResume import retain_record_correction
 from assistant.application.agent.AssociationIntent import association_intent
 from assistant.application.Query import ObjectAction, SearchAction, MethodAction, CatalogAction, DialogueAction, PlannedQuery, QueryPlan, Target, TargetKind
 from assistant.application.agent.Validation import resolve_reference
@@ -154,6 +155,7 @@ class Assistant:
         gpcs = gpcs or GPCS(self.config,self.gpcs_transport,self.gpcs_semaphore)
         model = Model(self.config,self.model_transport,gpcs.deadline,request_id=body.requestId)
         pending = session.pending_page
+        clarification = session.clarification
         question = body.message
         requested_fields = ()
         selection = body.selection.candidateId if body.selection else None
@@ -220,7 +222,6 @@ class Assistant:
             if dialogue:
                 result.update(status='answer',summary=text(options.language,dialogue)[:self.config.chat_reply_chars])
                 return result
-            clarification = session.clarification
             prepared = await plan(model, body.message, page, session.current, language=options.language,
                                   pending=clarification, last=session.last_query,
                                   failed_request=session.failed_request, failed_plan=session.failed_plan,
@@ -349,9 +350,14 @@ class Assistant:
             except Failure as exc:
                 if exc.code not in ('invalid_search_name','object_not_found'): raise
                 result.update(status='clarification',summary=error_message(exc.code,exc.message,options.language) if exc.code=='invalid_search_name' else text(options.language,'match_changed'))
-                return result
+                obj = None
             if session.pending:
                 session.pending.plan=proposal
+            elif (obj is None and clarification and clarification.missing == 'target'
+                  and clarification.target == 'experiment' and proposal.continuation == 'clarification'
+                  and action.tool == 'record_measurements'):
+                session.clarification = retain_record_correction(clarification, proposal, question)
+                result['status'] = 'clarification'
             if obj is None: return result
         if action.chooseRelated:
             await self._offer_related(gpcs,result,session,body.message,action.chooseRelated,obj)

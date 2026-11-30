@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import Field, model_validator
 
 from assistant.application.Conversation import PendingClarification
-from assistant.application.Query import PlannedQuery, PlanUnverified, QueryValue, Requirement, Target
+from assistant.application.Query import ObjectAction, PlannedQuery, PlanUnverified, QueryPlan, QueryValue, Requirement, Target
 from assistant.application.agent.QueryIntent import (
     ID_WIDTH, QUOTED_NAME, numbered_mentions, record_reference_matches, standalone_target, without_format_examples,
 )
@@ -53,7 +53,9 @@ Use correct for a record correction. If this message also identifies the experim
 Use unclear for uncertain, excluded, conflicting or absent experiment identities. A sample ID is not an experiment.
 Use new only for an independent question. Return the compact decision, not a query plan."""
 
-_UNCERTAIN = re.compile(r'不(?:确定|知道|清楚)|可能|也许|要么|或者|\b(?:maybe|perhaps|either|unsure|uncertain|not sure|or)\b', re.I)
+_UNCERTAIN = re.compile(
+    r"不(?:确定|知道|清楚)|可能|也许|要么|或者|"
+    r"\b(?:maybe|perhaps|either|unsure|uncertain|not sure|(?:don['’]t|do not) know|or)\b", re.I)
 _EXCLUDED = re.compile(r'不是|不对|排除|(?:先)?(?:别|不要|不用|暂缓|暂停)查|\b(?:not|never|exclude\w*)\b', re.I)
 _CLAUSE_END = re.compile(r'[,，;；。!?！？\n]|\.(?=\s|$)')
 _AFFIRMATION = re.compile(r"\s*(?:(?:它|这个|那个|编号|名称|名字|实验)?(?:就是|是|叫|叫做|名为)|"
@@ -142,6 +144,25 @@ def _confirmed_target(reply: ExperimentReply, message: str) -> Target | None:
     return target if confirmed else None
 
 
+def retain_record_correction(pending: PendingClarification, proposal: QueryPlan, question: str) -> PendingClarification:
+    saved = pending.plan
+    if not (saved and isinstance(saved.action, ObjectAction) and isinstance(proposal.action, ObjectAction)):
+        return pending
+    if proposal.action.recordId == saved.action.recordId:
+        return pending
+    evidence = next((item for item in proposal.requirements
+                     if item.path == 'action.recordId' and item.source == 'current'), None)
+    if evidence is None or evidence.start is None:
+        return pending
+    plan = saved.model_copy(deep=True)
+    plan.action.recordId = proposal.action.recordId
+    plan.requirements = [item for item in plan.requirements if item.path != 'action.recordId']
+    plan.requirements.append(evidence.model_copy(update={
+        'source': 'context', 'start': len(pending.question) + 1 + evidence.start,
+    }))
+    return replace(pending, question=question, plan=plan)
+
+
 async def resume_record(model, message: str, pending: PendingClarification) -> PlannedQuery | PendingClarification | None:
     saved = pending.plan
     visible = without_format_examples(message)
@@ -215,10 +236,7 @@ async def resume_record(model, message: str, pending: PendingClarification) -> P
                                                  source='current', start=message.index(reply.recordQuote)))
         if reply.decision in ('unclear','correct'):
             if updated_record:
-                # Once this reply becomes retained context its offsets address the joined question.
-                plan.requirements[-1].source = 'context'
-                plan.requirements[-1].start += len(pending.question) + 1
-                return replace(pending, question=question, plan=plan)
+                return retain_record_correction(pending, plan, question)
             if reply.decision == 'correct':
                 return pending
             explicit = numbered_mentions(message)
@@ -228,20 +246,16 @@ async def resume_record(model, message: str, pending: PendingClarification) -> P
                     and not _UNCERTAIN.search(message) and not _EXCLUDED.search(message)):
                 payload['validationErrors'] = ['Check the explicit experiment in the current reply.']
                 continue
-            # Recheck a possible full title once. Only a bound name proposal
-            # can reach the catalog, and resolution still requires an exact match.
+            # An abstention cannot supply a guessed identity. A complete literal
+            # reply can still be checked against the visible catalog by exact name.
             name = visible.strip().rstrip('。.!！').rstrip()
-            if (model.calls < model.config.model_calls and 'validationErrors' not in payload
-                    and visible == message and 0 < len(name) <= 200
+            if (visible == message and 0 < len(name) <= 200
                     and not _RECORD_LABEL.search(request) and not _CLAUSE_END.search(name)
                     and not _UNCERTAIN.search(request) and not _EXCLUDED.search(request)
                     and not _OTHER_SLOT.search(request) and not explicit):
-                payload['validationErrors'] = [
-                    'If the whole reply is an experiment title, copy the complete name and quote and use supply. '
-                    'The catalog verifies names you do not recognize. Keep unclear if it is not an affirmative title.'
-                ]
-                continue
-            return pending
+                reply = ExperimentReply(decision='supply', experimentName=name, quote=name)
+            else:
+                return pending
         target = _confirmed_target(reply, message)
         if target is None:
             return pending

@@ -73,13 +73,17 @@ def test_parent_and_corrected_record_keep_the_original_requested_columns(reply, 
     assert [(f['recordId'], f['value'], f['unit']) for f in answer['facts']] == [('B-50', 0, '')]
 
 
-@pytest.mark.parametrize('reply,eligible', [
-    ('2030.08.17 Lagoon-X9 Set B。', True),
-    ('Maybe 2030.08.17 Lagoon-X9 Set B.', False),
-    ('Not 2030.08.17 Lagoon-X9 Set B.', False),
-    ('Sample 2030.08.17 Lagoon-X9 Set B.', False),
+@pytest.mark.parametrize('reply,expected', [
+    ('2030.08.17 Lagoon-X9 Set B。', 'match'),
+    ('2030.08.17 Lagoon-X9 Set C。', 'no-match'),
+    ('2030.08.17 Lagoon-X9 Set D。', 'unavailable-candidate'),
+    ('实验「Missing Lagoon」，记录更正为 DEMO-B。', 'corrected-no-match'),
+    ('Maybe 2030.08.17 Lagoon-X9 Set B.', 'blocked'),
+    ('Not 2030.08.17 Lagoon-X9 Set B.', 'blocked'),
+    ('Sample 2030.08.17 Lagoon-X9 Set B.', 'blocked'),
+    ("I don't know.", 'blocked'),
 ])
-def test_abstention_rechecks_a_complete_title_without_reading_ambiguous_targets(reply, eligible):
+def test_abstention_checks_only_a_complete_title_for_an_exact_match(reply, expected):
     question = '查记录 DEMO-A 的测量值。'
     title = '2030.08.17 Lagoon-X9 Set B'
     draft = {'action': {'tool': 'record_measurements', 'recordId': 'DEMO-A',
@@ -92,21 +96,50 @@ def test_abstention_rechecks_a_complete_title_without_reading_ambiguous_targets(
             return httpx.Response(200, json={'items': []})
         reads.append(path)
         if path == '/api/experiment/view':
-            return httpx.Response(200, json={'items': [{'ID': 77, 'name': title}]})
+            _, needle = request.url.params['filter'].split('#', 1)
+            names = [
+                {'ID': 77, 'name': title}, {'ID': 78, 'name': '2030.08.17 Lagoon-X9 Set C Archive'},
+                {'ID': 79, 'name': '2030.08.17 Lagoon-X9 Set D'},
+                {'ID': 80, 'name': '2030.08.17 Lagoon-X9 Set D'},
+            ]
+            return httpx.Response(200, json={'items': [item for item in names if needle in item['name']]})
+        if path == '/api/experiment/detail/79':
+            return httpx.Response(404)
         assert path == '/api/experiment/detail/77'
         return httpx.Response(200, json={'ID': 77, 'name': title, 'records': [
-            {'ID': 'DEMO-A', 'name': 'Readout', 'value': 0, 'unit': ''}]})
+            {'ID': 'DEMO-A', 'name': 'Readout', 'value': 0, 'unit': ''},
+            {'ID': 'DEMO-B', 'name': 'Corrected readout', 'value': 2, 'unit': ''},
+        ]})
 
-    proposals = [{'decision': 'unclear'}, {'decision': 'supply', 'experimentName': title, 'quote': title}]
-    with scenario_client({question: draft, reply: proposals}, catalog) as client:
+    attempts = []
+
+    def abstain(payload):
+        attempts.append(payload['message'])
+        if expected == 'corrected-no-match':
+            return {'decision': 'correct', 'experimentName': 'Missing Lagoon', 'quote': '实验「Missing Lagoon」',
+                    'recordId': 'DEMO-B', 'recordQuote': '记录更正为 DEMO-B'}
+        return {'decision': 'unclear', 'quote': reply}
+
+    supply = {'decision': 'supply', 'experimentId': '77', 'quote': '77'}
+    with scenario_client({question: draft, reply: abstain, '77': supply}, catalog) as client:
         client.get('/assistant/capabilities')
         waiting = ask(client, 'waiting', question)
         assert waiting['status'] == 'clarification' and not reads
         answer = ask(client, 'title', reply, waiting)
-    if eligible:
-        assert answer['status'] == 'answer'
-        assert reads[0] == '/api/experiment/view' and set(reads[1:]) == {'/api/experiment/detail/77'}
-        assert [(item['recordId'], item['value']) for item in answer['facts']] == [('DEMO-A', 0)]
-        assert [item['sourceId'] for item in answer['sources']] == ['experiment:77']
-    else:
-        assert answer['status'] == 'clarification' and not reads
+        if expected == 'blocked':
+            assert answer['status'] == 'clarification' and not reads
+            return
+        if expected != 'match':
+            assert answer['status'] == 'clarification'
+            assert reads == (['/api/experiment/view', '/api/experiment/detail/79']
+                             if expected == 'unavailable-candidate' else ['/api/experiment/view'])
+            assert not answer['facts'] and not answer['candidates']
+            reads.clear()
+            answer = ask(client, 'supply-id', '77', answer)
+    assert answer['status'] == 'answer' and attempts == [reply]
+    if expected == 'match':
+        assert reads.pop(0) == '/api/experiment/view'
+    assert set(reads) == {'/api/experiment/detail/77'}
+    assert [(item['recordId'], item['value']) for item in answer['facts']] == (
+        [('DEMO-B', 2)] if expected == 'corrected-no-match' else [('DEMO-A', 0)])
+    assert [item['sourceId'] for item in answer['sources']] == ['experiment:77']
