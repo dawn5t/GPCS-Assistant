@@ -33,18 +33,20 @@ def _supports_record_evidence(draft: QueryPlan, item: Requirement, sources: dict
     if not isinstance(draft.action, ObjectAction) or not draft.action.recordId or not item.quote:
         return False
     identity = re.compile(r'(?<![\w./+|\-])' + re.escape(draft.action.recordId) + r'(?![\w/+|\-]|\.\w)', re.ASCII)
-    valid_spans = 0
+    spans: list[tuple[str, int, int]] = []
     for source, message in sources.items():
         if item.source is not None and item.source != source:
             continue
         wording = without_format_examples(message)
-        records = list(identity.finditer(wording))
         for quote in re.finditer(re.escape(item.quote), wording):
-            if item.start is not None and item.start != quote.start():
-                continue
-            if any(quote.start() <= record.start() and record.end() <= quote.end() for record in records):
-                valid_spans += 1
-    return valid_spans == 1
+            spans.append((wording, quote.start(), quote.end()))
+    if len(spans) > 1 and item.start is not None:
+        spans = [span for span in spans if span[1] == item.start]
+    if len(spans) != 1:
+        return False
+    wording, start, end = spans[0]
+    # Check the token in the original sentence, including characters outside the quote.
+    return any(ref.end() <= end for ref in identity.finditer(wording, start) if ref.start() < end)
 
 
 def merge_correction(draft: QueryPlan, correction: Correction, allowed: set[str],

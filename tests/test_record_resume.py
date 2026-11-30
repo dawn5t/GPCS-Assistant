@@ -6,7 +6,8 @@ from test_query_followups import ask, scenario_client
 
 
 @pytest.mark.parametrize('repair,expected', [
-    ('evidence', True), ('replace-target', False), ('invent-quote', False), ('replace-role', False),
+    ('evidence', True), ('unique-quote-wrong-position', True),
+    ('replace-target', False), ('invent-quote', False), ('replace-role', False),
     ('quote-display-instruction', False),
     ('cut-a-longer-record', False),
 ])
@@ -37,6 +38,8 @@ def test_record_evidence_repair_keeps_the_valid_identity_and_display(repair, exp
                               'quote-display-instruction': 'the value and source'}.get(repair, 'QA-2_5')}
         if repair == 'cut-a-longer-record':
             evidence['start'] = question.index('QA-2_50')
+        elif repair == 'unique-quote-wrong-position':
+            evidence['start'] = question.index('QA-2_5') + 1
         changes = []
         if repair == 'replace-target':
             changes.append({'operation': 'set', 'field': 'action.target', 'quote': '742',
