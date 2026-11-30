@@ -34,6 +34,7 @@ _COMPARISON = re.compile(
 _NUMBER = re.compile(r'[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?')
 _PREDICATE_END = re.compile(
     r'\s*(?:$|[，、。；？！,;?!）)\]]|\.(?![0-9A-Za-z])|'
+    r'(?:吧|即可|就行)\s*(?=$|[，、。；？！,;?!]|\.(?![0-9A-Za-z]))|'
     r'的(?:同一|所有|全部|实验|记录|数据集)|(?:且|并且|和|及|或)|'
     r'\b(?:and|or|on|in|for|with|please)\b)', re.I,
 )

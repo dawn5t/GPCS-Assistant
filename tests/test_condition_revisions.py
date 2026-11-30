@@ -57,6 +57,44 @@ def test_value_evidence_must_point_to_the_real_filter_occurrence():
     assert calls == []
 
 
+@pytest.mark.parametrize('replace_with', ['Beta', 'Beta-X'])
+def test_medium_revisions_accept_a_sentence_particle_and_keep_the_confirmed_host(replace_with):
+    initial = '查宿主标签精确为 Host-A、培养基为 Alpha 的实验，给实验编号和来源。'
+    change = f'培养基换成 {replace_with} 吧，其他照旧。'
+    next_change = '培养基改成 Gamma 吧，其他照旧。'
+    initial_plan = search([('Medium', 'Alpha')])
+    initial_plan['action']['hosts'] = [{'value': 'Host-A'}]
+    initial_plan['requirements'].append({'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'Host-A'})
+    initial_plan['presentation'] = {'format': 'table', 'columns': ['experimentId', 'source']}
+    updates = {change: replace_with, next_change: 'Gamma'}
+    proposals = {initial: initial_plan}
+    for message, value in updates.items():
+        revised = search([('Medium', value)])
+        revised['continuation'] = 'revision'
+        proposals[message] = [revised, {'changes': []}]
+    calls = []
+
+    def lookup(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        assert request.url.path == '/api/experiment/search'
+        conditions = [json.loads(item) for item in request.url.params.get_list('condition')]
+        calls.append((request.url.params.get_list('host'), [(item['field'], item['value']) for item in conditions]))
+        return httpx.Response(200, json={'items': [{'experimentId': 77, 'name': 'Synthetic experiment',
+                                          'methodId': None, 'contextIds': [], 'recordIds': [], 'conditions': []}],
+                                        'total': 1, 'hasMore': False, 'nextCursor': None, 'generation': 'fixture'})
+
+    with scenario_client(proposals, lookup) as client:
+        client.get('/assistant/capabilities')
+        first = ask(client, 'initial-filter', initial)
+        second = ask(client, 'change-medium', change, first)
+        third = ask(client, 'change-medium-again', next_change, second)
+    assert calls == [(['Host-A'], [('Medium', value)]) for value in ('Alpha', replace_with, 'Gamma')]
+    for answer in (second, third):
+        assert answer['display']['columns'] == ['experimentId', 'source']
+        assert [source['sourceId'] for source in answer['sources']] == ['experiment:77']
+
+
 def test_bare_value_cannot_choose_between_two_unfilled_fields():
     initial = '我要按培养基和温度筛实验，值稍后给。'
     reply = '就 LB。'
