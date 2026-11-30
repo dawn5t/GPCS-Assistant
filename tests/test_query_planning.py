@@ -231,6 +231,7 @@ def test_two_alternatives_for_one_condition_report_the_capability_limit(model_co
         answer = send(client, question)
     assert answer['status'] == 'unsupported'
     assert 'same record' in answer['summary']
+    assert 'Which value should I check first?' in answer['summary']
     assert not answer['sources']
     assert all(path == '/api/part/view' for path in reads)
 

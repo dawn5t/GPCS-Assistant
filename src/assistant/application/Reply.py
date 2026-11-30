@@ -77,7 +77,10 @@ MESSAGES: dict[str, tuple[str, str]] = {
     'query_target': ('请说明要查的元件或实验名称，以及想看哪些数据。', 'Specify a part or experiment name and the data you want to see.'),
     'plan_unverified': ('这次没能核实完整的查询要求，请重试。', 'I could not verify the full request. Please try again.'),
     'plan_unavailable': ('这次未能完成查询，请稍后重试。', 'The query could not be completed. Please try again shortly.'),
-    'condition_combination': ('目前可以按同一条记录查询同时满足的条件。请指定要一起匹配的条件。', 'I can match conditions that all hold on the same record. Which conditions should be required together?'),
+    'condition_combination': (
+        '一次查询可以匹配同一条记录上同时满足的条件。备选值可以分开查。你想先查哪个值？',
+        'I can match conditions that all hold on the same record. Alternatives can be checked separately. Which value should I check first?',
+    ),
     'method_body_exact': ('方法正文支持按包含词语查询。你想查找哪个词语？', 'I can find terms contained in method text. Which term should I look for?'),
     'association_grain': ('你要实验清单，还是逐条测量记录？', 'Would you like an experiment list or individual measurement records?'),
     'record_ambiguous': ('有多个可能的记录，请用引号给出完整记录编号。', 'Several record IDs could match. Please give the complete ID in quotes.'),

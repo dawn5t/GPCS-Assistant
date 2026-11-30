@@ -151,6 +151,8 @@ def fill_search_value(saved: QueryPlan, proposal: QueryPlan, field: str,
     literal = re.fullmatch(
         r'\s*(?:(?:the\s+)?' + name + r'\s*(?:名称|名字|(?:的)?值|name|value)?\s*(?:是|为|用|就用|is|=)?\s*)?'
         r'(?:(?:(?:那)?就\s*)?(?:用|取|选)\s*|(?:那)?就\s*|(?:use|try|just|make it)\s+)?'
+        # A leading, unquoted qualifier must not backtrack into the operand.
+        r'(?:(?:exactly|precisely)\s+)?+'
         r'["“「『]?(?P<value>' + re.escape(value) + r')["”」』]?\s*(?:吧|即可|please)?[。.!！\s]*',
         wording, re.I)
     if literal is not None and literal['value'] == value:

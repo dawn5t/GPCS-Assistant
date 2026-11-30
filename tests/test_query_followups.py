@@ -677,6 +677,12 @@ def test_a_negated_registration_does_not_change_the_missing_object(question):
      'Give experiment IDs and sources. I still have to say which Medium.', 'The medium is Broth-A.', False),
     ("Find experiments with exact host label Host-X and Batch >= 4. "
      "Filter Medium on that row, but I haven't given you the medium value yet.", 'Medium = Broth-A.', False),
+    ("Find experiments with exact host label Host-X and Batch >= 4. "
+     "Filter Medium on that row, but I haven't given you the medium value yet.", 'Exactly Broth-A.', False),
+    ("Find experiments with exact host label Host-X and Batch >= 4. "
+     "Filter Medium on that row, but I haven't given you the medium value yet.", 'Precisely Broth-A.', False),
+    ("Find experiments with exact host label Host-X and Batch >= 4. "
+     "Filter Medium on that row, but I haven't given you the medium value yet.", '"Exactly Broth-A".', False),
     ('Find experiments with exact host label Host-X and Batch >= 4. '
      'Give experiment IDs and sources. I still have to say which Medium.',
      'The medium I meant for this search is Broth-A.', False),
@@ -693,6 +699,11 @@ def test_a_negated_registration_does_not_change_the_missing_object(question):
 ])
 def test_an_incomplete_search_waits_for_the_value_and_retains_verified_filters(first, reply, echoes):
     medium_value = 'Broth-A(Lot1)' if '(Lot1)' in reply else 'Broth-A'
+    unsupported_value = reply == 'Precisely Broth-A.'
+    if unsupported_value:
+        medium_value = 'Precisely Broth-A'
+    elif reply == '"Exactly Broth-A".':
+        medium_value = 'Exactly Broth-A'
     partial = dict(action=dict(tool='experiment_search', hosts=[dict(value='Host-X', match='exact')],
                    conditions=[dict(field='Batch', op='gte', value=4)]),
                    presentation=dict(columns=['experimentId', 'source']),
@@ -745,6 +756,9 @@ def test_an_incomplete_search_waits_for_the_value_and_retains_verified_filters(f
             waiting = ask(client, 'medium-alternatives', alternatives, waiting)
             assert waiting['status'] == 'clarification' and searches == []
         answer = ask(client, 'fill-medium', reply, waiting)
+    if unsupported_value:
+        assert answer['status'] == 'clarification' and searches == []
+        return
     assert answer['status'] == 'answer'
     assert answer['display']['columns'] == ['experimentId', 'source']
     assert [item['sourceId'] for item in answer['sources']] == ['experiment:77']
