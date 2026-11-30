@@ -857,6 +857,61 @@ def test_possessive_reference_after_page_change_waits_before_reading_either_part
         assert set(requests) <= {'/api/part/view'}
 
 
+@pytest.mark.parametrize('instruction,model_columns,expected,unavailable', [
+    ('Give the measurement name, value, unit, and source link.',
+     [], ['measurementName', 'value', 'unit', 'source'], []),
+    ('List the measurement name, stored value, unit, and source.',
+     ['measurement name', 'value', 'unit'], ['measurementName', 'value', 'unit', 'source'], []),
+    ('请列出单位、测量名称、原始值和来源链接。',
+     ['测量名称', 'value', 'unit'], ['unit', 'measurementName', 'value', 'source'], []),
+    ('Show the measurement name and unit without source links.',
+     ['measurement name', 'unit'], ['measurementName', 'unit'], []),
+    ('Include measurement name, DOI, unit, and source.',
+     ['measurement name', 'DOI', 'unit'], ['measurementName', 'DOI', 'unit', 'source'], ['DOI']),
+    ('The caption is “Show measurement name and unit”. Give the original value.',
+     ['value'], ['value'], []),
+    ('Do not include the unit or show the source. Give only the original value.',
+     ['value'], ['value'], []),
+    ('Give the value for now. Actually, show only the source link.',
+     ['source'], ['source'], []),
+    ('Show the unit, DOI, and source link.',
+     ['unit'], ['unit', 'DOI', 'source'], ['DOI']),
+    ('Show QA-1_8 as stored.',
+     [], ['measurementName', 'value', 'unit', 'source'], []),
+    ('Show QA-1_8 as stored.',
+     ['value'], ['value'], []),
+])
+def test_exact_record_keeps_requested_columns_and_order(instruction, model_columns, expected, unavailable):
+    question = 'Read record QA-1_8 in experiment 77. ' + instruction
+    reads = []
+
+    def upstream(request):
+        path = request.url.path
+        if path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(path)
+        assert path == '/api/experiment/detail/77'
+        return httpx.Response(200, json={'ID': 77, 'name': 'Fixture experiment', 'records': [
+            {'ID': 'QA-1_8', 'name': 'Signal', 'value': 0, 'unit': 'au'},
+            {'ID': 'QA-1_9', 'name': 'Other signal', 'value': 55, 'unit': 'au'},
+        ]})
+
+    proposal = dict(
+        action=dict(tool='record_measurements', target=dict(mode='id', type='experiment', id='77'), recordId='QA-1_8'),
+        presentation=dict(format='table', columns=model_columns),
+        requirements=([dict(role='presentation', path='presentation.columns', quote=instruction)]
+                      if not instruction.endswith('as stored.') else []),
+    )
+    repair = {'changes': []}
+    with scenario_client({question: [proposal, repair]}, upstream) as client:
+        client.get('/assistant/capabilities')
+        answer = ask(client, 'record-projection', question)
+    assert reads == ['/api/experiment/detail/77']
+    assert answer['display']['columns'] == expected and answer['display']['unavailableColumns'] == unavailable
+    assert [(fact['recordId'], fact['value']) for fact in answer['facts']] == [('QA-1_8', 0)]
+    assert [source['sourceId'] for source in answer['sources']] == ['experiment:77']
+
+
 @pytest.mark.parametrize('first,proposed_name,choice,expected', [
     ('查实验“Fixture Prior”的登记方法。', 'Fixture Prior', '刚才那个',
      ['/api/experiment/view', '/api/experiment/detail/88']),

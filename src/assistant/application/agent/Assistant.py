@@ -15,6 +15,7 @@ from assistant.infrastructure.GPCSClient import CatalogMatch, GPCS
 from assistant.infrastructure.ModelClient import Model
 from assistant.application.agent.Planning import plan
 from assistant.application.agent.RecordResume import retain_record_correction
+from assistant.application.agent.RecordProjection import RECORD_COLUMNS
 from assistant.application.agent.AssociationIntent import association_intent
 from assistant.application.Query import ObjectAction, SearchAction, MethodAction, CatalogAction, DialogueAction, PlannedQuery, QueryPlan, Target, TargetKind
 from assistant.application.agent.Validation import resolve_reference
@@ -36,7 +37,7 @@ from assistant.application.query.Retrieval import (
 
 SUPPORTED_COLUMNS = {'part_experiments':{'experimentId','name','relationshipKinds','methodId','source'},
                      'experiment_search':{'experimentId','name','matchingRecords','matchingConditions','methodId','source'},
-                     'record_measurements':{'recordId','measurementName','value','unit','source'}}
+                     'record_measurements':RECORD_COLUMNS}
 
 DIALOGUE = {
     '你好': 'greeting', '您好': 'greeting', '你好呀': 'greeting',

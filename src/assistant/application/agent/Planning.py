@@ -20,6 +20,7 @@ from assistant.application.agent.ConditionFields import (
 )
 from assistant.application.agent.Followups import remove_search_echoes, revise_query
 from assistant.application.agent.RecordResume import resume_record
+from assistant.application.agent.RecordProjection import record_projection
 from assistant.application.agent.QueryIntent import (
     QUOTED_NAME, standalone_target, explicit_context_scope, has_named_target, numbered_mentions,
     failed_request_target, short_context_scope, typed_reference, without_format_examples,
@@ -508,6 +509,7 @@ async def _propose(model, message, current, previous=None, *, language=None,
             if question != message and question.endswith('\n' + message):
                 sources['context'] = question[:-len(message)-1]
             action = proposal.action
+            record_projection(proposal, question)
             method_content = (_method_evidence_content(question)
                               if isinstance(action, ObjectAction) and action.tool == 'experiment_method' else None)
             for requirement in proposal.requirements:
