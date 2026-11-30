@@ -57,10 +57,11 @@ def test_value_evidence_must_point_to_the_real_filter_occurrence():
     assert calls == []
 
 
-@pytest.mark.parametrize('replace_with', ['Beta', 'Beta-X'])
-def test_medium_revisions_accept_a_sentence_particle_and_keep_the_confirmed_host(replace_with):
+@pytest.mark.parametrize('wording,replace_with', [('Beta', 'Beta'), ('Beta-X', 'Beta-X'),
+                                                ('“Beta, supplemented”', 'Beta, supplemented')])
+def test_medium_revisions_accept_a_sentence_particle_and_keep_the_confirmed_host(wording, replace_with):
     initial = '查宿主标签精确为 Host-A、培养基为 Alpha 的实验，给实验编号和来源。'
-    change = f'培养基换成 {replace_with} 吧，其他照旧。'
+    change = f'培养基换成 {wording} 吧，其他照旧。'
     next_change = '培养基改成 Gamma 吧，其他照旧。'
     initial_plan = search([('Medium', 'Alpha')])
     initial_plan['action']['hosts'] = [{'value': 'Host-A'}]
@@ -71,7 +72,10 @@ def test_medium_revisions_accept_a_sentence_particle_and_keep_the_confirmed_host
     for message, value in updates.items():
         revised = search([('Medium', value)])
         revised['continuation'] = 'revision'
-        proposals[message] = [revised, {'changes': []}]
+        proposals[message] = [revised, {'changes': [
+            {'operation': 'set', 'field': 'action.conditions[0].value', 'value': value, 'quote': value},
+            {'operation': 'set', 'field': 'action.hosts', 'value': [{'value': 'Host-A'}], 'quote': value},
+        ]}]
     calls = []
 
     def lookup(request):
@@ -93,6 +97,34 @@ def test_medium_revisions_accept_a_sentence_particle_and_keep_the_confirmed_host
     for answer in (second, third):
         assert answer['display']['columns'] == ['experimentId', 'source']
         assert [source['sourceId'] for source in answer['sources']] == ['experiment:77']
+
+
+@pytest.mark.parametrize('suffix', ['去掉宿主', '这次只按实验级条件查', '或者换成 Gamma'])
+@pytest.mark.parametrize('includes_suffix', [False, True])
+def test_single_value_revision_does_not_skip_another_clause(suffix, includes_suffix):
+    initial = '查宿主标签精确为 Host-A、培养基为 Alpha 的实验。'
+    change = f'培养基换成 Beta 吧，{suffix}。'
+    initial_plan = search([('Medium', 'Alpha')])
+    initial_plan['action']['hosts'] = [{'value': 'Host-A'}]
+    initial_plan['requirements'].append({'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'Host-A'})
+    value = f'Beta 吧，{suffix}' if includes_suffix else 'Beta'
+    revised = search([('Medium', value)])
+    revised['continuation'] = 'revision'
+    model_calls = []
+
+    def propose(payload):
+        model_calls.append(payload.get('repair', False))
+        if not payload.get('repair'):
+            return revised
+        return {'changes': [{'operation': 'set', 'field': 'action.hosts', 'value': [{'value': 'Host-A'}], 'quote': 'Beta'}]}
+
+    calls = []
+    with scenario_client({initial: initial_plan, change: propose}, catalog(calls)) as client:
+        client.get('/assistant/capabilities')
+        first = ask(client, 'initial', initial)
+        expect_plan_unverified(client, 'revise', change, first)
+    assert model_calls == [False, True]
+    assert calls == [['Medium']]
 
 
 def test_bare_value_cannot_choose_between_two_unfilled_fields():

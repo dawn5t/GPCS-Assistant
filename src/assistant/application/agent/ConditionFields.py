@@ -49,6 +49,12 @@ _CLAUSE_END = re.compile(r'[，、。；？！,;?!\r\n]|(?:并且|以及|并|且
 _COLUMN_LABEL = re.compile(r'(?:列名|表头|展示列|输出字段|\b(?:column|header)(?:\s+name)?)\s*[:：]?\s*$', re.I)
 _DISPLAY_SUFFIX = re.compile(r'\s*(?:这一列|这列|的列名|字段名|(?:column|header|values?)\b)', re.I)
 _SET_VALUE = re.compile(r'\s*(?:(?:改|换|替换|设置)(?:成|为|用)|(?:set|change|switch)(?:\s+it)?\s+to)\s*', re.I)
+KEEP_FILTERS = re.compile(
+    r'(?:其余|其他|其它)(?:的?条件)?(?:都|均)?(?:照旧|不变|保持(?:原样|不变))|'
+    r'\b(?:keep|leave)\s+(?:all\s+)?(?:the\s+)?(?:other\s+(?:filters|conditions)|rest|everything\s+else)'
+    r'\s+(?:the\s+same|unchanged|as\s+is)\b', re.I,
+)
+_VALUE_EDIT_END = re.compile(r'\s*(?:(?:吧|即可|就行|please\b)\s*)?(?:[，,。.!！]+\s*)?', re.I)
 _BARE_VALUE = re.compile(r'\s*([A-Za-z0-9][A-Za-z0-9_.+-]*[A-Za-z0-9_+-]|[A-Za-z0-9])')
 _NEGATED = re.compile(r'不(?:是|为|等于|含)|排除|除外|\b(?:not|except|exclude)\b|[!≠]=?', re.I)
 _VALUE_TO_BE_GIVEN = re.compile(
@@ -87,6 +93,7 @@ class ConditionCheck:
     errors: list[str]
     matched: list[ConditionMention | None]
     unsupported_combination: bool = False
+    verified_value_change: bool = False
 
 
 def missing_search_value(plan: QueryPlan, message: str, mentions: list[ConditionMention]) -> str | None:
@@ -518,6 +525,22 @@ def _has_alternative_operand(message: str, mention: ConditionMention) -> bool:
     return bool(second and _PREDICATE_END.match(message, second.end()))
 
 
+def _only_replaces_value(condition: Condition, mention: ConditionMention, message: str) -> bool:
+    if not isinstance(condition.value, str):
+        return False
+    prefix = message[:mention.value_start]
+    field = re.escape(mention.requested)
+    if not re.fullmatch(r'\s*(?:(?:只|仅)\s*)?(?:(?:把|将|please\s+)\s*)?' + field + _SET_VALUE.pattern,
+                        prefix, re.I):
+        return False
+    quoted = QUOTED_NAME.match(message, mention.value_start)
+    token = quoted or _BARE_VALUE.match(message, mention.value_start)
+    if token is None or (token[0][1:-1] if quoted else token[1]) != condition.value:
+        return False
+    tail = message[_VALUE_EDIT_END.match(message, token.end()).end():].strip(' \t\r\n。.!！')
+    return not tail or KEEP_FILTERS.fullmatch(tail) is not None
+
+
 def check_conditions(plan: QueryPlan, message: str, mentions: list[ConditionMention], *, repair_fields: set[str], reviewed: bool = False,
                      unit_reply: str | None = None, previous: SearchAction | None = None,
                      pending_question: str | None = None, current_message: str | None = None
@@ -566,10 +589,20 @@ def check_conditions(plan: QueryPlan, message: str, mentions: list[ConditionMent
         if re.search(r'(?:或(?:者)?|\bor\b)\s*(?:(?:the|a)\s+)?(?:条件\s*|(?:record\s+)?condition\s+)?'
                      + re.escape(right[1]) + r'\s*', wording[left[0]:right[0]], re.I):
             return ConditionCheck(errors, matched, unsupported_combination=True)
-    if not reviewed and any(mention is not None and mention.needs_review for mention in matched):
+    verified_value_change = False
+    if previous is not None and len(action.conditions) == 1 and not action.hosts and not action.removeConditions and not errors:
+        condition = action.conditions[0]
+        mention = matched[0]
+        original = previous_condition(condition, previous)
+        verified_value_change = bool(
+            mention and mention.value_update and original
+            and (condition.op, condition.scope, condition.unit) == (original.op, original.scope, original.unit)
+            and _only_replaces_value(condition, mention, message)
+        )
+    if not reviewed and not verified_value_change and any(mention is not None and mention.needs_review for mention in matched):
         errors.append('Independently check the comparison and scope of the original condition wording. '
                       'Preserve every condition and host, with exact field/value pairs.')
-    return ConditionCheck(errors, matched)
+    return ConditionCheck(errors, matched, verified_value_change=verified_value_change)
 
 
 def normalize_condition_fields(plan: QueryPlan, matches: list[ConditionMention | None]) -> list[str]:
