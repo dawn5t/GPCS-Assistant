@@ -1,5 +1,5 @@
 """Evidence assembled from verified record identities, never model values."""
-from assistant.application.Reply import text, error_message
+from assistant.application.conversation.Reply import text, error_message
 import json
 import re
 from collections import Counter

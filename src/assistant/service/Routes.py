@@ -8,12 +8,12 @@ from fastapi.responses import JSONResponse
 from assistant.contracts.Contracts import (
     Query, Answer, ObjectRef, ConversationList, ConversationDetail, HistoryTurn, DeletedConversation,
 )
-from assistant.application.Access import authorize, capabilities
-from assistant.application.SourceAccess import verify_answers
+from assistant.application.access.Access import authorize, capabilities
+from assistant.application.access.SourceAccess import verify_answers
 from assistant.contracts.Failure import Failure
 from assistant.infrastructure.GPCSClient import GPCS
-from assistant.application.Conversation import Session
-from assistant.application.Reply import reply_options, error_message
+from assistant.application.conversation.Conversation import Session
+from assistant.application.conversation.Reply import reply_options, error_message
 from typing import Literal
 
 logger = logging.getLogger('uvicorn.error')

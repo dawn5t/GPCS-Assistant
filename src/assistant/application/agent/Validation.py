@@ -1,11 +1,11 @@
 """Check proposed parameters before performing any GPCS operation."""
 import re
 from decimal import Decimal, InvalidOperation
-from assistant.application.Query import ObjectAction, SearchAction, MethodAction, CatalogAction, DialogueAction, QueryPlan
+from assistant.application.query.QueryPlan import ObjectAction, SearchAction, MethodAction, CatalogAction, DialogueAction, QueryPlan
 from assistant.application.agent.QueryIntent import QUOTED_NAME, numbered_mentions, has_named_target, record_reference_matches, typed_reference
 from assistant.application.agent.ConditionFields import condition_errors
 from assistant.application.agent.AssociationIntent import association_errors
-from assistant.application.Query import CATALOG_FIELDS
+from assistant.application.query.QueryPlan import CATALOG_FIELDS
 from assistant.application.query.Fields import FIELDS
 
 SPECIES_ALIASES: dict[str, tuple[str, ...]] = {

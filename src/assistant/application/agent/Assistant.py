@@ -8,18 +8,18 @@ from uuid import uuid4
 
 
 from assistant.contracts.Failure import Failure
-from assistant.application.Reply import QueryError, ReplyOptions, reply_options, text, error_message
+from assistant.application.conversation.Reply import QueryError, ReplyOptions, reply_options, text, error_message
 from assistant.contracts.Contracts import ObjectRef
-from assistant.application.Conversation import PendingChoice, Session, SessionObject
+from assistant.application.conversation.Conversation import PendingChoice, Session, SessionObject
 from assistant.infrastructure.GPCSClient import CatalogMatch, GPCS
 from assistant.infrastructure.ModelClient import Model
 from assistant.application.agent.Planning import plan
 from assistant.application.agent.ConditionFields import normalize_condition_fields
 from assistant.application.agent.AssociationIntent import association_intent
-from assistant.application.Query import ObjectAction, SearchAction, MethodAction, CatalogAction, DialogueAction, Target, TargetKind
+from assistant.application.query.QueryPlan import ObjectAction, SearchAction, MethodAction, CatalogAction, DialogueAction, Target, TargetKind
 from assistant.application.agent.Validation import resolve_reference
-from assistant.application.Conversation import PendingQuery
-from assistant.application.Query import ExperimentSearch, SearchCondition, DataIntent, NameRef
+from assistant.application.conversation.Conversation import PendingQuery
+from assistant.application.query.QueryPlan import ExperimentSearch, SearchCondition, DataIntent, NameRef
 from assistant.application.query.Associations import association_page, AssociationState
 from assistant.application.query.AssociationSummary import summary_page
 from assistant.application.query.Measurements import record_measurements

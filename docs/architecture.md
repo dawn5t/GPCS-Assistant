@@ -20,9 +20,11 @@ graph LR
 | --- | --- |
 | `App.py`、`Settings.py` | 读取配置并装配应用及其依赖。 |
 | `service/`、`contracts/` | 处理 HTTP 请求与响应，定义输入、输出和错误类型。 |
-| `application/agent/` | 编排一次查询，校验计划，组织回答与来源。 |
-| `application/query/` | 执行各类只读查询，整理记录及来源证据。 |
-| `application/Access.py`、`application/Conversation.py`、`application/SourceAccess.py` | 管理访问范围与会话，并复核已有回答的来源权限。 |
+| `application/access/` | 确定共享访问范围，复核历史回答与缓存结果的来源权限。 |
+| `application/agent/` | 模型规划与校验，调度查询并编排回答。 |
+| `application/conversation/` | 管理会话状态、请求去重、回复偏好与系统消息。 |
+| `application/query/` | 定义执行计划，执行只读查询并整理记录、分页和来源。 |
+| `application/upload/` | 将实验文件整理为正式输入，编排预检、登记、恢复与回读对账。 |
 | `infrastructure/` | 封装 GPCS 和模型的请求协议，以及 SQLite 历史读写。 |
 
 实验录入 v1 是单独启用的本机预览能力。星汇科研助手面板的明确上传动作经可信入口访问 `service/UploadRoutes.py`。应用层统一预检输入，编排登记、恢复与核对。实验客户端使用单独配置的固定 GPCS API。原始上传内容、正式 CSV、元数据与恢复回执存入专用 SQLite；同一目标库的实验键占用与回执一起保存。查询模型和会话历史不持有写凭据。报告渲染只使用回执中的校验信息，可在现有浏览器打开。 [上传接口](api.md#实验录入-v1)

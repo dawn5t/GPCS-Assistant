@@ -1,9 +1,9 @@
 """Discover experiments from bounded, independently verified GPCS records."""
-from assistant.application.Reply import text
+from assistant.application.conversation.Reply import text
 import operator
 from dataclasses import dataclass, field
 
-from assistant.application.Query import ExperimentSearch, SearchCondition
+from assistant.application.query.QueryPlan import ExperimentSearch, SearchCondition
 from assistant.application.query.Retrieval import literal, notice
 from assistant.contracts.Contracts import ExperimentMatchCondition, ExperimentSearchItem, ExperimentSearchCoverage, ExperimentSearchResult
 from assistant.contracts.Failure import Failure

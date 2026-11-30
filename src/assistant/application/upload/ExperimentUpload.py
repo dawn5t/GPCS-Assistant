@@ -5,7 +5,7 @@ import hashlib
 import json
 from time import time
 
-from assistant.application.ExperimentInput import prepare_experiment
+from assistant.application.upload.ExperimentInput import prepare_experiment
 from assistant.contracts.Upload import ExperimentData, UploadIssue, UploadProfile, UploadStatus
 from assistant.infrastructure.ExperimentClient import ExperimentClient, UploadUpstreamError
 from assistant.infrastructure.UploadReceipt import Receipt, UploadReceipts

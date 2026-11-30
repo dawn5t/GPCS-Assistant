@@ -5,13 +5,13 @@ from collections.abc import Awaitable, Callable
 from typing import Literal, NotRequired, TypedDict
 from assistant.contracts.Contracts import Answer, Notice, Query
 from assistant.infrastructure.History import History
-from assistant.application.Query import DataIntent
-from assistant.application.Query import ExperimentSearch
+from assistant.application.query.QueryPlan import DataIntent
+from assistant.application.query.QueryPlan import ExperimentSearch
 from assistant.Settings import Settings
-from assistant.application.Query import QueryPlan
+from assistant.application.query.QueryPlan import QueryPlan
 from assistant.application.query.Associations import AssociationState
 from assistant.application.query.AssociationSummary import SummaryState
-from assistant.application.Reply import Language, ReplyOptions, reply_options, text
+from assistant.application.conversation.Reply import Language, ReplyOptions, reply_options, text
 from uuid import uuid4
 from assistant.contracts.Failure import Failure
 

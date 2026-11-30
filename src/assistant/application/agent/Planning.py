@@ -1,6 +1,6 @@
 """Plan one bounded read-only query and repair invalid proposals once."""
 from time import perf_counter
-from assistant.application.Query import QueryPlan
+from assistant.application.query.QueryPlan import QueryPlan
 from assistant.application.agent.ConditionFields import FIELD_ALIASES
 from assistant.application.agent.Validation import normalize_hosts, validate_plan
 from assistant.application.query.Fields import FIELDS

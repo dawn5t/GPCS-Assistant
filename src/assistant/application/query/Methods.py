@@ -1,5 +1,5 @@
 """Read and present GPCS method records within the current query budget."""
-from assistant.application.Reply import text
+from assistant.application.conversation.Reply import text
 from urllib.parse import quote, urlsplit
 
 from assistant.infrastructure.GPCSClient import GPCS

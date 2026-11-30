@@ -1,9 +1,9 @@
 """Page authorized experiment projections using session-bound continuation state."""
 from uuid import uuid4
-from assistant.application.Reply import reply_options, text
+from assistant.application.conversation.Reply import reply_options, text
 
-from assistant.application.Conversation import PendingPage, Session
-from assistant.application.Query import ExperimentSearch
+from assistant.application.conversation.Conversation import PendingPage, Session
+from assistant.application.query.QueryPlan import ExperimentSearch
 from assistant.application.query.Discovery import discover_experiments
 from assistant.application.query.Retrieval import literal, notice
 from assistant.contracts.Contracts import ExperimentSearchItem, ExperimentMatchCondition, ExperimentSearchResult, ExperimentSearchCoverage, MethodCoverage

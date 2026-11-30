@@ -3,7 +3,7 @@ from io import BytesIO, StringIO
 
 from openpyxl import Workbook
 
-from assistant.application.ExperimentInput import prepare_experiment
+from assistant.application.upload.ExperimentInput import prepare_experiment
 from assistant.contracts.Upload import UploadProfile
 
 

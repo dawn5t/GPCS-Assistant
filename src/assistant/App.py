@@ -8,8 +8,8 @@ from fastapi import FastAPI
 
 from assistant.Settings import Settings
 from assistant.application.agent.Assistant import Assistant
-from assistant.application.Conversation import Conversations
-from assistant.application.ExperimentUpload import ExperimentUpload
+from assistant.application.conversation.Conversation import Conversations
+from assistant.application.upload.ExperimentUpload import ExperimentUpload
 from assistant.contracts.Upload import UploadProfile
 from assistant.infrastructure.ExperimentClient import ExperimentClient
 from assistant.infrastructure.History import History

@@ -2,7 +2,7 @@
 from dataclasses import dataclass, replace
 from uuid import uuid4
 from assistant.contracts.Failure import Failure
-from assistant.application.Reply import text
+from assistant.application.conversation.Reply import text
 from assistant.application.query.Retrieval import notice
 
 @dataclass

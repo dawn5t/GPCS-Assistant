@@ -1,5 +1,5 @@
 """Organize verified evidence and validate model summaries and citations."""
-from assistant.application.Reply import text
+from assistant.application.conversation.Reply import text
 import json
 from time import perf_counter
 

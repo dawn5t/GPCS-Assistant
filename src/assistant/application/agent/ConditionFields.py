@@ -3,7 +3,7 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal
 
-from assistant.application.Query import Condition, DialogueAction, QueryPlan, SearchAction
+from assistant.application.query.QueryPlan import Condition, DialogueAction, QueryPlan, SearchAction
 from assistant.application.agent.QueryIntent import QUOTED_NAME, without_format_examples
 
 

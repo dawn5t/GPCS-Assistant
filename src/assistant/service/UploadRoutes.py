@@ -10,7 +10,7 @@ from fastapi.responses import HTMLResponse
 from starlette.datastructures import UploadFile
 
 from assistant.Settings import Settings
-from assistant.application.ExperimentUpload import ExperimentUpload, RequestConflict
+from assistant.application.upload.ExperimentUpload import ExperimentUpload, RequestConflict
 from assistant.contracts.Upload import UploadResult
 from assistant.infrastructure.UploadReceipt import Receipt
 from assistant.service.UploadReport import render_report
