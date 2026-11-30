@@ -56,12 +56,14 @@ _VALUE_TO_BE_GIVEN = re.compile(
     r'(?:我)?(?:将|会)(?:再|随后)?\s*(?:补(?:充|上)?|给出|提供|指定)|'
     r'待定|待补|缺少|问我|\b(?:later|missing|not\s+(?:provided|specified|given|set)|ask\s+me|'
     r'will\s+(?:give|provide|specify)|not\s+yet\s+specified|'
+    r"(?:have|has)(?:\s+not|n['’]t)\s+(?:given|provided|specified|supplied)\b[^.!?;\r\n]{0,90}\byet|"
     r'still\s+(?:have|need)\s+to\s+(?:say|specify|give|provide|tell\s+you))\b', re.I,
 )
 _UNSUPPLIED_VALUE = re.compile(
     r'不知道|不确定|没决定|还没(?:选|想好|确定)|取消|算了|'
     r"\b(?:i\s+don[’']t\s+know|not\s+sure|undecided|never\s+mind|skip|cancel)\b", re.I)
 _ALTERNATIVE_FILTER = re.compile(r'或者?|\s+or\s+', re.I)
+_VALUE_ALTERNATIVE = re.compile(r'\s*[,，]?\s*(?:或者?|或是|\bor\b)\s*(?:恰好是|等于|为|是|exactly\b|=)?\s*', re.I)
 
 
 @dataclass(frozen=True)
@@ -500,6 +502,19 @@ def _matched_conditions(plan: QueryPlan, message: str, mentions: list[ConditionM
     return matched
 
 
+def _has_alternative_operand(message: str, mention: ConditionMention) -> bool:
+    if not mention.explicit or mention.op not in ('eq', None):
+        return False
+    first = QUOTED_NAME.match(message, mention.value_start) or _BARE_VALUE.match(message, mention.value_start)
+    if first is None:
+        return False
+    alternative = _VALUE_ALTERNATIVE.match(message, first.end())
+    if alternative is None:
+        return False
+    second = QUOTED_NAME.match(message, alternative.end()) or _BARE_VALUE.match(message, alternative.end())
+    return bool(second and _PREDICATE_END.match(message, second.end()))
+
+
 def check_conditions(plan: QueryPlan, message: str, mentions: list[ConditionMention], *, repair_fields: set[str], reviewed: bool = False,
                      unit_reply: str | None = None, previous: SearchAction | None = None,
                      pending_question: str | None = None, current_message: str | None = None
@@ -528,6 +543,8 @@ def check_conditions(plan: QueryPlan, message: str, mentions: list[ConditionMent
         repair_fields.add(f'action.conditions[{i}]')
     errors.extend(f'Retain the original {mention.requested} condition with its value and comparison.' for mention in missing)
     wording = QUOTED_NAME.sub(lambda quote: ' ' * len(quote[0]), without_format_examples(message))
+    if any(_has_alternative_operand(without_format_examples(message), mention) for mention in mentions):
+        return ConditionCheck(errors, matched, unsupported_combination=True)
     host_terms = [item for item in re.finditer(r'宿主|\bhosts?\b', wording, re.I)
                   if not re.search(r'(?:表头|列名|显示|展示|输出|\b(?:display|show|output)\s+(?:the\s+)?)\s*$',
                                    wording[:item.start()], re.I)

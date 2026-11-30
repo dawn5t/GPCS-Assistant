@@ -211,6 +211,30 @@ def test_unsupported_condition_combination_explains_the_supported_query(model_co
     assert all(path == '/api/part/view' for path in reads)
 
 
+@pytest.mark.parametrize('model_combination,values', [('or', ['Alpha', 'Beta']), ('and', ['Alpha'])])
+@pytest.mark.parametrize('separator', [' ', ', '])
+def test_two_alternatives_for_one_condition_report_the_capability_limit(model_combination, values, separator):
+    reads = []
+
+    def catalog(request):
+        reads.append(request.url.path)
+        return httpx.Response(200, json={'items': []})
+
+    action = dict(tool='experiment_search', combination=model_combination, hosts=[dict(value='Host-A')],
+                  conditions=[dict(field='Medium', op='eq', value=value) for value in values])
+    requirements = [dict(role='filter', path='action.hosts[0].value', quote='Host-A')]
+    requirements.extend(dict(role='filter', path=f'action.conditions[{i}].value', quote=value)
+                        for i, value in enumerate(values))
+    question = f'Find experiments for host Host-A with medium exactly Alpha{separator}or exactly Beta on the same row.'
+
+    with planned_client([dict(action=action, requirements=requirements), {'changes': []}], catalog) as client:
+        answer = send(client, question)
+    assert answer['status'] == 'unsupported'
+    assert 'same record' in answer['summary']
+    assert not answer['sources']
+    assert all(path == '/api/part/view' for path in reads)
+
+
 def test_temporary_model_error_prompts_retry_without_asking_for_known_fields():
     def unavailable(request):
         raise httpx.ReadTimeout('fixture model timeout')

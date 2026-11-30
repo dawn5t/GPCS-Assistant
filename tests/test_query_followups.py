@@ -675,6 +675,8 @@ def test_a_negated_registration_does_not_change_the_missing_object(question):
      'Give experiment IDs and sources. I still have to say which Medium.', 'Medium is Broth-A.', False),
     ('Find experiments with exact host label Host-X and Batch >= 4. '
      'Give experiment IDs and sources. I still have to say which Medium.', 'The medium is Broth-A.', False),
+    ("Find experiments with exact host label Host-X and Batch >= 4. "
+     "Filter Medium on that row, but I haven't given you the medium value yet.", 'Medium = Broth-A.', False),
     ('Find experiments with exact host label Host-X and Batch >= 4. '
      'Give experiment IDs and sources. I still have to say which Medium.',
      'The medium I meant for this search is Broth-A.', False),
