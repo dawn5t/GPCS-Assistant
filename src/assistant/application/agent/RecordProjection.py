@@ -15,12 +15,16 @@ _ALIASES: dict[str, tuple[str, ...]] = {
 RECORD_COLUMNS = frozenset(_ALIASES)
 _CANONICAL = {alias.casefold(): name for name, aliases in _ALIASES.items() for alias in (name, *aliases)}
 _PROJECTION_START = re.compile(
-    r'\b(?:give|show|list|include|return|report|display)\s+(?:(?:me|just|only|the)\s+)*|'
-    r'(?:请\s*)?(?:只|仅)?(?:列出|列|给出|显示|提供|输出)\s*', re.I,
+    r'\b(?:give|show|list|include|return|report|display|provide|attach)\s+(?:(?:me|just|only|the)\s+)*|'
+    r'(?:请\s*)?(?:只|仅)?(?:列出|列|给出|显示|提供|输出|附(?:上)?)\s*', re.I,
 )
 _CLAUSE_END = re.compile(r'[。；;？！?!\n]|\.(?=\s|$)')
 _NEGATED_PROJECTION = re.compile(r"(?:不要|不用|无需|别|\b(?:never|do\s+not|don['’]t|without)\b)", re.I)
 _SEPARATOR = re.compile(r'\s*(?:[,，、]\s*(?:and\b\s*)?|\band\b|和|以及|及)\s*', re.I)
+_SOURCE_SUPPLEMENT = re.compile(
+    r'\s*(?:(?:请\s*)?(?:另|并)?附(?:上)?\s*(?:来源|来源链接)|'
+    r'(?:please\s+)?(?:also\s+)?(?:attach|add)\s+(?:the\s+)?(?:source|source\s+links?))\s*', re.I,
+)
 
 
 def record_projection(plan: QueryPlan, wording: str) -> None:
@@ -36,7 +40,9 @@ def record_projection(plan: QueryPlan, wording: str) -> None:
     )
     request = QUOTED_NAME.sub(lambda quote: ' ' * len(quote[0]), without_format_examples(wording))
     requests: list[list[str]] = []
-    for clause in _CLAUSE_END.split(request):
+    clauses = [clause for clause in _CLAUSE_END.split(request) if clause.strip()]
+    append_source = bool(clauses and _SOURCE_SUPPLEMENT.fullmatch(clauses[-1]))
+    for clause in clauses[:-1] if append_source else clauses:
         for lead in _PROJECTION_START.finditer(clause):
             if _NEGATED_PROJECTION.search(clause[:lead.start()]):
                 continue
@@ -56,4 +62,6 @@ def record_projection(plan: QueryPlan, wording: str) -> None:
             proposed = explicit
         else:
             proposed.extend(item for item in explicit if item not in proposed)
+    if append_source and proposed:
+        proposed.append('source')
     plan.presentation.columns = list(dict.fromkeys(proposed))

@@ -129,7 +129,13 @@ def test_missing_condition_cannot_execute_host_only_search():
     assert not any('experiment/search' in path for path in reads)
 
 
-def test_unsupported_condition_combination_explains_the_supported_query():
+@pytest.mark.parametrize('model_combination', [None, 'and', 'or'])
+@pytest.mark.parametrize('question', [
+    '查培养基为“LB”或者宿主是“Host-A”的实验。',
+    'Find experiments where Medium = "LB" or the host is "Host-A".',
+    'Find experiments where the host is "Host-A" or the Medium is "LB".',
+])
+def test_unsupported_condition_combination_explains_the_supported_query(model_combination, question):
     reads = []
 
     def upstream(request):
@@ -137,11 +143,20 @@ def test_unsupported_condition_combination_explains_the_supported_query():
         return httpx.Response(200, json={'items': []})
 
     proposal = {'action': {'tool': 'unsupported', 'reason': 'condition_combination'}}
-    with planned_client([proposal], upstream) as client:
-        answer = send(client, '查培养基为“LB”或者宿主是“Host-A”的实验。')
+    if model_combination:
+        proposal = {
+            'action': {'tool': 'experiment_search', 'combination': model_combination,
+                       'hosts': [{'value': 'Host-A'}],
+                       'conditions': [{'field': 'Medium', 'op': 'eq', 'value': 'LB'}]},
+            'requirements': [
+                {'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'Host-A'},
+                {'role': 'filter', 'path': 'action.conditions[0].value', 'quote': 'LB'},
+            ],
+        }
+    with planned_client([proposal, {'changes': []}], upstream) as client:
+        answer = send(client, question)
     assert answer['status'] == 'unsupported'
-    assert '同一条记录' in answer['summary']
-    assert '同时满足' in answer['summary']
+    assert '同一条记录' in answer['summary'] or 'same record' in answer['summary']
     assert answer['sources'] == []
     assert all(path == '/api/part/view' for path in reads)
 

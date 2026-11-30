@@ -680,11 +680,17 @@ def test_a_negated_registration_does_not_change_the_missing_object(question):
      'The medium I meant for this search is Broth-A.', False),
     ('找精确宿主标签为 Host-X、Batch >= 4 的实验，列编号和来源。'
      '我会补一项培养基的取值。', 'Broth-A', False),
+    ('找精确宿主标签为 Host-X、Batch >= 4 的实验，列编号和来源。'
+     '我会补一项培养基的取值。', '就取 Broth-A(Lot1)。', False),
+    ('Find experiments with exact host label Host-X and Batch >= 4. '
+     'Give experiment IDs and sources. I still have to say which Medium.',
+     'The Medium value I want is Broth-A.', False),
     ('Find experiments with exact host label Host-X and Batch >= 4. '
      'Give experiment IDs and sources. I still have to say which Medium.',
      'The medium is Broth-A. Switch the host from Host-X to Host-Y.', False),
 ])
 def test_an_incomplete_search_waits_for_the_value_and_retains_verified_filters(first, reply, echoes):
+    medium_value = 'Broth-A(Lot1)' if '(Lot1)' in reply else 'Broth-A'
     partial = dict(action=dict(tool='experiment_search', hosts=[dict(value='Host-X', match='exact')],
                    conditions=[dict(field='Batch', op='gte', value=4)]),
                    presentation=dict(columns=['experimentId', 'source']),
@@ -693,7 +699,7 @@ def test_an_incomplete_search_waits_for_the_value_and_retains_verified_filters(f
                        dict(role='filter', path='action.conditions[0].value', quote='Batch >= 4'),
                    ], unresolvedRequirements=['Medium value not provided'])
     filled_action = dict(tool='experiment_search',
-                         conditions=[dict(field='Medium', op='eq', value='Broth-A')])
+                         conditions=[dict(field='Medium', op='eq', value=medium_value)])
     index = 0
     if echoes:
         filled_action['hosts'] = [dict(value='Host-Y', match='exact')]
@@ -704,7 +710,7 @@ def test_an_incomplete_search_waits_for_the_value_and_retains_verified_filters(f
         filled_action['hosts'] = [dict(value='Host-Y', match='exact')]
     filled = dict(continuation='clarification', action=filled_action,
                   requirements=[dict(role='filter', path=f'action.conditions[{index}].value',
-                                     quote='Broth-A', source='current')])
+                                     quote=medium_value, source='current')])
     if host_edit:
         filled['requirements'].append(dict(role='filter', path='action.hosts[0].value', quote='Host-Y', source='current'))
     uncertain = '我还没选。'
@@ -742,7 +748,7 @@ def test_an_incomplete_search_waits_for_the_value_and_retains_verified_filters(f
     assert [item['sourceId'] for item in answer['sources']] == ['experiment:77']
     assert searches == [(['Host-Y' if host_edit else 'Host-X'], [
         dict(field='Batch', op='gte', value=4, scope='record', unit=None),
-        dict(field='Medium', op='eq', value='Broth-A', scope='record', unit=None),
+        dict(field='Medium', op='eq', value=medium_value, scope='record', unit=None),
     ])]
 
 
@@ -879,6 +885,12 @@ def test_possessive_reference_after_page_change_waits_before_reading_either_part
      ['measurement name', 'value', 'unit'], ['measurementName', 'value', 'unit', 'source'], []),
     ('请列出单位、测量名称、原始值和来源链接。',
      ['测量名称', 'value', 'unit'], ['unit', 'measurementName', 'value', 'source'], []),
+    ('这个记录里的信号名、读数和单位分别是什么？请附来源。',
+     ['measurement name', 'value', 'unit'], ['measurementName', 'value', 'unit', 'source'], []),
+    ('请列出测量名称、原始值和单位。请附来源。',
+     ['measurementName', 'value', 'unit'], ['measurementName', 'value', 'unit', 'source'], []),
+    ('List measurement name, value and unit. Attach the source link.',
+     ['measurementName', 'value', 'unit'], ['measurementName', 'value', 'unit', 'source'], []),
     ('Show the measurement name and unit without source links.',
      ['measurement name', 'unit'], ['measurementName', 'unit'], []),
     ('Include measurement name, DOI, unit, and source.',
@@ -1001,6 +1013,7 @@ def test_failed_named_experiment_and_page_are_both_possible_referents(first, pro
 @pytest.mark.parametrize('instruction,requires_choice', [
     ('If there are multiple matches, let me choose before showing details.', True),
     ('If there are multiple matches, ask me to pick one before returning details.', True),
+    ('If more than one matches, ask me which one.', True),
     ('If there are multiple matches, select all matching titles.', False),
     ('If there are multiple matches, do not ask me to choose.', False),
     ('If there are multiple matches, no need to ask me to choose. Show all matches.', False),

@@ -79,6 +79,13 @@ class ConditionMention:
     operand_end: int | None = None
 
 
+@dataclass(frozen=True)
+class ConditionCheck:
+    errors: list[str]
+    matched: list[ConditionMention | None]
+    unsupported_combination: bool = False
+
+
 def missing_search_value(plan: QueryPlan, message: str, mentions: list[ConditionMention]) -> str | None:
     """Identify an explicitly deferred equality operand, independently of the model's error label."""
     action = plan.action
@@ -140,19 +147,27 @@ def fill_search_value(saved: QueryPlan, proposal: QueryPlan, field: str,
         return None
     literal = re.fullmatch(
         r'\s*(?:(?:the\s+)?' + name + r'\s*(?:名称|名字|(?:的)?值|name|value)?\s*(?:是|为|用|就用|is|=)?\s*)?'
-        r'(?:(?:那就|就|用|选)\s*|(?:use|try|just|make it)\s+)?'
+        r'(?:(?:(?:那)?就\s*)?(?:用|取|选)\s*|(?:那)?就\s*|(?:use|try|just|make it)\s+)?'
         r'["“「『]?(?P<value>' + re.escape(value) + r')["”」』]?\s*(?:吧|即可|please)?[。.!！\s]*',
         wording, re.I)
     if literal is not None and literal['value'] == value:
         start, end = literal.span('value')
     else:
         operands = condition_mentions(wording, [condition])
-        if len(operands) != 1:
+        if len(operands) == 1:
+            operand = operands[0]
+            if operand.field.casefold() != field.casefold() or operand.op != 'eq' or operand.scope not in (None, 'record'):
+                return None
+            value_position = operand.value_start
+        elif not operands:
+            label = re.match(r'\s*(?:the\s+)?' + name + r'\s+value\b\s*', unquoted, re.I)
+            stated = _spoken_operand(wording, unquoted, label.end()) if label else None
+            if stated is None or stated[1] != 'eq':
+                return None
+            value_position = stated[0]
+        else:
             return None
-        operand = operands[0]
-        if operand.field.casefold() != field.casefold() or operand.op != 'eq' or operand.scope not in (None, 'record'):
-            return None
-        span = _value_span(condition, wording, operand.value_start)
+        span = _value_span(condition, wording, value_position)
         if span is None:
             return None
         start, end = span
@@ -488,10 +503,10 @@ def _matched_conditions(plan: QueryPlan, message: str, mentions: list[ConditionM
 def check_conditions(plan: QueryPlan, message: str, mentions: list[ConditionMention], *, repair_fields: set[str], reviewed: bool = False,
                      unit_reply: str | None = None, previous: SearchAction | None = None,
                      pending_question: str | None = None, current_message: str | None = None
-                     ) -> tuple[list[str], list[ConditionMention | None]]:
+                     ) -> ConditionCheck:
     action = plan.action
     if isinstance(action, DialogueAction) and (action.tool == 'unsupported' or (reviewed and action.tool == 'clarification')):
-        return [], []
+        return ConditionCheck([], [])
     if not mentions:
         operand = _conversation_operand(plan, message, pending_question, previous)
         if operand is not None:
@@ -499,8 +514,8 @@ def check_conditions(plan: QueryPlan, message: str, mentions: list[ConditionMent
     if not isinstance(action, SearchAction):
         if any(mention.explicit for mention in mentions) and re.search(r'实验|\bexperiments?\b', message, re.I):
             repair_fields.add('action')
-            return ['An explicit experiment condition filter requires experiment_search. Preserve the original condition and any host.'], []
-        return [], []
+            return ConditionCheck(['An explicit experiment condition filter requires experiment_search. Preserve the original condition and any host.'], [])
+        return ConditionCheck([], [])
     matched = _matched_conditions(plan, message, mentions, unit_reply, previous,
                                   message if current_message is None else current_message)
     errors = [
@@ -528,14 +543,13 @@ def check_conditions(plan: QueryPlan, message: str, mentions: list[ConditionMent
     for left, right in zip(operands, operands[1:]):
         if left[2] and right[2]:
             continue
-        if re.search(r'(?:或(?:者)?|\bor\b)\s*(?:条件\s*|(?:the\s+)?(?:record\s+)?condition\s+)?'
+        if re.search(r'(?:或(?:者)?|\bor\b)\s*(?:(?:the|a)\s+)?(?:条件\s*|(?:record\s+)?condition\s+)?'
                      + re.escape(right[1]) + r'\s*', wording[left[0]:right[0]], re.I):
-            repair_fields.add('clarification')
-            errors.append('The user joined distinct filters with OR; this tool supports AND only. Explain the condition_combination limit.')
+            return ConditionCheck(errors, matched, unsupported_combination=True)
     if not reviewed and any(mention is not None and mention.needs_review for mention in matched):
         errors.append('Independently check the comparison and scope of the original condition wording. '
                       'Preserve every condition and host, with exact field/value pairs.')
-    return errors, matched
+    return ConditionCheck(errors, matched)
 
 
 def normalize_condition_fields(plan: QueryPlan, matches: list[ConditionMention | None]) -> list[str]:

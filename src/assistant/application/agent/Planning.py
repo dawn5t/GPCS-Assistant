@@ -119,7 +119,8 @@ _METHOD_DISPLAY = re.compile(
 _STEP_EXCLUSION = re.compile(r'\b(?:no|without|omit)\b', re.I)
 _DUPLICATE_NAMES = re.compile(
     r'同名|重名|多个(?:同标题|同一标题|匹配)|'
-    r'\b(?:duplicate[sd]?|same\s+(?:title|name)|more\s+than\s+one\s+match|multiple\s+(?:matches|matching))\b', re.I)
+    r'\b(?:duplicate[sd]?|same\s+(?:title|name)|more\s+than\s+one\s+match(?:es)?|'
+    r'(?:multiple|several)\s+(?:matches|matching))\b', re.I)
 _CHOOSE_NAME = re.compile(
     r'(?:让我|请我|等我|由我)\s*(?:先)?(?:选|确认)|(?:先问我|问我选)|'
     r"\b(?:(?:let|have)\s+me|(?:ask|wait\s+for)\s+me\s+to|i(?:['’]ll|\s+will))"
@@ -589,11 +590,15 @@ async def _propose(model, message, current, previous=None, *, language=None,
                     and len({(item.field, item.op, item.scope) for item in mentions}) > MAX_SEARCH_CONDITIONS):
                 request = DialogueAction(tool='clarification', missingSlot='condition', reason=text(language, 'conditions_limit'))
                 return PlannedQuery(QueryPlan(action=request), question)
-            condition_errors, matched = check_conditions(
+            checked = check_conditions(
                 proposal, question, mentions, repair_fields=allowed, reviewed=attempt>0, unit_reply=unit_reply, current_message=message,
                 pending_question=pending.question if pending and pending.missing == 'condition' and proposal.continuation == 'clarification' else None,
                 previous=prior if isinstance(prior, SearchAction) else None)
-            errors.extend(condition_errors)
+            if checked.unsupported_combination:
+                request = DialogueAction(tool='unsupported', reason='condition_combination')
+                return PlannedQuery(QueryPlan(action=request), question)
+            errors.extend(checked.errors)
+            matched = checked.matched
             action = proposal.action
             intent = association_intent(question, assumed_part=isinstance(action, ObjectAction) and action.target.type=='part')
             if association_choice and proposal.continuation == 'clarification':
@@ -625,8 +630,6 @@ async def _propose(model, message, current, previous=None, *, language=None,
             if intent and intent.clarification:
                 allowed.add('clarification')
             if pending and pending.missing in ('condition', 'unit'):
-                allowed.add('clarification')
-            if any('AND only' in e for e in condition_errors):
                 allowed.add('clarification')
             if attempt == 0 and quoted_scope and len(quoted_scope) == 1:
                 earlier_scope = quoted_scope
