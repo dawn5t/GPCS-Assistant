@@ -9,7 +9,7 @@ from assistant.infrastructure.History import History
 from assistant.application.Query import DataIntent
 from assistant.application.Query import ExperimentSearch
 from assistant.Settings import Settings
-from assistant.application.Query import MissingSlot, PlannedQuery, PlanUnverified, QueryPlan, SessionObject, TargetKind, UnverifiedDraft
+from assistant.application.Query import MissingSlot, PlannedQuery, PlanUnverified, QueryPlan, SessionObject, Target, TargetKind, UnverifiedDraft
 from assistant.application.query.Associations import AssociationState
 from assistant.application.query.AssociationSummary import SummaryState
 from assistant.application.Reply import Language, ReplyOptions, reply_options, text
@@ -63,6 +63,7 @@ class PendingClarification:
     previous: SessionObject | None = None
     revision_base: PlannedQuery | None = None
     condition_field: str | None = None
+    failed_target: Target | Literal['ambiguous'] | None = None
 
 
 @dataclass

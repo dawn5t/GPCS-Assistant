@@ -41,6 +41,14 @@ def reply_options(message: str, locale: Language | None = None) -> ReplyOptions:
 
 
 MESSAGES: dict[str, tuple[str, str]] = {
+    'target_failed_ambiguous': (
+        '你指的是当前页的对象（#{page_id}），还是刚才提到的对象？如果是后者，请指定名称或编号。',
+        'Do you mean the object on this page (#{page_id}), or an object from your earlier request? If earlier, give its name or ID.',
+    ),
+    'target_failed_or_page': (
+        '你指的是当前页的对象（#{page_id}），还是刚才提到的 {previous}？',
+        'Do you mean the object on this page (#{page_id}), or {previous} from your earlier request?',
+    ),
     'display_limited': ('已按核实的范围查询，部分列或来源布局未能按要求显示。', 'The verified results are shown. Some columns or source placement could not be formatted as requested.'),
     'greeting': ('你好！你可以直接发 GPCS 元件或实验的名称、编号，查询概览、关联实验和测量数据。', 'Hello! Give me a GPCS part or experiment name or ID to query its overview, associated experiments or measurements.'),
     'thanks': ('不客气！需要时可以继续询问 GPCS 中的元件、实验和测量数据。', 'You are welcome! You can ask about GPCS parts, experiments and measurements.'),

@@ -10,7 +10,10 @@ from assistant.contracts.Contracts import Query
 from assistant.application.agent.AssociationIntent import (
     association_intent, association_errors, confirmed_association_intent, quoted_relationship_kinds,
 )
-from assistant.application.Query import PlanUnverified, UnverifiedDraft, DialogueAction, ObjectAction, PlannedQuery, QueryPlan, SearchAction, Target
+from assistant.application.Query import (
+    DialogueAction, MethodAction, ObjectAction, PlannedQuery, PlanUnverified, QueryPlan, Requirement,
+    SearchAction, Target, UnverifiedDraft,
+)
 from assistant.application.agent.ConditionFields import (
     FIELD_ALIASES, UNSPECIFIED_REMOVAL, ambiguous_condition_value, check_conditions, condition_mentions, normalize_condition_fields,
     fill_search_value, missing_search_value, requested_removals, standalone_bound,
@@ -19,9 +22,11 @@ from assistant.application.agent.Followups import remove_search_echoes, revise_q
 from assistant.application.agent.RecordResume import resume_record
 from assistant.application.agent.QueryIntent import (
     QUOTED_NAME, standalone_target, explicit_context_scope, has_named_target, numbered_mentions,
-    short_context_scope, typed_reference, without_format_examples,
+    failed_request_target, short_context_scope, typed_reference, without_format_examples,
 )
-from assistant.application.agent.Validation import identifies_successful_task, normalize_hosts, resolve_reference, validate_plan
+from assistant.application.agent.Validation import (
+    identifies_successful_task, normalize_hosts, resolve_reference, validate_plan,
+)
 from assistant.application.agent.PlanRepair import ActionCorrection, Correction, merge_correction
 from assistant.contracts.Failure import Failure
 from assistant.application.query.Fields import FIELDS
@@ -111,6 +116,17 @@ _METHOD_DISPLAY = re.compile(
     r'^\s*(?:请\s*)?(?:表头|列名|(?:把|将).{0,30}(?:叫做|标作|作为)(?:表头|列名)|'
     r'(?:(?:please\s+)?(?:name|label|call)\s+)?(?:the\s+)?(?:column|header|heading)\b)', re.I)
 _STEP_EXCLUSION = re.compile(r'\b(?:no|without|omit)\b', re.I)
+_DUPLICATE_NAMES = re.compile(
+    r'同名|重名|多个(?:同标题|同一标题|匹配)|'
+    r'\b(?:duplicate[sd]?|same\s+(?:title|name)|more\s+than\s+one\s+match|multiple\s+(?:matches|matching))\b', re.I)
+_CHOOSE_NAME = re.compile(
+    r'(?:让我|请我|等我|由我)\s*(?:先)?(?:选|确认)|(?:先问我|问我选)|'
+    r"\b(?:(?:let|have)\s+me|(?:ask|wait\s+for)\s+me\s+to|i(?:['’]ll|\s+will))"
+    r"\s+(?:choose|pick|select|confirm)\b|\bwait\s+for\s+my\s+(?:choice|selection|confirmation)\b", re.I,
+)
+_SKIP_NAME_CHOICE = re.compile(
+    r"(?:不(?:要|用|必|需要)|别|无需|\b(?:do\s+not|don['’]t|never|no\s+need\s+to))\s*$", re.I,
+)
 
 
 def _method_evidence_content(question: str) -> Literal['registration', 'steps'] | None:
@@ -131,6 +147,20 @@ async def plan(model, message, current, previous=None, *, language=None,
                failed_plan: PlannedQuery | None = None,
                selected_scope: Literal['page','previous'] | None = None,
                failed_draft: UnverifiedDraft | None = None) -> PlannedQuery | PendingClarification:
+    if pending and pending.failed_target and pending.plan and isinstance(pending.plan.action, ObjectAction):
+        selection = short_context_scope(message)
+        prior_target = pending.failed_target
+        if ((selection == 'page' and current != pending.page)
+                or (selection == 'previous' and not isinstance(prior_target, Target))):
+            return pending
+        if selection:
+            selected = pending.plan.model_copy(deep=True)
+            if selection == 'previous' and isinstance(prior_target, Target):
+                selected.action.target = prior_target
+            else:
+                selected.action.target = Target(type=selected.action.target.type, mode='reference', reference='page')
+            return PlannedQuery(selected, pending.question + '\n' + message, page=pending.page,
+                                bound_target=resolve_reference(selected.action.target, pending.page, None))
     if pending and pending.revision_base and standalone_bound(message):
         base = pending.revision_base
         question = pending.question + '\n' + message
@@ -157,7 +187,29 @@ async def plan(model, message, current, previous=None, *, language=None,
         return prepared
     proposal = prepared.plan
     action = proposal.action
+    if isinstance(action, MethodAction) and action.searchIn == 'title' and action.match == 'exact':
+        wording = QUOTED_NAME.sub(' ', without_format_examples(prepared.question))
+        if _DUPLICATE_NAMES.search(wording) and any(
+                not _SKIP_NAME_CHOICE.search(wording[:choice.start()]) for choice in _CHOOSE_NAME.finditer(wording)):
+            term = action.term
+            action = ObjectAction(tool='object_details', target=Target(type='method', mode='name', value=term))
+            proposal.action = action
+            proposal.requirements = [item for item in proposal.requirements if item.role == 'presentation']
+            proposal.requirements.append(Requirement(path='action.target.value', role='target', quote=term))
     page = current
+    target = action.target if isinstance(action, ObjectAction) else None
+    if (page and target and target.mode == 'reference' and target.type == page['type'] and failed_request
+            and explicit_context_scope(message) is None and not has_named_target(message)
+            and not numbered_mentions(message)
+            and (target.reference == 'demonstrative' or re.search(
+                r'它|这(?:个|项)|那(?:个|项)|\b(?:its?|this|that)\b', message, re.I))):
+        base = failed_plan.plan if failed_plan else failed_draft.proposal if failed_draft else None
+        suggestion = base.action.target if base and isinstance(base.action, ObjectAction) else None
+        named_draft = bool(suggestion and suggestion.type == target.type and suggestion.mode == 'name')
+        alternative = failed_request_target(failed_request.message, target.type, named_draft=named_draft)
+        if alternative and (alternative == 'ambiguous' or alternative.id != page['id']):
+            return PendingClarification(message, 'target', target.type, page, proposal,
+                                        failed_target=alternative)
     if proposal.basis == 'failed' and failed_request:
         page = failed_request.pageObject.model_dump() if failed_request.pageObject else None
         if (failed_plan and failed_plan.bound_target and isinstance(action, ObjectAction)
@@ -166,7 +218,6 @@ async def plan(model, message, current, previous=None, *, language=None,
             return replace(prepared, page=failed_plan.page, bound_target=failed_plan.bound_target)
     elif pending and proposal.continuation == 'clarification':
         page = (current or pending.page) if pending.missing == 'target' else pending.page
-    target = action.target if isinstance(action, ObjectAction) else None
     missing_target = (isinstance(action, DialogueAction) and action.tool == 'clarification'
                       and (action.missingSlot == 'target' or (not action.missingSlot and action.missingTarget)))
     if not target and not missing_target:

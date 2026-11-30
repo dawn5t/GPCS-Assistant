@@ -229,9 +229,14 @@ class Assistant:
             if isinstance(prepared, PendingClarification):
                 session.pending = session.pending_page = None
                 session.clarification = prepared
-                if prepared.plan and prepared.plan.continuation == 'new':
+                if prepared.plan and prepared.plan.continuation == 'new' and not prepared.failed_target:
                     session.failed_request = session.failed_plan = None
                 summary = text(options.language, _target_prompt(prepared.target) if prepared.target else 'target')
+                if prepared.failed_target == 'ambiguous' and prepared.page:
+                    summary = text(options.language, 'target_failed_ambiguous', page_id=prepared.page['id'])
+                elif isinstance(prepared.failed_target, Target) and prepared.page:
+                    alternative = literal(prepared.failed_target.value or prepared.failed_target.id)
+                    summary = text(options.language, 'target_failed_or_page', page_id=prepared.page['id'], previous=alternative)
                 if prepared.condition_field:
                     field = '培养基' if options.language == 'zh' and prepared.condition_field == 'Medium' else prepared.condition_field
                     summary = (f'What value should I use for {field}?' if options.language == 'en'

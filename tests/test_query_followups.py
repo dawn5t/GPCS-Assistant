@@ -666,11 +666,15 @@ def test_a_negated_registration_does_not_change_the_missing_object(question):
     assert answer['status'] == 'clarification' and '哪个元件' in answer['summary']
 
 
-@pytest.mark.parametrize('echoes', [False, True])
-def test_an_incomplete_search_waits_for_the_value_and_retains_verified_filters(echoes):
-    first = ('查精确宿主为 Host-X 且 Batch >= 4 的实验，还要限定培养基。'
-             '请列实验编号和来源，培养基名称我下一条补。')
-    reply = '培养基名称是 Broth-A。'
+@pytest.mark.parametrize('first,reply,echoes', [
+    ('查精确宿主为 Host-X 且 Batch >= 4 的实验，还要限定培养基。'
+     '请列实验编号和来源，培养基名称我下一条补。', '培养基名称是 Broth-A。', False),
+    ('查精确宿主为 Host-X 且 Batch >= 4 的实验，还要限定培养基。'
+     '请列实验编号和来源，培养基名称我下一条补。', '培养基名称是 Broth-A。', True),
+    ('Find experiments with exact host label Host-X and Batch >= 4. '
+     'Give experiment IDs and sources. I still have to say which Medium.', 'Medium is Broth-A.', False),
+])
+def test_an_incomplete_search_waits_for_the_value_and_retains_verified_filters(first, reply, echoes):
     partial = dict(action=dict(tool='experiment_search', hosts=[dict(value='Host-X', match='exact')],
                    conditions=[dict(field='Batch', op='gte', value=4)]),
                    presentation=dict(columns=['experimentId', 'source']),
@@ -851,6 +855,116 @@ def test_possessive_reference_after_page_change_waits_before_reading_either_part
         assert waiting['status'] == 'clarification'
         assert {candidate['id'] for candidate in waiting['candidates']} == {'84', '85'}
         assert set(requests) <= {'/api/part/view'}
+
+
+@pytest.mark.parametrize('first,proposed_name,choice,expected', [
+    ('查实验“Fixture Prior”的登记方法。', 'Fixture Prior', '刚才那个',
+     ['/api/experiment/view', '/api/experiment/detail/88']),
+    ('查实验“Fixture Prior”的登记方法。', 'Fixture Prior', '当前页', ['/api/experiment/detail/77']),
+    ('不用查实验“Fixture Wrong”。请查实验“Fixture Prior”的登记方法。',
+     'Fixture Wrong', '刚才那个', ['/api/experiment/view', '/api/experiment/detail/88']),
+    ('查实验“Fixture Prior”的登记方法，表头写“Fixture Wrong”。',
+     'Fixture Wrong', '刚才那个', ['/api/experiment/view', '/api/experiment/detail/88']),
+    ('查实验“Fixture Prior”的登记方法。', 'Imaginary Name', '刚才那个',
+     ['/api/experiment/view', '/api/experiment/detail/88']),
+    ('Check the registered method for experiment 88.', '88', '刚才那个',
+     ['/api/experiment/detail/88']),
+    ('查实验“Fixture Prior”或“Fixture Other”的登记方法。',
+     'Fixture Prior', None, []),
+    ('查实验 Fixture Prior 或 Fixture Other 的登记方法。',
+     'Fixture Prior', None, []),
+    ('查实验 Fixture Prior 或 Fixture Other 的登记方法。',
+     'Fixture Other', None, []),
+    ('查实验 Fixture Prior 或 Fixture Other 的登记方法。',
+     'Fixture', None, []),
+    ('表头写实验 88。查实验的登记方法。', '88', None, []),
+])
+def test_failed_named_experiment_and_page_are_both_possible_referents(first, proposed_name, choice, expected):
+    follow = '它呢？'
+    possible_target = (dict(mode='id', id=proposed_name) if proposed_name.isdecimal()
+                       else dict(mode='name', value=proposed_name))
+    failed = dict(action=dict(tool='experiment_method', target=dict(type='experiment', **possible_target)),
+        requirements=[dict(role='target', path='action.tool', quote='invented evidence')])
+    ambiguous = dict(action=dict(tool='experiment_method',
+        target=dict(type='experiment', mode='reference', reference='page')))
+    reads = []
+
+    def upstream(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(request.url.path)
+        if request.url.path == '/api/experiment/view':
+            assert request.url.params['filter'] == 'name#Fixture Prior'
+            return httpx.Response(200, json={'items': [{'ID': 88, 'name': 'Fixture Prior'}]})
+        identity = int(request.url.path.rsplit('/', 1)[-1])
+        return httpx.Response(200, json={'ID': identity, 'name': 'Fixture Prior' if identity == 88 else 'Page experiment',
+                                         'records': [], 'methodID': None})
+
+    proposals = {first: [failed, {'changes': []}], follow: ambiguous}
+    if choice:
+        proposals[choice] = ambiguous
+    with scenario_client(proposals, upstream) as client:
+        client.get('/assistant/capabilities')
+        page = {'type': 'experiment', 'id': '77'}
+        response = client.post('/assistant/query', json=dict(requestId='failed-name', scopeKey='fixture',
+                               locale='zh', message=first, pageObject=page))
+        assert response.status_code == 500 and not reads
+        waiting = ask(client, 'ambiguous-after-failure', follow, response.json(), pageObject=page)
+        assert waiting['status'] == 'clarification'
+        assert reads == [] and waiting['sources'] == []
+        if not choice:
+            assert 'Fixture Prior' not in waiting['summary'] and '#88' not in waiting['summary']
+            still_waiting = ask(client, 'unidentified-previous', '刚才那个', waiting, pageObject=page)
+            assert still_waiting['status'] == 'clarification' and still_waiting['sources'] == [] and not reads
+            picked_page = ask(client, 'after-unknown-prior', '当前页', still_waiting, pageObject=page)
+            assert picked_page['experimentMethod']['registrationState'] == 'unregistered'
+            assert reads == ['/api/experiment/detail/77']
+            return
+        assert '当前' in waiting['summary'] and '刚才' in waiting['summary']
+        answer = ask(client, 'confirm-object', choice, waiting, pageObject=page)
+    assert reads == expected
+    assert answer['experimentMethod']['registrationState'] == 'unregistered'
+
+
+@pytest.mark.parametrize('instruction,requires_choice', [
+    ('If there are multiple matches, let me choose before showing details.', True),
+    ('If there are multiple matches, ask me to pick one before returning details.', True),
+    ('If there are multiple matches, select all matching titles.', False),
+    ('If there are multiple matches, do not ask me to choose.', False),
+    ('If there are multiple matches, no need to ask me to choose. Show all matches.', False),
+    ('若有同名方法，别让我选，全部列出来。', False),
+])
+def test_duplicate_method_titles_wait_for_selection_before_returning_sources(instruction, requires_choice):
+    question = 'Find the exact method title "Fixture Method". ' + instruction
+    proposal = dict(action=dict(tool='method_search', term='Fixture Method', searchIn='title', match='exact'))
+    reads = []
+
+    def upstream(request):
+        path = request.url.path
+        if path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(path)
+        if path == '/api/method/view':
+            assert request.url.params['filter'] == 'name#Fixture Method'
+            return httpx.Response(200, json={'items': [{'ID': i, 'name': 'Fixture Method'} for i in (42, 43)]})
+        assert path in ('/api/method/detail/42', '/api/method/detail/43')
+        return httpx.Response(200, json={'ID': int(path.rsplit('/', 1)[-1]),
+                                        'name': 'Fixture Method', 'operations': []})
+
+    with scenario_client({question: proposal}, upstream) as client:
+        client.get('/assistant/capabilities')
+        waiting = ask(client, 'matched-methods', question)
+        if not requires_choice:
+            assert waiting['status'] == 'answer' and not waiting['candidates']
+            assert {source['sourceId'] for source in waiting['sources']} == {'method:42', 'method:43'}
+            return
+        assert waiting['status'] == 'clarification' and waiting['sources'] == []
+        assert {row['id'] for row in waiting['candidates']} == {'42', '43'}
+        choice = next(row for row in waiting['candidates'] if row['id'] == '43')
+        reads.clear()
+        answer = ask(client, 'chosen-method', 'Fixture Method', waiting, selection={'candidateId': choice['candidateId']})
+    assert reads == ['/api/method/detail/43']
+    assert [source['sourceId'] for source in answer['sources']] == ['method:43']
 
 
 @pytest.mark.parametrize('switch_before_choice', [False, True])

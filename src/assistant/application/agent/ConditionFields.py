@@ -52,8 +52,10 @@ _BARE_VALUE = re.compile(r'\s*([A-Za-z0-9][A-Za-z0-9_.+-]*[A-Za-z0-9_+-]|[A-Za-z
 _NEGATED = re.compile(r'不(?:是|为|等于|含)|排除|除外|\b(?:not|except|exclude)\b|[!≠]=?', re.I)
 _VALUE_TO_BE_GIVEN = re.compile(
     r'下一(?:条|轮)|(?:稍后|之后|回头)(?:再)?\s*(?:给|补|告诉|提供)|(?:还没|尚未|未)\s*(?:给|提供|指定|确定)|'
+    r'(?:仍|还)(?:要|需要|得).{0,14}(?:给出|提供|说明|告诉)|'
     r'待定|待补|缺少|问我|\b(?:later|missing|not\s+(?:provided|specified|given|set)|ask\s+me|'
-    r'will\s+(?:give|provide|specify)|not\s+yet\s+specified)\b', re.I,
+    r'will\s+(?:give|provide|specify)|not\s+yet\s+specified|'
+    r'still\s+(?:have|need)\s+to\s+(?:say|specify|give|provide|tell\s+you))\b', re.I,
 )
 _UNSUPPLIED_VALUE = re.compile(
     r'不知道|不确定|没决定|还没(?:选|想好|确定)|取消|算了|'
@@ -93,7 +95,7 @@ def missing_search_value(plan: QueryPlan, message: str, mentions: list[Condition
         return None
     fields = set()
     for label, field in labels.items():
-        declared = re.compile(r'(?<![A-Za-z0-9_.-])' + re.escape(label) + r'(?![A-Za-z0-9_.-])', re.I)
+        declared = re.compile(r'(?<![A-Za-z0-9_.-])' + re.escape(label) + r'(?![A-Za-z0-9_-]|\.(?=[A-Za-z0-9_.-]))', re.I)
         if not declared.search(unresolved) and not re.search(r'\b' + re.escape(field) + r'\b', unresolved, re.I):
             continue
         for occurrence in declared.finditer(wording):
@@ -132,7 +134,8 @@ def fill_search_value(saved: QueryPlan, proposal: QueryPlan, field: str,
         return None
     wording = without_format_examples(reply)
     unquoted = QUOTED_NAME.sub(' ', wording)
-    if _NEGATED.search(unquoted) or _UNSUPPLIED_VALUE.search(unquoted) or _ALTERNATIVE_FILTER.search(unquoted):
+    if (_NEGATED.search(unquoted) or _UNSUPPLIED_VALUE.search(unquoted)
+            or _ALTERNATIVE_FILTER.search(unquoted) or _VALUE_TO_BE_GIVEN.search(unquoted)):
         return None
     literal = re.fullmatch(
         r'\s*(?:' + name + r'\s*(?:名称|名字|(?:的)?值|name|value)?\s*(?:是|为|用|就用|is|=)?\s*)?'

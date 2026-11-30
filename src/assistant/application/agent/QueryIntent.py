@@ -1,6 +1,7 @@
 """Validate typed identifier mentions; this module does not route free questions."""
 import re
-from assistant.application.Query import Target
+from typing import Literal
+from assistant.application.Query import Target, TargetKind
 from assistant.application.Reply import QueryError
 from assistant.contracts.Contracts import ObjectRef, EntityKind
 
@@ -206,6 +207,53 @@ _EXCLUDE_OBJECT = re.compile(r'(?:不要|别|不用|无需|\bdo\s+not\s+|\bdon[�
                              r'\s*$', re.I)
 _SELECT_OBJECT = re.compile(r'\s*(?:请|please\s+)?(?:改(?:为)?|只|instead\s+)?' + _QUERY_VERB + r'\s*$', re.I)
 _TARGET_CLAUSE_END = re.compile(r'[，,。；;！？!?\n]|\.(?=\s|$)')
+_TARGET_NAME_PREFIX = re.compile(
+    rf'(?P<kind>{ENTITY})\s*(?:(?:名称|名字|名为|叫|named|called|with\s+name)\s*[:：]?)?\s*$', re.I,
+)
+_COORDINATED_TARGET = re.compile(r'\s*(?:[、和及,，]|或(?:者)?|and|or)\s*', re.I)
+_UNQUOTED_ALTERNATIVE = re.compile(r'\s*(?:[、和及]|或(?:者)?|\b(?:and|or)\b)\s*[^\s，,。；;！？!?]', re.I)
+_DISPLAY_TARGET = re.compile(r'表头|列名|\b(?:header|column\s+(?:name|label|heading))\b', re.I)
+_NON_LOOKUP_CLAUSE = re.compile(
+    r'不(?:要|用|必|能)?查|别查|无需|忽略|表头\s*(?:写|叫|用)|列名\s*(?:写|叫|用)|'
+    r"\b(?:do\s+not|don[’']t|skip|ignore|label\s+the\s+column)\b", re.I,
+)
+
+
+def failed_request_target(message: str, kind: TargetKind,
+                          *, named_draft: bool = False) -> Target | Literal['ambiguous'] | None:
+    """Recover a unique lookup identity from a failed request without consulting the catalog."""
+    wording = without_format_examples(message)
+    mentions = [(ref, match) for ref, match in numbered_mentions(wording) if ref.type == kind]
+    identities = requested_object_ids([
+        (ref, match) for ref, match in mentions
+        if not _DISPLAY_TARGET.search(_TARGET_CLAUSE_END.split(match.string[:match.start()])[-1])
+    ], kind)
+    masked = QUOTED_NAME.sub(lambda quote: ' ' * len(quote[0]), wording)
+    selected = set()
+    last_target_end = None
+    open_alternative = False
+    for item in QUOTED_NAME.finditer(wording):
+        start, end = item.span()
+        name = item[0][1:-1]
+        prefix = _TARGET_CLAUSE_END.split(masked[:start])[-1]
+        suffix = _TARGET_CLAUSE_END.split(masked[start:], maxsplit=1)[0]
+        typed = _TARGET_NAME_PREFIX.search(prefix)
+        same_kind = (entity_kind(typed['kind']) == kind if typed else
+                     last_target_end is not None and _COORDINATED_TARGET.fullmatch(masked[last_target_end:start]))
+        if (same_kind and name.strip() and len(name) <= 200
+                and not (_NON_LOOKUP_CLAUSE.search(prefix + suffix) or _DISPLAY_TARGET.search(prefix))):
+            selected.add(name)
+            last_target_end = end
+            open_alternative |= bool(_UNQUOTED_ALTERNATIVE.match(masked, end))
+    if len(identities) == 1 and not selected:
+        return Target(type=kind, mode='id', id=identities.pop())
+    if len(selected) == 1 and not identities and not open_alternative:
+        return Target(type=kind, mode='name', value=selected.pop())
+    # A model-supplied name in an unverified draft signals a possible prior
+    # referent. It does not prove which name the earlier user meant.
+    if mentions or selected or named_draft or has_named_target(wording):
+        return 'ambiguous'
+    return None
 
 
 def requested_object_ids(mentions: list[tuple[ObjectRef, re.Match[str]]], kind: str) -> set[str]:
