@@ -1,42 +1,25 @@
 """The fixed-target experiment registration and verification protocol."""
 
 import json
-from typing import Literal, TypeVar
+from typing import TypeVar
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
-from assistant.contracts.Upload import ExperimentData, PositiveID, TargetObject, UploadProfile
+from assistant.contracts.Upload import (
+    CsvFileFormat, ExperimentData, MetadataEntry, MetadataRequirement, MetadataValue,
+    PositiveID, RegistrationSpec, TargetObject, UploadProfile,
+)
 
 
-MetadataValue = bool | int | str | list[str]
 ModelType = TypeVar('ModelType')
 
 
 class UploadUpstreamError(RuntimeError):
-    def __init__(self, message: str, *, rejected: bool = False):
+    def __init__(self, message: str, *, rejected: bool = False, location: str = 'GPCS'):
         super().__init__(message)
         self.rejected = rejected
-
-
-class MetadataSpec(BaseModel):
-    model_config = ConfigDict(strict=True)
-    ID: PositiveID
-    name: str
-    type: str
-    mandatory: bool
-
-
-class MetadataEntry(BaseModel):
-    ID: PositiveID
-    value: MetadataValue
-
-
-class CsvFileFormat(BaseModel):
-    model_config = ConfigDict(strict=True)
-    name: str
-    multipleFiles: bool
-    acceptedSuffixes: list[list[str]]
+        self.location = location
 
 
 class FileSpecs(BaseModel):
@@ -45,6 +28,7 @@ class FileSpecs(BaseModel):
 
 class Template(BaseModel):
     fileName: str
+    description: str | None = None
 
 
 class CatalogItem(BaseModel):
@@ -100,15 +84,24 @@ class ExperimentClient:
         except ValidationError as exc:
             raise UploadUpstreamError(f'GPCS {path} returned an unverified response.') from exc
 
-    async def metadata(self, profile: UploadProfile) -> list[MetadataEntry]:
+    async def registration_spec(self, template_file: str) -> RegistrationSpec:
         specs = await self._request('experiment/specs/file', FileSpecs)
         formats = [value for value in specs.fileFormats if value.name == 'CSV']
         if len(formats) != 1 or formats[0].multipleFiles or formats[0].acceptedSuffixes != [['.csv']]:
             raise UploadUpstreamError('The target must enable single-file CSV registration.')
         templates = await self._request('experiment/templates/CSV', list[Template])
-        if sum(item.fileName == profile.templateFile for item in templates) != 1:
+        matches = [item for item in templates if item.fileName == template_file]
+        if len(matches) != 1:
             raise UploadUpstreamError('The approved target CSV template is unavailable or ambiguous.')
-        entries = await self._request('experiment/specs/metadata/CSV', list[MetadataSpec])
+        entries = await self._request('experiment/specs/metadata/CSV', list[MetadataRequirement])
+        if len({entry.ID for entry in entries}) != len(entries):
+            raise UploadUpstreamError('The target CSV metadata fields are ambiguous.')
+        return RegistrationSpec(file_format=formats[0], template_file=template_file,
+                                template_description=matches[0].description,
+                                metadata=sorted(entries, key=lambda item: item.ID))
+
+    @staticmethod
+    def metadata(profile: UploadProfile, spec: RegistrationSpec) -> list[MetadataEntry]:
         # The API returns translated labels. IDs and types are the registration contract.
         values: dict[int, MetadataValue] = {
             1: profile.name, 2: profile.date.isoformat(), 3: profile.author, 4: profile.method.id,
@@ -116,17 +109,17 @@ class ExperimentClient:
             17: profile.partColumns, 19: 'Context', 21: list(profile.recordConditions),
             22: list(profile.globalConditions),
         }
-        by_id = {entry.ID: entry for entry in entries}
-        if len(by_id) != len(entries) or values.keys() - by_id.keys():
+        by_id = {entry.ID: entry for entry in spec.metadata}
+        if values.keys() - by_id.keys():
             raise UploadUpstreamError('The target CSV metadata fields are incomplete or ambiguous.')
-        if any(entry.mandatory and entry.ID not in values for entry in entries):
+        if any(entry.mandatory and entry.ID not in values for entry in spec.metadata):
             raise UploadUpstreamError('The target requires an unsupported metadata field.')
         result = []
         for identity, value in values.items():
-            spec = by_id[identity]
-            if spec.type != type(value).__name__:
+            field = by_id[identity]
+            if field.type != type(value).__name__:
                 raise UploadUpstreamError(f'The target CSV metadata type for field {identity} has changed.')
-            result.append(MetadataEntry(ID=spec.ID, value=value))
+            result.append(MetadataEntry(ID=field.ID, value=value))
         return sorted(result, key=lambda item: item.ID)
 
     async def verify_objects(self, objects: dict[str, dict[str, TargetObject]], limit: int) -> None:
@@ -135,9 +128,25 @@ class ExperimentClient:
             if len(targets) > limit:
                 raise UploadUpstreamError(f'Too many {kind} references for one upload.')
             for identity, name in sorted(targets):
+                if kind == 'method':
+                    item = await self.method(identity)
+                    if item.name != name:
+                        raise UploadUpstreamError(f'Target method {identity} does not match its approved name.',
+                                                  location='methodId')
+                    continue
                 item = await self._request(f'{kind}/detail/{identity}', CatalogItem)
                 if item.ID != identity or item.name != name:
                     raise UploadUpstreamError(f'Target {kind} {identity} does not match its approved name.')
+
+    async def method(self, identity: int) -> TargetObject:
+        try:
+            item = await self._request(f'method/detail/{identity}', CatalogItem)
+        except UploadUpstreamError as exc:
+            raise UploadUpstreamError(str(exc), location='methodId') from exc
+        if item.ID != identity or not item.name.strip():
+            raise UploadUpstreamError('The method response did not confirm the requested ID and name.',
+                                      location='methodId')
+        return TargetObject(id=item.ID, name=item.name)
 
     async def candidates(self, name: str) -> list[int]:
         page_size = 100

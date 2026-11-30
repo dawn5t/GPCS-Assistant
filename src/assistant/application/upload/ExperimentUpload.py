@@ -3,16 +3,41 @@
 import asyncio
 import hashlib
 import json
+from dataclasses import dataclass, replace
 from time import time
 
-from assistant.application.upload.ExperimentInput import prepare_experiment
-from assistant.contracts.Upload import ExperimentData, UploadIssue, UploadProfile, UploadStatus
+from assistant.application.upload.ExperimentInput import PreparedExperiment, prepare_experiment
+from assistant.contracts.Draft import DraftChange
+from assistant.contracts.Upload import ExperimentData, FrozenExperiment, UploadIssue, UploadProfile, UploadStatus
 from assistant.infrastructure.ExperimentClient import ExperimentClient, UploadUpstreamError
 from assistant.infrastructure.UploadReceipt import Receipt, UploadReceipts
 
 
+PROFILE_CHANGED_MESSAGE = 'The approved upload profile changed. Start a new draft from the same source file.'
+
+
 class RequestConflict(ValueError):
     pass
+
+
+@dataclass(frozen=True)
+class _Submission:
+    receipt: Receipt
+    frozen: FrozenExperiment
+    formal: bytes
+    metadata_json: str
+
+    @classmethod
+    def prepare(cls, receipt: Receipt, frozen: FrozenExperiment):
+        formal = frozen.formal_csv.encode('utf-8')
+        metadata_json = json.dumps([value.model_dump() for value in frozen.metadata], ensure_ascii=False,
+                                  sort_keys=True, separators=(',', ':'))
+        completed = receipt.model_copy(update={
+            'expected': frozen.expected, 'locations': frozen.locations, 'objects': frozen.objects,
+            'exclusions': frozen.exclusions,
+            'payload_sha256': hashlib.sha256(metadata_json.encode() + b'\0' + formal).hexdigest(),
+        })
+        return cls(completed, frozen, formal, metadata_json)
 
 
 class ExperimentUpload:
@@ -29,51 +54,100 @@ class ExperimentUpload:
         self.deadline = deadline
 
     async def submit(self, request_id: str, filename: str, source: bytes) -> Receipt:
-        receipt = Receipt(request_id=request_id, scope=self.scope, operator=self.operator,
-                          target_label=self.profile.targetLabel, filename=filename,
-                          source_sha256=hashlib.sha256(source).hexdigest(),
-                          expires_at=time() + 3 * self.deadline)
-        prior_request = self.receipts.create(receipt, source)
-        if prior_request:
-            if prior_request.operator != self.operator:
-                raise RequestConflict('This request ID is unavailable.')
-            if receipt.source_sha256 != prior_request.source_sha256 or filename != prior_request.filename:
-                raise RequestConflict('This request ID already identifies a different file.')
+        receipt = self._new_receipt(request_id, filename, source, self.profile)
+        if self._start(receipt, source) is not None:
             return await self.resume(request_id)
+        prepared, frozen = await self.preflight(filename, source, self.profile)
+        if frozen is None:
+            updated = receipt.model_copy(update={
+                'status': 'blocked', 'issues': prepared.issues, 'expected': prepared.expected,
+                'locations': prepared.locations, 'exclusions': prepared.exclusions, 'objects': prepared.objects,
+            })
+            return self.receipts.save(updated, previous=receipt)
+        return await self._register(receipt, _Submission.prepare(receipt, frozen))
 
-        prepared = await asyncio.to_thread(prepare_experiment, filename, source, self.profile,
+    async def preflight(self, filename: str, source: bytes, profile: UploadProfile
+                        ) -> tuple[PreparedExperiment, FrozenExperiment | None]:
+        prepared = await asyncio.to_thread(prepare_experiment, filename, source, profile,
                                            self.max_rows, self.max_unpacked_bytes)
-        receipt.expected = prepared.expected
-        receipt.locations = prepared.locations
-        receipt.exclusions = prepared.exclusions
-        receipt.objects = prepared.objects
         if prepared.issues:
-            receipt.status = 'blocked'
-            receipt.issues = prepared.issues
-            return self.receipts.save(receipt)
+            return prepared, None
         try:
             async with asyncio.timeout(self.deadline):
                 await self.client.verify_objects(prepared.objects, self.max_objects)
-                entries = await self.client.metadata(self.profile)
-                metadata = json.dumps([value.model_dump() for value in entries], ensure_ascii=False,
-                                      sort_keys=True, separators=(',', ':'))
-                receipt.payload_sha256 = hashlib.sha256(metadata.encode() + b'\0' + prepared.csv).hexdigest()
-        except (UploadUpstreamError, TimeoutError) as exc:
-            receipt.status = 'blocked'
-            receipt.issues = [UploadIssue(location='GPCS', code='blocked',
-                                          detail=str(exc) or 'GPCS preflight timed out.')]
-            return self.receipts.save(receipt)
+                spec = await self.client.registration_spec(profile.templateFile)
+                metadata = self.client.metadata(profile, spec)
+        except UploadUpstreamError as exc:
+            issue = UploadIssue(location=exc.location, code='blocked', detail=str(exc))
+            return replace(prepared, issues=[issue]), None
+        except TimeoutError:
+            issue = UploadIssue(location='GPCS', code='blocked', detail='GPCS preflight timed out.')
+            return replace(prepared, issues=[issue]), None
+        return prepared, FrozenExperiment(
+            formal_csv=prepared.csv.decode('utf-8'), metadata=metadata, spec=spec, expected=prepared.expected,
+            exclusions=prepared.exclusions, locations=prepared.locations, objects=prepared.objects,
+        )
 
-        receipt.expires_at = time() + self.deadline + 5
-        receipt = self.receipts.reserve(receipt, self.profile.key, prepared.csv, metadata)
+    def _new_receipt(self, request_id: str, filename: str, source: bytes, profile: UploadProfile, *,
+                     version: int | None = None, changes: list[DraftChange] | None = None) -> Receipt:
+        return Receipt(request_id=request_id, scope=self.scope, operator=self.operator,
+                       target_label=profile.targetLabel, filename=filename, experiment_key=profile.key,
+                       draft_version=version, changes=changes or [], source_sha256=hashlib.sha256(source).hexdigest(),
+                       expires_at=time() + 3 * self.deadline)
+
+    def _start(self, receipt: Receipt, source: bytes, *, formal: bytes | None = None,
+               metadata: str | None = None) -> Receipt | None:
+        prior_request = self.receipts.create(receipt, source, formal=formal, metadata=metadata)
+        if prior_request:
+            if prior_request.operator != self.operator or prior_request.draft_version != receipt.draft_version:
+                raise RequestConflict('This request ID is unavailable.')
+            if receipt.source_sha256 != prior_request.source_sha256 or receipt.filename != prior_request.filename:
+                raise RequestConflict('This request ID already identifies a different file.')
+        return prior_request
+
+    async def submit_frozen(self, request_id: str, filename: str, source: bytes, profile: UploadProfile,
+                            frozen: FrozenExperiment, version: int, changes: list[DraftChange]) -> Receipt:
+        base = self._new_receipt(request_id, filename, source, profile, version=version, changes=changes)
+        submission = _Submission.prepare(base, frozen)
+        receipt = submission.receipt
+        if self._start(receipt, source, formal=submission.formal, metadata=submission.metadata_json) is not None:
+            return await self.resume(request_id)
+        if not self.approves_profile(profile):
+            return self._finish(receipt, 'blocked', PROFILE_CHANGED_MESSAGE, changed=True)
+        try:
+            async with asyncio.timeout(self.deadline):
+                await self._check_frozen(frozen)
+        except (UploadUpstreamError, TimeoutError) as exc:
+            return self._finish(receipt, 'blocked', str(exc) or 'GPCS preflight timed out.', changed=True,
+                                location=exc.location if isinstance(exc, UploadUpstreamError) else 'GPCS')
+        return await self._register(receipt, submission)
+
+    def approves_profile(self, profile: UploadProfile) -> bool:
+        editable_fields = {'targetLabel', 'author', 'date', 'method'}
+        return (profile.columns == self.profile.columns
+                and profile.model_dump(exclude=editable_fields) == self.profile.model_dump(exclude=editable_fields))
+
+    async def _check_frozen(self, frozen: FrozenExperiment) -> None:
+        current = await self.client.registration_spec(frozen.spec.template_file)
+        if current != frozen.spec:
+            raise UploadUpstreamError('The target CSV registration requirements have changed.')
+        await self.client.verify_objects(frozen.objects, self.max_objects)
+
+    async def _register(self, previous: Receipt, submission: _Submission) -> Receipt:
+        frozen = submission.frozen
+        # Drafts can spend one deadline on the catalog and a second on the final contract check.
+        prewrite_budget = self.deadline if previous.draft_version is None else 2 * self.deadline
+        completed = submission.receipt.model_copy(update={'expires_at': time() + prewrite_budget + 5})
+        receipt = self.receipts.reserve(completed, previous, completed.experiment_key,
+                                        submission.formal, submission.metadata_json)
         if receipt.status != 'processing':
             return receipt
         if receipt.prior_request_id:
-            return await self.resume(request_id)
+            return await self.resume(receipt.request_id)
 
         try:
             async with asyncio.timeout(self.deadline):
-                candidates = await self.client.candidates(self.profile.name)
+                candidates = await self.client.candidates(frozen.expected.name)
         except (UploadUpstreamError, TimeoutError) as exc:
             return self._finish(receipt, 'blocked', str(exc) or 'The GPCS catalog timed out.', release=True)
         if candidates:
@@ -81,6 +155,14 @@ class ExperimentUpload:
                 return self._finish(receipt, 'reservation_conflict', 'Several experiments have the approved name.')
             return await self._verify(receipt, candidates[0], existing=True, before_write=True)
 
+        if receipt.draft_version is not None:
+            try:
+                async with asyncio.timeout(self.deadline):
+                    await self._check_frozen(frozen)
+            except (UploadUpstreamError, TimeoutError) as exc:
+                return self._finish(receipt, 'blocked', str(exc) or 'GPCS preflight timed out.',
+                                    release=True, changed=True,
+                                    location=exc.location if isinstance(exc, UploadUpstreamError) else 'GPCS')
         if time() >= receipt.expires_at:
             return self._finish(receipt, 'blocked', 'The preflight deadline expired.', release=True)
         submitting = receipt.model_copy(update={'status': 'uncertain', 'expires_at': time() + self.deadline + 5})
@@ -89,7 +171,7 @@ class ExperimentUpload:
         receipt = submitting
         try:
             async with asyncio.timeout(self.deadline):
-                identity = await self.client.register(prepared.csv, entries)
+                identity = await self.client.register(submission.formal, frozen.metadata)
         except UploadUpstreamError as exc:
             return self._finish(receipt, 'rejected' if exc.rejected else 'uncertain',
                                 str(exc), release=exc.rejected)
@@ -141,11 +223,12 @@ class ExperimentUpload:
                                   unknown_origin=True)
 
     def _finish(self, receipt: Receipt, status: UploadStatus, message: str, *,
-                release: bool = False) -> Receipt:
+                release: bool = False, changed: bool = False, location: str = 'GPCS') -> Receipt:
         updated = receipt.model_copy(update={
-            'status': status, 'expires_at': None, 'issues': [UploadIssue(location='GPCS', code=status, detail=message)],
+            'status': status, 'expires_at': None,
+            'issues': [UploadIssue(location=location, code='preflight_changed' if changed else status, detail=message)],
         })
-        return self.receipts.save(updated, previous=receipt, release=self.profile.key if release else None)
+        return self.receipts.save(updated, previous=receipt, release=release)
 
     async def _verify(self, receipt: Receipt, identity: int, *, existing: bool = False,
                       before_write: bool = False, unknown_origin: bool = False) -> Receipt:

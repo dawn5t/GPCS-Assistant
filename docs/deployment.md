@@ -40,9 +40,12 @@ python -m venv .venv
 | UPLOAD_URL、UPLOAD_AUTHORIZATION | 固定回环 API 地址（含 /api）及上游服务端授权头 |
 | UPLOAD_ORIGIN、UPLOAD_TOKEN | 浏览器同源入口及可信代理注入的随机令牌，至少 32 个字符 |
 | UPLOAD_TARGET_KEY、UPLOAD_OPERATOR_KEY | 库和操作者的稳定标识。同库轮换凭据时沿用库标识，更换库或操作者时更新相应标识 |
-| UPLOAD_DIRECTORY | 私有可写目录，存放 `receipts.sqlite3`。同库重启和重试沿用此目录 |
+| UPLOAD_DIRECTORY | 私有可写目录，存放 `receipts.sqlite3` 与 `drafts.sqlite3`。同库重启和重试沿用此目录 |
 | UPLOAD_MAX_BYTES、UPLOAD_UNPACKED_BYTES、UPLOAD_ROWS | 文件默认 1 MiB、XLSX 解包默认 16 MiB、默认最多 512 个数据行 |
 | UPLOAD_OBJECTS、UPLOAD_CATALOG_PAGES、UPLOAD_DEADLINE | 每类对象默认 32 个、查重最多 50 页、文件传输与各上游阶段各自默认 25 秒 |
+| UPLOAD_DRAFT_INSTRUCTION_CHARS | 草稿修订指令默认最多 2000 个字符，超出返回 422 |
+
+草稿路由沿用录入代理的令牌和 Origin。允许 `/assistant/experiment-uploads/drafts/{UUID}` 的 GET、POST，以及其 `/edit`、`/suggest`、`/confirm`、`/recheck` 四个 POST。备份或迁移时一起保留两个录入数据库。草稿原件和修订均为私有录入状态。未配置模型时可以直接编辑草稿。
 
 以下配置使用合成名称与编号。启用前，在目标库核实对象详情、CSV 模板及元数据规格。`templateFile` 默认要求 `experiment-registration.csv`，可显式配置其他已获准模板。变更 API 地址前先归档待核对回执，并核实迁移后的库和实验身份。
 

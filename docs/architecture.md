@@ -2,14 +2,16 @@
 
 ## 系统边界
 
-GPCS Assistant 是独立运行的只读查询服务。GPCS-Web 通过同源代理访问 `/assistant`。助手从固定的 GPCS API 取证，按需要调用模型服务，并将会话历史保存在 SQLite。
+GPCS Assistant 独立运行。GPCS-Web 通过同源代理访问 `/assistant`。问答从固定的 GPCS API 取证，按需要调用模型服务，并将会话历史保存在 SQLite。实验录入由经过认证的操作者启用，使用专用的固定 GPCS 目标和私有状态。
 
 ```mermaid
 graph LR
     Web["GPCS-Web"] -->|同源 /assistant| Assistant["GPCS Assistant"]
     Assistant -->|只读 HTTP| API["GPCS API"]
+    Assistant -->|经确认的实验登记与回读| Target["配置的录入目标"]
     Assistant -->|计划与可选摘要| Model["模型服务"]
     Assistant -->|读写历史| History[(SQLite)]
+    Assistant -->|草稿、占用与回执| Intake[(录入 SQLite)]
 ```
 
 ## 模块职责
@@ -24,10 +26,10 @@ graph LR
 | `application/agent/` | 模型规划与校验，调度查询并编排回答。 |
 | `application/conversation/` | 管理会话状态、请求去重、回复偏好与系统消息。 |
 | `application/query/` | 定义执行计划，执行只读查询并整理记录、分页和来源。 |
-| `application/upload/` | 将实验文件整理为正式输入，编排预检、登记、恢复与回读对账。 |
+| `application/upload/` | 将实验文件整理为正式输入，管理草稿版本，编排确认、登记、恢复与回读核对。 |
 | `infrastructure/` | 封装 GPCS 和模型的请求协议，以及 SQLite 历史读写。 |
 
-实验录入 v1 是单独启用的本机预览能力。星汇科研助手面板的明确上传动作经可信入口访问 `service/UploadRoutes.py`。应用层统一预检输入，编排登记、恢复与核对。实验客户端使用单独配置的固定 GPCS API。原始上传内容、正式 CSV、元数据与恢复回执存入专用 SQLite；同一目标库的实验键占用与回执一起保存。查询模型和会话历史不持有写凭据。报告渲染只使用回执中的校验信息，可在现有浏览器打开。 [上传接口](api.md#实验录入-v1)
+实验录入经可信入口访问 `service/UploadRoutes.py`。可以直接上传已整理的实验文件，也可以从服务端草稿修订作者、日期和已有方法。手动与模型修订都通过程序校验。模型只接收用户指令和三个可编辑字段。明确确认某个草稿版本后，沿用直接上传的登记与核对流程。实验客户端使用单独配置的固定 GPCS API。原件、冻结输入、变更、实验键占用与恢复回执保存在专用 SQLite 文件中。查询与录入分别装配客户端。报告由回执生成，在同源浏览器中打开。 [上传接口](api.md#实验录入-v1)
 
 ## 一次查询的流程
 

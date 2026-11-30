@@ -1,6 +1,6 @@
 # 接口及对话约定
 
-本文件定义首版只读接口与会话行为，配合 [架构说明](architecture.md) 和 [运行部署](deployment.md) 使用。唯一数据源为 GPCS。这里定义网页与助手的交互；实际访问身份由目标部署的可信认证入口确定。
+本文件定义查询、会话与实验录入接口，配合 [架构说明](architecture.md) 和 [运行部署](deployment.md) 使用。网页与助手的访问身份由目标部署的可信认证入口确定。
 
 ## 1. 数据范围
 
@@ -31,7 +31,7 @@ authenticated 尚未接入可信身份适配，当前保持不可用；shared �
 
 | 请求 | 输入与结果 |
 | --- | --- |
-| GET /assistant/experiment-uploads | 返回 `available`，可用时附 `targetLabel` |
+| GET /assistant/experiment-uploads | 返回 `available`，可用时附 `targetLabel`，可用草稿通过 `draftsAvailable` 公布 |
 | POST /assistant/experiment-uploads/{request_id} | 客户端先保存 UUID，再发送 multipart 的单个 `file` 字段 |
 | GET /assistant/experiment-uploads/{request_id} | 读取原任务状态，待核对时查询 GPCS |
 | GET /assistant/experiment-uploads/{request_id}/report | 在同一操作者范围内返回可保存的 UTF-8 HTML |
@@ -39,6 +39,23 @@ authenticated 尚未接入可信身份适配，当前保持不可用；shared �
 任务响应包含 `requestId`、`status`、`experimentId`（适用时）和同源 `reportUrl`。`verified` 表示本次取得登记编号且回读一致。`existing` 表示已有记录一致，若本次写入未证实，报告会说明。`processing` 代表预检或跟随同一实验，`awaiting_readback` 代表已有编号且详情暂不可用，`uncertain` 表示登记结果待核对。其余状态为 `blocked`、`reservation_conflict`、`rejected` 或 `mismatch`，各自在报告中给出原因。相同 UUID 收到不同输入返回 409。
 
 输入为 UTF-8 CSV 或一张 `Measurements` 工作表的 XLSX。第 1 行是字段。使用公式时须保存计算结果。必填列是 `ID`、`Sample`、`Context`、`SourceQC` 和配置指定的测量、Part、条件列。记录与样本使用以字母或下划线开头的稳定文本 ID，避开 Core 保留的 `None` 与 `none`。SourceQC 填 `include` 或 `exclude:原因`。测量使用保真的有限数值，可附配置中指定的单位。源称由固定配置解析为已审核的目标数字编号。 [配置示例](deployment.md#实验录入-v1-本机预览)
+
+### 实验草稿
+
+草稿路径以 `/assistant/experiment-uploads/drafts/{draftId}` 开头。客户端在创建前保存 UUID。请求沿用直接上传的操作者、目标库和 Origin 校验。
+
+| 请求 | 输入与效果 |
+| --- | --- |
+| POST 草稿路径 | multipart 单个 `file`。保存原件并预检，回传默认作者、日期和方法 |
+| GET 草稿路径 | 读取当前草稿。已确认时携带原请求和回执 |
+| POST 草稿路径 + `/edit` | JSON `{version, author?, date?, methodId?}`。日期为 YYYY-MM-DD，方法为目标库正整数编号 |
+| POST 草稿路径 + `/suggest` | JSON `{version, instruction}`。核对模型建议或返回澄清 |
+| POST 草稿路径 + `/confirm` | JSON `{version}`。明确确认这一版本，并保存固定提交编号 |
+| POST 草稿路径 + `/recheck` | JSON `{version}`。重核待处理的草稿或原提交 |
+
+响应包含 `draftId`、`version`、`status`、`targetLabel`、`experimentName`、`sourceName`、`fields`、`issues`、`changes`、`requestId`、`receipt`、`previousReceipts` 与 `clarification`。`fields` 包含 `author`、`date`、`methodId` 和 `methodName`。问题带位置、代码和说明。变更带字段、旧值、新值及手动或模型来源。当前任务状态和报告在 `receipt`，写前阻断后被新版本替代的报告链接保存在 `previousReceipts`。
+
+`needs_review` 表示有待处理的预检问题，`ready` 表示当前版本可以确认，`confirmed` 表示版本已绑定提交，登记和核对结果由回执给出。过期版本返回 409，浏览器读取当前草稿后再决定操作。已确认版本重试沿用原提交编号。未知写入结果继续按原任务回查。
 
 ## 2. 会话与请求
 

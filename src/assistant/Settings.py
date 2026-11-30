@@ -91,6 +91,8 @@ class Settings(BaseSettings):
     upload_objects: int = Field(default=32, ge=1, le=100)
     upload_catalog_pages: int = Field(default=50, ge=1, le=100)
     upload_deadline: float = Field(default=25, gt=0, le=35, allow_inf_nan=False)
+    # Bound the natural-language input accepted by the draft suggestion endpoint.
+    upload_draft_instruction_chars: int = Field(default=2000, ge=1, le=4000)
 
     @model_validator(mode='after')
     def validate_upload_preview(self):

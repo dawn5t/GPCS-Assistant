@@ -41,6 +41,22 @@ def render_report(receipt: Receipt, origin: str) -> str:
         f'{escape(row.unit)}</td><td>{row.contextID}</td><td>{escape(", ".join(map(str, row.partIDs)))}</td></tr>'
         for row in records
     )
+    revision = ''
+    if receipt.draft_version is not None:
+        fields = receipt.expected
+        metadata = (
+            f'<dt>作者</dt><dd>{escape(fields.author)}</dd><dt>日期</dt><dd>{escape(fields.date)}</dd>'
+            f'<dt>方法编号</dt><dd>{fields.methodID}</dd>'
+            if fields else ''
+        )
+        changes = ''.join(
+            f'<tr><td>{escape(change.field)}</td><td>{escape(str(change.before))}</td>'
+            f'<td>{escape(str(change.after))}</td><td>{escape(change.source)}</td></tr>'
+            for change in receipt.changes
+        )
+        revision = (f'<h2>确认草稿</h2><dl><dt>版本</dt><dd>{receipt.draft_version}</dd>{metadata}</dl>'
+                    '<table><thead><tr><th>字段</th><th>原值</th><th>修订值</th><th>来源</th>'
+                    f'</tr></thead><tbody>{changes}</tbody></table>')
     experiment_id = str(receipt.experiment_id) if receipt.experiment_id else '—'
     detail = (f' <a href="{escape(origin)}/experiment/{receipt.experiment_id}">打开实验详情</a>'
               if receipt.experiment_id else '')
@@ -59,6 +75,7 @@ code, td {{ overflow-wrap: anywhere; }} h2 {{ margin-top: 2rem; }}
 <dt>源文件</dt><dd>{escape(receipt.filename)}</dd><dt>源文件 SHA-256</dt><dd><code>{receipt.source_sha256}</code></dd>
 <dt>正式数据与元数据 SHA-256</dt><dd><code>{receipt.payload_sha256 or '—'}</code></dd></dl>
 <p>纳入记录 {source_rows}，源 QC 排除 {len(receipt.exclusions)}，唯一样本 {samples}，测量 {measurements}。</p>
+{revision}
 <h2>预检与回读问题</h2>
 <table><thead><tr><th>位置</th><th>类型</th><th>说明</th></tr></thead><tbody>{issues}</tbody></table>
 <h2>源 QC 排除</h2>

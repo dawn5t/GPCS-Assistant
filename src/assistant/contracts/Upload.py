@@ -3,7 +3,7 @@
 from datetime import date
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 
 PositiveID = Annotated[int, Field(strict=True, gt=0)]
@@ -17,6 +17,36 @@ class TargetObject(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: PositiveID
     name: str = Field(min_length=1)
+
+
+MetadataValue = bool | int | str | list[str]
+
+
+class MetadataEntry(BaseModel):
+    ID: PositiveID
+    value: MetadataValue
+
+
+class MetadataRequirement(BaseModel):
+    ID: PositiveID
+    type: str = Field(strict=True)
+    mandatory: bool = Field(strict=True)
+    default: JsonValue = None
+
+
+class CsvFileFormat(BaseModel):
+    model_config = ConfigDict(strict=True)
+    name: str
+    multipleFiles: bool
+    defaultSuffixes: list[str] | None = None
+    acceptedSuffixes: list[list[str]]
+
+
+class RegistrationSpec(BaseModel):
+    file_format: CsvFileFormat
+    template_file: str
+    template_description: str | None
+    metadata: list[MetadataRequirement]
 
 
 class UploadProfile(BaseModel):
@@ -97,6 +127,17 @@ class ExperimentData(BaseModel):
     globalEnvironment: list[Quantity]
     records: list[Measurement]
     references: list[dict]
+
+
+class FrozenExperiment(BaseModel):
+    # Prepared CSV is UTF-8. Text preserves its content in the draft's SQLite JSON record.
+    formal_csv: str
+    metadata: list[MetadataEntry]
+    spec: RegistrationSpec
+    expected: ExperimentData
+    exclusions: list[ExcludedRecord]
+    locations: dict[str, str]
+    objects: dict[str, dict[str, TargetObject]]
 
 
 class UploadResult(BaseModel):

@@ -7,6 +7,7 @@ from time import sleep, time
 
 from pydantic import BaseModel, Field
 
+from assistant.contracts.Draft import DraftChange
 from assistant.contracts.Upload import ExcludedRecord, ExperimentData, PositiveID, TargetObject, UploadIssue, UploadStatus
 
 
@@ -17,6 +18,9 @@ class Receipt(BaseModel):
     target_label: str
     filename: str
     source_sha256: str
+    experiment_key: str | None = None
+    draft_version: int | None = None
+    changes: list[DraftChange] = Field(default_factory=list)
     status: UploadStatus = 'processing'
     experiment_id: PositiveID | None = None
     payload_sha256: str | None = None
@@ -58,15 +62,18 @@ class UploadReceipts:
                                  (scope, request_id)).fetchone()
         return Receipt.model_validate_json(row[0]) if row else None
 
-    def create(self, state: Receipt, source: bytes) -> Receipt | None:
+    def create(self, state: Receipt, source: bytes, *, formal: bytes | None = None,
+               metadata: str | None = None) -> Receipt | None:
         with self._transaction() as connection:
             prior = self._get(connection, state.scope, state.request_id)
             if prior is None:
-                connection.execute('INSERT INTO receipt(scope, request_id, state, source) VALUES (?, ?, ?, ?)',
-                                   (state.scope, state.request_id, state.model_dump_json(), source))
+                connection.execute(
+                    'INSERT INTO receipt(scope, request_id, state, source, formal, metadata) VALUES (?, ?, ?, ?, ?, ?)',
+                    (state.scope, state.request_id, state.model_dump_json(), source, formal, metadata),
+                )
             return prior
 
-    def save(self, state: Receipt, *, previous: Receipt | None = None, release: str | None = None) -> Receipt:
+    def save(self, state: Receipt, *, previous: Receipt | None = None, release: bool = False) -> Receipt:
         with self._transaction() as connection:
             if previous is not None:
                 current = self._get(connection, state.scope, state.request_id)
@@ -74,9 +81,14 @@ class UploadReceipts:
                     return current
             connection.execute('UPDATE receipt SET state=? WHERE scope=? AND request_id=?',
                                (state.model_dump_json(), state.scope, state.request_id))
-            if release is not None:
-                connection.execute('DELETE FROM reservation WHERE scope=? AND experiment_key=? AND request_id=?',
-                                   (state.scope, release, state.request_id))
+            if release:
+                # Legacy receipts omit the key. The owner row identifies its reservation.
+                if state.experiment_key is None:
+                    connection.execute('DELETE FROM reservation WHERE scope=? AND request_id=?',
+                                       (state.scope, state.request_id))
+                else:
+                    connection.execute('DELETE FROM reservation WHERE scope=? AND experiment_key=? AND request_id=?',
+                                       (state.scope, state.experiment_key, state.request_id))
         return state
 
     def acknowledge(self, state: Receipt) -> Receipt:
@@ -90,11 +102,11 @@ class UploadReceipts:
                     raise
                 sleep(0.05)
 
-    def reserve(self, state: Receipt, key: str, formal: bytes, metadata: str) -> Receipt:
+    def reserve(self, state: Receipt, previous: Receipt, key: str, formal: bytes, metadata: str) -> Receipt:
         """Freeze formal data and reserve the experiment together before any POST."""
         with self._transaction() as connection:
             stored = self._get(connection, state.scope, state.request_id)
-            if stored.status != 'processing':
+            if stored != previous:
                 return stored
             current = connection.execute('SELECT request_id FROM reservation WHERE scope=? AND experiment_key=?',
                                          (state.scope, key)).fetchone()

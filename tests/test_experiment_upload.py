@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
@@ -37,11 +38,18 @@ class Target:
         self.empty_listing_invalid = False
         self.authorization = 'Bearer isolated'
         self.on_register = lambda: None
+        self.on_catalog = lambda: None
+        self.method_names = {2: 'Method', 12: 'Replacement method'}
+        self.method_mandatory = True
+        self.registration_metadata = None
+        self.read_paths = []
 
     def respond(self, request):
         assert str(request.url).startswith('http://127.0.0.1:8231/api/')
         assert request.headers['Authorization'] == self.authorization
         path = request.url.path.removeprefix('/api/')
+        if request.method == 'GET':
+            self.read_paths.append(path)
         if path == 'experiment/specs/file':
             return httpx.Response(200, json={'fileFormats': [
                 {'name': 'CSV', 'multipleFiles': False, 'acceptedSuffixes': [['.csv']]},
@@ -50,15 +58,16 @@ class Target:
             return httpx.Response(200, json=[{'fileName': self.template_filename}])
         if path == 'experiment/specs/metadata/CSV':
             return httpx.Response(200, json=[
-                {'ID': identity, 'name': name, 'type': kind, 'mandatory': True}
+                {'ID': identity, 'name': name, 'type': kind, 'mandatory': identity != 4 or self.method_mandatory}
                 for identity, (name, kind) in CSV_FIELDS.items()
             ])
         objects = {'part/detail/4': (4, 'Part name'), 'context/detail/3': (3, 'Background'),
-                   'method/detail/2': (2, 'Method')}
+                   **{f'method/detail/{identity}': (identity, name) for identity, name in self.method_names.items()}}
         if path in objects:
             identity, name = objects[path]
             return httpx.Response(200, json={'ID': identity, 'name': name})
         if path == 'experiment/view':
+            self.on_catalog()
             return httpx.Response(200, json={
                 'pagination': {'pageIndex': 0 if self.empty_listing_invalid else 1,
                                'pageCount': int(self.saved), 'itemCount': int(self.saved)},
@@ -68,6 +77,8 @@ class Target:
             self.posts += 1
             assert request.method == 'POST' and b'name="data"' in request.content
             assert b'Context,Part,Signal,Time' in request.content and b'REC-A,SAMPLE-A,3,4,0 AU' in request.content
+            raw_metadata = request.content.split(b'name="data"\r\n\r\n', 1)[1].split(b'\r\n', 1)[0]
+            self.registration_metadata = {entry['ID']: entry['value'] for entry in json.loads(raw_metadata)['metadata']}
             self.on_register()
             self.saved = True
             if self.lose_receipt:
@@ -87,7 +98,11 @@ class Target:
             return httpx.Response(200, json={
                 'ID': 7, 'name': 'Test run', 'date': '2026-11-30', 'author': 'Test', 'methodID': 2,
                 'records': rows, 'references': [], 'globalEnvironment': [{'name': 'Time', 'value': 5, 'unit': 'h'}],
-            })
+            } | ({'name': self.registration_metadata[1], 'date': self.registration_metadata[2],
+                  'author': self.registration_metadata[3], 'methodID': self.registration_metadata[4]}
+                 if self.registration_metadata is not None else {}))
+        if path.startswith('method/detail/'):
+            return httpx.Response(404)
         raise AssertionError(path)
 
 
@@ -101,8 +116,9 @@ def rig(tmp_path):
     return config, Target()
 
 
-def open_client(config, target):
-    return TestClient(create_app(config, upload_transport=httpx.MockTransport(target.respond)))
+def open_client(config, target, *, model_transport=None, raise_server_exceptions=True):
+    app = create_app(config, upload_transport=httpx.MockTransport(target.respond), model_transport=model_transport)
+    return TestClient(app, raise_server_exceptions=raise_server_exceptions)
 
 
 def send(client, url, rows=ROWS, *, headers=AUTH, filename='example.csv'):
@@ -116,7 +132,9 @@ def test_write_scope_and_report_visibility(rig):
         assert client.get(ROOT).json() == {'available': False}
         assert send(client, url, headers={'Authorization': 'Context forged'}).status_code == 404
         assert send(client, url, headers={**AUTH, 'Origin': 'https://example.invalid'}).status_code == 403
-        assert client.get(ROOT, headers=AUTH).json() == {'available': True, 'targetLabel': 'Test'}
+        assert client.get(ROOT, headers=AUTH).json() == {
+            'available': True, 'targetLabel': 'Test', 'draftsAvailable': True,
+        }
         result = send(client, url, filename='<test>.csv').json()
         assert (result['status'], result['experimentId']) == ('verified', 7)
         assert client.get(result['reportUrl']).status_code == 404
