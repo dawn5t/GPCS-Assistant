@@ -1,5 +1,5 @@
 """Check explicit part association limits and the requested result grain."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 from typing import Literal
 
@@ -13,6 +13,14 @@ _ASSOCIATION = re.compile(r'关联|用(?:于|过)|使用|引用|参与|\b(?:asso
 _EXPERIMENT_LIST_FOR_PART = re.compile(
     r'\b(?:(?:list|show|find)\s+(?:me\s+)?(?:all\s+)?(?:the\s+)?|which\s+)'
     r'experiments\s+for\s+(?:(?:this|that|the\s+current)\s+)?part\b', re.I,
+)
+_EXPERIMENT_LIST_CHOICE = re.compile(
+    r'^\s*(?:那就|改为|就)?(?:只|仅)?(?:要|给我?|列出?|看)?\s*实验(?:清单|列表)(?:[，。？！、,!?.\s]|$)|'
+    r'^\s*(?:just|only)?\s*(?:the\s+)?experiment\s+list\b', re.I,
+)
+_UNCONFIRMED_CHOICE = re.compile(
+    r'不(?:确定|清楚|知道)|(?:还)?没(?:有)?(?:决定|选定|确认|确定)|'
+    r"\b(?:not\s+sure|unsure|undecided|(?:have\s+not|haven't)\s+decided)\b", re.I,
 )
 _DIRECT = re.compile(
     r'直接\s*(?:测量\s*)?(?:关联|引用|使用|出现)|直接(?=的(?:[，。！？、,!?\s]|$))|\bdirect\s+ones?\b|'
@@ -180,6 +188,26 @@ def association_intent(message: str, *, assumed_part: bool = False) -> Associati
         'measurements' if records else 'part_experiments' if experiment_list else None,
         tuple(kind for kind in _KINDS if kind in selected), explicit_ids, bool(relation_words), issue,
     )
+
+
+def confirmed_association_intent(original: str, reply: str) -> AssociationIntent | None:
+    """Validate a supported replacement for a pending experiment-wide measurement request."""
+    wording = _association_text(reply)
+    if _UNCONFIRMED_CHOICE.search(wording):
+        return None
+    choice = association_intent(reply, assumed_part=True)
+    if choice is None and _EXPERIMENT_LIST_CHOICE.match(wording):
+        choice = AssociationIntent('part_experiments', _KINDS, frozenset(), False)
+    if choice is None or choice.tool is None or choice.clarification is not None:
+        return None
+    prior = association_intent(original, assumed_part=True)
+    if prior is None:
+        return choice
+    if choice.explicit_scope or not prior.explicit_scope:
+        return choice
+    if prior.clarification not in (None, 'association_context_measurements'):
+        return None
+    return replace(choice, kinds=prior.kinds, explicit_scope=True)
 
 
 def quoted_relationship_kinds(plan: QueryPlan, message: str) -> tuple[str, ...] | None:

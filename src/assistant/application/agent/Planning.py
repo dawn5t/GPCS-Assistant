@@ -7,7 +7,9 @@ from assistant.application.Conversation import PendingClarification
 from assistant.application.Query import MAX_SEARCH_CONDITIONS
 from assistant.application.Reply import text
 from assistant.contracts.Contracts import Query
-from assistant.application.agent.AssociationIntent import association_intent, association_errors, quoted_relationship_kinds
+from assistant.application.agent.AssociationIntent import (
+    association_intent, association_errors, confirmed_association_intent, quoted_relationship_kinds,
+)
 from assistant.application.Query import PlanUnverified, UnverifiedDraft, DialogueAction, ObjectAction, PlannedQuery, QueryPlan, SearchAction, Target
 from assistant.application.agent.ConditionFields import (
     FIELD_ALIASES, UNSPECIFIED_REMOVAL, ambiguous_condition_value, check_conditions, condition_mentions, normalize_condition_fields,
@@ -96,6 +98,12 @@ _EXPERIMENT_COLUMNS = {'名字':'name', '名称':'name', 'name':'name', 'names':
 _SINGLE_COLUMN = re.compile(r'(?:(?:我)?只(?:看|要|列出|显示|给我)|(?:just|only)\s+(?:the\s+)?)?'
                             r'(?:实验|experiments?\s+)?(' + '|'.join(_EXPERIMENT_COLUMNS) + r')'
                             r'(?:(?:给我)?(?:就行|即可|就好)|\s+only)?', re.I)
+_EXPERIMENT_REGISTRATION = re.compile(
+    r'实验\s*(?:的\s*)?登记\s*(?:的\s*)?方法|'
+    r"\bexperiment(?:'s|’s)\s+registered\s+method\b|"
+    r'\bmethod\s+registered\s+for\s+(?:(?:that|this|the)\s+)?experiment\b', re.I,
+)
+_SKIPPED_REGISTRATION = re.compile(r'不(?:要|必|用|查|需要)|无需|忽略|\b(?:do not|don\x27t|ignore|skip)\b', re.I)
 
 
 async def plan(model, message, current, previous=None, *, language=None,
@@ -144,9 +152,16 @@ async def plan(model, message, current, previous=None, *, language=None,
                       and (action.missingSlot == 'target' or (not action.missingSlot and action.missingTarget)))
     if not target and not missing_target:
         return replace(prepared, page=page)
-    kind = target.type if target else action.missingTarget
     deciding = message if proposal.continuation == 'revision' else prepared.question
     wording = QUOTED_NAME.sub(' ', without_format_examples(deciding))
+    registration = missing_target and any(
+        _EXPERIMENT_REGISTRATION.search(clause) and not _SKIPPED_REGISTRATION.search(clause)
+        for clause in re.split(r'[。；;？！?!\n]|\.(?=\s|$)', wording))
+    if registration and not association_intent(deciding):
+        # The identity is missing, but the wording fixes the owning object and operation.
+        target = Target(type='experiment', mode='reference', reference='demonstrative')
+        proposal = QueryPlan(action=ObjectAction(tool='experiment_method', target=target), presentation=proposal.presentation)
+    kind = target.type if target else action.missingTarget
     relative = bool(target and (target.mode == 'reference' or proposal.continuation == 'revision'))
     ambiguous = (page and previous and page['type'] == previous['type'] and page['id'] != previous['id']
                  and kind in (None, page['type']) and not numbered_mentions(deciding)
@@ -156,7 +171,7 @@ async def plan(model, message, current, previous=None, *, language=None,
     if ambiguous:
         return PendingClarification(deciding, 'target', page['type'], page, proposal if target else None, previous)
     if missing_target:
-        return PendingClarification(prepared.question, 'target', kind, page)
+        return PendingClarification(prepared.question, 'target', kind, page, proposal if target else None)
     obj = resolve_reference(target, page, previous)
     if target.mode != 'name' and obj is None:
         return PendingClarification(prepared.question, 'target', kind, page, proposal)
@@ -317,6 +332,16 @@ async def _propose(model, message, current, previous=None, *, language=None,
                 errors.append('The user explicitly keeps other parameters. Revise the verified query or ask for its missing context.')
             if supplied_target:
                 proposal.continuation = 'clarification'
+            association_choice = None
+            if (pending and pending.missing == 'relationship'
+                    and pending.plan and isinstance(pending.plan.action, DialogueAction)
+                    and pending.plan.action.reason == 'association_context_measurements'):
+                association_choice = confirmed_association_intent(pending.question, message)
+            if (association_choice and proposal.continuation == 'new'
+                    and isinstance(proposal.action, ObjectAction) and proposal.action.target.type == 'part'
+                    and not (numbered_mentions(message) or has_named_target(message) or typed_reference(message)
+                             or explicit_context_scope(message))):
+                proposal.continuation = 'clarification'
             if (pending and pending.missing == 'relationship' and proposal.continuation == 'clarification'
                     and isinstance(proposal.action, ObjectAction) and proposal.action.tool == 'measurements'
                     and proposal.action.target.type == 'experiment' and proposal.action.target.mode == 'id'
@@ -440,6 +465,8 @@ async def _propose(model, message, current, previous=None, *, language=None,
             errors.extend(condition_errors)
             action = proposal.action
             intent = association_intent(question, assumed_part=isinstance(action, ObjectAction) and action.target.type=='part')
+            if association_choice and proposal.continuation == 'clarification':
+                intent = association_choice
             if intent and intent.clarification and isinstance(action, ObjectAction) and action.target.type == 'part':
                 request = DialogueAction(tool='clarification', reason=intent.clarification, missingSlot='relationship')
                 return PlannedQuery(QueryPlan(action=request), question)

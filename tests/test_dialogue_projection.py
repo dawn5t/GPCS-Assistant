@@ -3,7 +3,7 @@ import json
 import httpx
 import pytest
 
-from test_query_followups import ask, scenario_client
+from test_query_followups import ask, part_and_experiment, scenario_client
 from test_query_planning import planned_client, send
 
 
@@ -53,6 +53,41 @@ def test_whole_experiment_measurements_do_not_become_part_associated_record_read
     assert chosen['status'] in ('answer', 'sources_only')
     assert [(fact['recordId'], fact['value']) for fact in chosen['facts']] == [('C_2', 0)]
     assert [source['sourceId'] for source in chosen['sources']] == ['experiment:77']
+
+
+@pytest.mark.parametrize('choice,continuation,will_read', [
+    ('那就只列直接关联的实验清单，给实验编号和来源。', 'clarification', True),
+    ('那就只列直接关联的实验清单，给实验编号和来源。', 'new', True),
+    ('我还不确定查哪个范围。', 'clarification', False),
+    ('实验清单？我还没决定。', 'clarification', False),
+])
+def test_choosing_a_supported_association_list_replaces_the_unavailable_scope(choice, continuation, will_read):
+    question = '先按元件 ID 84 的背景关联找到实验，再列出这些实验内的全部测量记录。'
+    first = dict(action=dict(tool='clarification', missingSlot='relationship', reason='association_context_measurements'))
+    confirmed = dict(continuation=continuation, action=dict(tool='part_experiments',
+        target=dict(type='part', mode='id', id='84'), relationshipKinds=['direct-records']),
+        presentation=dict(columns=['experimentId', 'source']),
+        requirements=[dict(role='filter', path='action.relationshipKinds', quote='直接关联')] if will_read else [])
+    reads = []
+
+    def upstream(request):
+        if request.url.path.endswith('/experiments'):
+            reads.append((request.url.path, request.url.params['relation']))
+        return part_and_experiment(request)
+
+    with scenario_client({question: first, choice: [confirmed, {'changes': []}]}, upstream) as client:
+        client.get('/assistant/capabilities')
+        waiting = ask(client, 'pending-scope', question)
+        assert waiting['status'] == 'clarification' and not reads
+        answer = ask(client, 'scope-selected', choice, waiting)
+    if not will_read:
+        assert reads == [] and answer['status'] == 'clarification'
+        assert answer['sources'] == []
+        return
+    assert reads == [('/api/part/84/experiments', 'direct')]
+    assert answer['status'] == 'answer'
+    assert answer['display']['columns'] == ['experimentId', 'source']
+    assert any(source['sourceId'] == 'experiment:85' for source in answer['sources'])
 
 
 @pytest.mark.parametrize('first_tool, first_scope, misplaced', [

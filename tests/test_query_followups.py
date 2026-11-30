@@ -626,6 +626,46 @@ def test_untyped_missing_target_gets_a_localized_actionable_question():
     assert answer['sources'] == []
 
 
+@pytest.mark.parametrize('question', [
+    '请把它对应实验的登记方法和出处列给我。',
+    '给我它所属实验登记的方法和来源。',
+])
+def test_method_clarification_asks_for_the_experiment_and_keeps_the_operation(question):
+    follow = '实验 77'
+    wrong_hint = {'action': {'tool': 'clarification', 'missingSlot': 'target', 'missingTarget': 'part'}}
+    only_identity = {'action': {'tool': 'object_details',
+                                'target': {'type': 'experiment', 'mode': 'id', 'id': '77'}}}
+    reads = []
+
+    def upstream(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(request.url.path)
+        assert request.url.path == '/api/experiment/detail/77'
+        return httpx.Response(200, json={'ID': 77, 'name': 'Run 77', 'records': [], 'methodID': None})
+
+    with scenario_client({question: wrong_hint, follow: only_identity}, upstream) as client:
+        client.get('/assistant/capabilities')
+        first = ask(client, 'method-missing-parent', question)
+        assert first['status'] == 'clarification' and '哪个实验' in first['summary'] and not reads
+        answer = ask(client, 'method-parent', follow, first)
+    assert reads == ['/api/experiment/detail/77']
+    assert answer['experimentMethod']['registrationState'] == 'unregistered'
+    assert [source['sourceId'] for source in answer['sources']] == ['experiment:77']
+
+
+@pytest.mark.parametrize('question', [
+    '不查它对应实验的登记方法。请查这个元件的基本信息。',
+    '它对应实验的登记方法不用查。我要这个元件的基本信息。',
+])
+def test_a_negated_registration_does_not_change_the_missing_object(question):
+    proposal = {'action': {'tool': 'clarification', 'missingSlot': 'target', 'missingTarget': 'part'}}
+    with scenario_client({question: proposal}, part_and_experiment) as client:
+        client.get('/assistant/capabilities')
+        answer = ask(client, 'negated-registration', question)
+    assert answer['status'] == 'clarification' and '哪个元件' in answer['summary']
+
+
 def test_spoken_condition_value_fills_the_pending_field_then_can_change_again():
     first = '筛实验时宿主标签必须精确是 Host-Fixture，培养基也要在同条记录里筛，我下一条给培养基值。'
     reply = '就 Broth-A。'

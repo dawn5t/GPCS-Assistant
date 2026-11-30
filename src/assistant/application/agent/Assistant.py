@@ -268,14 +268,16 @@ class Assistant:
                 missing = {'condition_combination': 'condition', 'method_body_exact': 'condition',
                            'association_context_measurements': 'relationship'}.get(reason)
                 if missing:
-                    session.clarification = PendingClarification(question[:2000], missing, None, page)
+                    session.clarification = PendingClarification(question[:2000], missing, None, page,
+                        proposal if reason == 'association_context_measurements' else None)
                 result.update(status='unsupported', summary=text(options.language, reason))
                 return result
             if action.tool == 'clarification':
                 result.update(status='clarification', summary=text(options.language, 'target'))
                 missing = action.missingSlot or ('target' if action.missingTarget else None)
                 if missing:
-                    session.clarification = PendingClarification(question[:2000], missing, action.missingTarget, page)
+                    session.clarification = PendingClarification(question[:2000], missing, action.missingTarget, page,
+                        proposal if action.reason == 'association_context_measurements' else None)
                 if missing == 'target':
                     prompt = _missing_target_prompt(question, page, session, action.missingTarget) or 'target'
                 elif missing == 'result_kind':
