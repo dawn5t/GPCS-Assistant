@@ -23,7 +23,7 @@ from assistant.application.agent.RecordResume import resume_record
 from assistant.application.agent.RecordProjection import record_projection
 from assistant.application.agent.QueryIntent import (
     QUOTED_NAME, standalone_target, explicit_context_scope, has_named_target, numbered_mentions,
-    failed_request_target, short_context_scope, typed_reference, without_format_examples,
+    failed_request_target, record_replacement_matches, short_context_scope, typed_reference, without_format_examples,
 )
 from assistant.application.agent.Validation import (
     host_change_operands, identifies_successful_task, normalize_hosts, requires_exact_title, resolve_reference, validate_plan,
@@ -252,9 +252,17 @@ async def plan(model, message, current, previous=None, *, language=None,
         proposal = QueryPlan(action=ObjectAction(tool='experiment_method', target=target), presentation=proposal.presentation)
     kind = target.type if target else action.missingTarget
     relative = bool(target and (target.mode == 'reference' or proposal.continuation == 'revision'))
+    same_record_parent = (
+        proposal.continuation == 'revision' and isinstance(action, ObjectAction)
+        and action.tool == 'record_measurements' and action.recordId and target.mode == 'id'
+        and record_replacement_matches(deciding, action.recordId, target.id, tuple(
+            item.quote for item in proposal.requirements
+            if item.path == 'action.recordId' and item.role in ('target', 'filter')
+        ), require_same_parent=True)
+    )
     ambiguous = (page and previous and page['type'] == previous['type'] and page['id'] != previous['id']
                  and kind in (None, page['type']) and not numbered_mentions(deciding)
-                 and not has_named_target(deciding) and explicit_context_scope(deciding) is None
+                 and not has_named_target(deciding) and explicit_context_scope(deciding) is None and not same_record_parent
                  and (missing_target or target.reference == 'demonstrative'
                       or (relative and re.search(r'它|这(?:个|项)|那(?:个|项)|\b(?:its?|this|that)\b', wording, re.I))))
     if ambiguous:

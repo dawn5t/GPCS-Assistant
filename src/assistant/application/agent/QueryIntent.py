@@ -370,7 +370,8 @@ _RECORD_EDIT = re.compile(
     r'(?:改用|换成|更正为|纠正为|用|查阅|读取)\s*(?:记录(?:号|编号)?)?)\s*', re.I,
 )
 _SAME_RECORD_PARENT = re.compile(
-    r'\s*(?:在(?:同一|同个|刚才的)实验(?:里|中)?|(?:in|from|of)\s+(?:the\s+)?same\s+experiment)?\s*', re.I,
+    r'\s*(?:在(?:同一|同个|刚才的)实验(?:里|中)?|'
+    r'(?:in|from|of)\s+(?:(?:the|that|this)\s+)?same\s+experiment)\s*', re.I,
 )
 _ADDITIONAL_RECORD = re.compile(
     r'(?:(?:and|plus|along\s+with)\s+|(?:及|以及|还有|和)\s*)?'
@@ -383,7 +384,7 @@ _CANCEL_RECORD_EDIT = re.compile(
 
 
 def record_replacement_matches(question: str, identity: str, experiment_id: str | None,
-                               evidence: tuple[str, ...]) -> bool:
+                               evidence: tuple[str, ...], *, require_same_parent: bool = False) -> bool:
     """Verify an affirmative replacement of the record in a successful lookup."""
     question = without_format_examples(question)
     masked = QUOTED_NAME.sub(lambda match: ' ' * len(match[0]), question)
@@ -405,7 +406,8 @@ def record_replacement_matches(question: str, identity: str, experiment_id: str 
     else:
         matches = clause.startswith(identity, edit.end())
         tail = clause[edit.end() + len(identity):]
-    return bool(matches and _SAME_RECORD_PARENT.fullmatch(tail)
+    valid_parent = _SAME_RECORD_PARENT.fullmatch(tail) or (not require_same_parent and not tail.strip())
+    return bool(matches and valid_parent
                 and record_reference_matches(question, identity, experiment_id, evidence))
 
 

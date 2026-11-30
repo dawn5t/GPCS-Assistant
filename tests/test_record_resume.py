@@ -5,21 +5,22 @@ from QueryErrors import assert_plan_unverified, expect_plan_unverified
 from test_query_followups import ask, scenario_client
 
 
-@pytest.mark.parametrize('instruction,replacement,expected', [
-    ('Use Y_9', 'Y_9', True),
-    ('Use Y_9', 'Y', False),
-    ("Do not use Y_9", 'Y_9', False),
-    ('Use Y_9 or Z_4', 'Y_9', False),
-    ('Use Y_9 and Z_4', 'Y_9', False),
-    ('Use Y_9, plus Z_4', 'Y_9', False),
-    ('Use Y_9, Z_4 and W_6', 'Y_9', False),
-    ("Use Y_9, actually don't use it", 'Y_9', False),
-    ('Use sample Y_9', 'Y_9', False),
-    ('Use Y_9 as the column header', 'Y_9', False),
+@pytest.mark.parametrize('instruction,replacement,expected,parent_phrase', [
+    ('Use Y_9', 'Y_9', True, 'in the same experiment'),
+    ('Use Y_9', 'Y_9', True, 'in that same experiment'),
+    ('Use Y_9', 'Y', False, 'in the same experiment'),
+    ("Do not use Y_9", 'Y_9', False, 'in the same experiment'),
+    ('Use Y_9 or Z_4', 'Y_9', False, 'in the same experiment'),
+    ('Use Y_9 and Z_4', 'Y_9', False, 'in the same experiment'),
+    ('Use Y_9, plus Z_4', 'Y_9', False, 'in the same experiment'),
+    ('Use Y_9, Z_4 and W_6', 'Y_9', False, 'in the same experiment'),
+    ("Use Y_9, actually don't use it", 'Y_9', False, 'in the same experiment'),
+    ('Use sample Y_9', 'Y_9', False, 'in the same experiment'),
+    ('Use Y_9 as the column header', 'Y_9', False, 'in the same experiment'),
 ])
-def test_record_revision_reuses_the_confirmed_experiment_and_display(instruction, replacement, expected):
+def test_record_revision_reuses_the_confirmed_experiment_and_display(instruction, replacement, expected, parent_phrase):
     question = 'Read record X_1 in experiment 742 and show the value, unit and source.'
-    reply = f'{instruction} in the same experiment, and keep those fields.'
+    reply = f'{instruction} {parent_phrase}, and keep those fields.'
     source = {'type': 'experiment', 'mode': 'id', 'id': '742'}
     original = {'action': {'tool': 'record_measurements', 'recordId': 'X_1', 'target': source},
                 'presentation': {'format': 'table', 'columns': ['value', 'unit', 'source']}}
@@ -141,6 +142,7 @@ def test_answering_the_parent_question_executes_the_saved_record_query():
 
 @pytest.mark.parametrize('wording,slot,literal,allowed', [
     ('实验是 742 号，请继续查上一行。', 'experimentId', '742', True),
+    ('实验是 742 号，请继续查刚才的那行。', 'experimentId', '742', True),
     ('Its parent experiment is named “demo-catalog-title”.', 'experimentName', 'demo-catalog-title', True),
     ('实验是 742 号，可能是 743 号。', 'experimentId', '742', False),
     ('Its parent experiment is not named “demo-catalog-title”.', 'experimentName', 'demo-catalog-title', False),
