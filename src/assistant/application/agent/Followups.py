@@ -5,7 +5,7 @@ from typing import TypeVar
 from assistant.application.Query import Condition, Host
 from assistant.application.Query import CatalogAction, MethodAction, ObjectAction, PlannedQuery, QueryPlan, SearchAction
 from assistant.application.agent.ConditionFields import (
-    bound_ops, condition_change_evidence, condition_mentions, referenced_value_mention, requested_removals,
+    bound_ops, condition_change_evidence, condition_mentions, experiment_source_columns, referenced_value_mention, requested_removals,
     verified_value_change,
 )
 from assistant.application.agent.RecordResume import record_replacement_matches
@@ -170,7 +170,11 @@ def revise_query(previous: PlannedQuery, change: QueryPlan, message: str,
         raise ValueError('A different catalog search is a new query.')
 
     display = previous.plan.presentation.model_copy(deep=True)
-    if not value_only:
+    if value_only:
+        columns = experiment_source_columns(message)
+        if columns is not None:
+            display.columns = columns
+    else:
         for name, value in change.presentation.model_dump(exclude_unset=True).items():
             if (_has_evidence(change, 'presentation', f'presentation.{name}')
                     or _has_evidence(change, 'presentation', 'presentation')):

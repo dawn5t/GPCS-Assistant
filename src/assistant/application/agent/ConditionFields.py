@@ -77,6 +77,10 @@ _VALUE_CHOICE = r'\s*(?:(?:use|try|just|make it)\s+|(?:那就|就|那)?\s*(?:换
 _VALUE_FOR_FIELD = re.compile(r'\bfor\s+(?:the\s+)?|作为\s*', re.I)
 _REFERENCED_FIELD = re.compile(
     r'\s+(?:instead\s+)?for\s+(?:that|the\s+same)\s+(?:field|filter|condition)(?:\s+now)?\b', re.I)
+_REFERENCED_VALUE_EDIT = re.compile(
+    r'\s*(?:把|将)?\s*(?:同一(?:个|项)?|这(?:个|项)|该|刚才的)\s*(?:字段|条件|筛选(?:项)?)' + _SET_VALUE.pattern,
+    re.I,
+)
 _VALUE_CLAUSE_END = re.compile(_CLAUSE_END.pattern + r'|\.(?=\s|$)', re.I)
 _CONDITION_PATH = re.compile(r'(?:action\.)?conditions\[([0-9]{1,3})\](.*)')
 _BARE_VALUE = re.compile(r'\s*([A-Za-z0-9][A-Za-z0-9_.+-]*[A-Za-z0-9_+-]|[A-Za-z0-9])')
@@ -624,25 +628,49 @@ def requested_removals(message: str, previous: SearchAction | None) -> set[int]:
     return fields
 
 
-def referenced_value_mention(condition: Condition, previous: SearchAction, message: str) -> ConditionMention | None:
-    """A referred-to filter can be bound when exactly one verified condition exists."""
-    original = previous_condition(condition, previous)
-    if (len(previous.conditions) != 1 or original is None
-            or (condition.op, condition.scope, condition.unit) != (original.op, original.scope, original.unit)):
+def _referenced_value(previous: SearchAction, message: str) -> tuple[ConditionMention, str] | None:
+    if len(previous.conditions) != 1:
+        return None
+    original = previous.conditions[0]
+    if not isinstance(original.value, str):
         return None
     wording = without_format_examples(message)
-    prefix = re.match(_VALUE_CHOICE, wording, re.I)
+    edit = _REFERENCED_VALUE_EDIT.match(wording)
+    prefix = edit or re.match(_VALUE_CHOICE, wording, re.I)
     operand = _text_operand(wording, prefix.end())
-    if operand is None or operand[0] != condition.value:
+    if operand is None:
         return None
-    reference = _REFERENCED_FIELD.match(wording, operand[1])
-    if reference is None:
+    reference = edit or _REFERENCED_FIELD.match(wording, operand[1])
+    if not reference:
         return None
-    remainder = wording[reference.end():].strip(' \t\r\n.。，,!！')
-    if remainder and not KEEP_FILTERS.fullmatch(remainder):
+    end = operand[1] if edit else reference.end()
+    remainder = wording[end:].strip(' \t\r\n.。，,!！')
+    if remainder and not (KEEP_FILTERS.fullmatch(remainder) or _EXPERIMENT_SOURCE_COLUMNS.fullmatch(remainder)):
         return None
-    return ConditionMention(original.field, original.field, original.op, prefix.end(), original.scope,
-                            None, True, False, '', True, operand[1])
+    mention = ConditionMention(original.field, original.field, original.op, prefix.end(), original.scope,
+                               None, True, False, '', True, operand[1])
+    return mention, operand[0]
+
+
+def referenced_value_mention(condition: Condition, previous: SearchAction, message: str) -> ConditionMention | None:
+    """Check the proposed change against the literal replacement of one verified condition."""
+    original = previous_condition(condition, previous)
+    if original is None or (condition.op, condition.scope, condition.unit) != (original.op, original.scope, original.unit):
+        return None
+    parsed = _referenced_value(previous, message)
+    return parsed[0] if parsed and condition.value == parsed[1] else None
+
+
+_EXPERIMENT_SOURCE_COLUMNS = re.compile(
+    r'(?:还是|仍然|仍|继续)?(?:只|仅)?(?:要|给(?:出|我)?|列出?|返回)\s*'
+    r'(?:实验)?编号\s*(?:和|及|与|、)\s*(?:来源|出处)', re.I,
+)
+
+
+def experiment_source_columns(wording: str) -> list[str] | None:
+    """Recognize a request for the experiment ID and source columns."""
+    tail = _VALUE_CLAUSE_END.split(without_format_examples(wording).rstrip('。.!！ \t\r\n'))[-1]
+    return ['experimentId', 'source'] if _EXPERIMENT_SOURCE_COLUMNS.fullmatch(tail.strip()) else None
 
 
 def _conversation_operand(plan: QueryPlan, message: str, pending_question: str | None,
@@ -656,9 +684,6 @@ def _conversation_operand(plan: QueryPlan, message: str, pending_question: str |
     requested = field
     named_edit = ''
     if previous and pending_question is None:
-        referred_value = referenced_value_mention(condition, previous, message)
-        if referred_value:
-            return referred_value
         edit = re.fullmatch(r'(?:把|将)?\s*(?:(?P<field>' + re.escape(field) + r')\s*的?\s*)?(?P<bound>' + _BOUND +
                             r')\s*(?:改成|改为|换成|设为|to)\s*(?P<value>' + re.escape(str(condition.value)) +
                             r')\s*[。.!?]?', without_format_examples(message), re.I)
@@ -844,8 +869,10 @@ def check_conditions(plan: QueryPlan, message: str, mentions: list[ConditionMent
     action = plan.action
     if isinstance(action, DialogueAction) and (action.tool == 'unsupported' or (reviewed and action.tool == 'clarification')):
         return ConditionCheck([], [])
+    referred_value = None
     if not mentions:
-        operand = _conversation_operand(plan, message, pending_question, previous)
+        referred_value = _referenced_value(previous, message) if previous and pending_question is None else None
+        operand = referred_value[0] if referred_value else _conversation_operand(plan, message, pending_question, previous)
         if operand is not None:
             mentions.append(operand)
     if not isinstance(action, SearchAction):
@@ -855,6 +882,10 @@ def check_conditions(plan: QueryPlan, message: str, mentions: list[ConditionMent
         return ConditionCheck([], [])
     matched = _matched_conditions(plan, message, mentions, unit_reply, previous,
                                   message if current_message is None else current_message)
+    if referred_value and previous:
+        original = previous.conditions[0]
+        matched = [item if (condition.op, condition.scope, condition.unit) == (original.op, original.scope, original.unit)
+                   else None for condition, item in zip(action.conditions, matched, strict=True)]
     errors = [
         f'action.conditions[{i}] requires evidence for its paired field, comparison, exact value and any unit or scope.'
         for i, match in enumerate(matched) if match is None

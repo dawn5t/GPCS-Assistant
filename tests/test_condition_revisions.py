@@ -288,6 +288,8 @@ def test_repeated_confirmed_host_does_not_need_new_literal_evidence_for_a_value_
     change_again = '刚才那次为空。培养基再改为 Gamma，宿主仍不动。'
     if edit == 'referenced-now':
         change_again = 'Try Gamma for the same field now, keeping the rest of that search.'
+    elif edit == 'value-and-columns':
+        change_again = '同一个条件再改成 Gamma，还是要实验编号和出处。'
     proposals = {}
     model_calls = []
     reads = []
@@ -326,8 +328,9 @@ def test_repeated_confirmed_host_does_not_need_new_literal_evidence_for_a_value_
     proposals[change] = first_plan('Beta', revision=True, host_quote=host_quote, columns_quote=columns_quote)
     if edit.startswith('referenced'):
         proposals[change]['requirements'][0]['quote'] = 'Use Beta instead for that field'
-    evidence = None if edit == 'referenced-now' else '宿主仍不动'
-    proposals[change_again] = first_plan('Gamma', revision=True, host_quote=evidence, columns_quote=evidence)
+    evidence = None if edit in ('referenced-now', 'value-and-columns') else '宿主仍不动'
+    final_columns = '还是要实验编号和出处' if edit == 'value-and-columns' else evidence
+    proposals[change_again] = first_plan('Gamma', revision=True, host_quote=evidence, columns_quote=final_columns)
     with scenario_client({wording: propose for wording in proposals}, lookup) as client:
         client.get('/assistant/capabilities')
         first = ask(client, 'confirm-original', initial)
@@ -340,6 +343,43 @@ def test_repeated_confirmed_host_does_not_need_new_literal_evidence_for_a_value_
     assert model_calls == [(wording, False) for wording in proposals]
     assert reads == [(['Host-A'], [('Medium', value)]) for value in ('Alpha', 'Beta', 'Gamma')]
     assert [answer['display']['columns'] for answer in (first, second, third)] == [['experimentId', 'source']] * 3
+
+
+@pytest.mark.parametrize('corrected,unit', [(False, None), (True, None), (True, 'mL')])
+def test_confirmed_filter_revision_does_not_repeat_the_old_value_if_the_model_echoes_it(corrected, unit):
+    first = '查记录的培养基等于 Alpha 的实验，给实验编号和来源。'
+    reply = '同一个条件再改成 Gamma，还是要实验编号和出处。'
+    initial = search([('Medium', 'Alpha')])
+    initial['presentation'] = {'columns': ['experimentId', 'source']}
+    echo = search([('Medium', 'Alpha')])
+    echo.update(continuation='revision', basis='last')
+    repair = {'changes': []}
+    if corrected:
+        repair['changes'].append({
+            'operation': 'append', 'field': 'action.conditions[0]', 'quote': 'Gamma',
+            'value': {'field': 'Medium', 'op': 'eq', 'scope': 'record', 'value': 'Gamma', 'unit': unit},
+        })
+    values = []
+
+    def lookup(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        assert request.url.path == '/api/experiment/search'
+        values.append(json.loads(request.url.params['condition'])['value'])
+        return httpx.Response(200, json={'items': [], 'total': 0, 'hasMore': False, 'nextCursor': None,
+                                        'generation': 'fixture',
+                                        'conditionFieldChecks': [{'field': 'Medium', 'state': 'present'}]})
+
+    with scenario_client({first: initial, reply: [echo, repair]}, lookup) as client:
+        client.get('/assistant/capabilities')
+        prior = ask(client, 'initial-value', first)
+        assert prior['status'] == 'empty'
+        if corrected and unit is None:
+            answer = ask(client, 'corrected-value', reply, prior)
+            assert answer['display']['columns'] == ['experimentId', 'source']
+        else:
+            expect_plan_unverified(client, 'stale-value', reply, prior)
+    assert values == (['Alpha', 'Gamma'] if corrected and unit is None else ['Alpha'])
 
 
 @pytest.mark.parametrize('field,valid', [('培养基', True), ('Condition', False)])
