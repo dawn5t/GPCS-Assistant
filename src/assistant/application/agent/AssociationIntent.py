@@ -25,6 +25,8 @@ _UNCONFIRMED_CHOICE = re.compile(
 _DIRECT = re.compile(
     r'直接\s*标(?:记了?|了|有)\s*(?=(?:该|这(?:个|项)|那(?:个|项))?\s*元件'
     r'(?!\s*(?:的\s*)?(?:名(?:称|字)?|编号|ID\b)))|'
+    r'直接\s*涉及(?:到|了)?\s*(?=(?:的|(?:哪(?:些|个)|多少|什么)\s*(?:项|个)?)\s*实验|'
+    r'(?:该|这(?:个|项)|那(?:个|项))?\s*元件(?!\s*(?:的\s*)?(?:名(?:称|字)?|编号|ID\b)))|'
     r'直接\s*(?:测量\s*)?(?:关联|引用|使用|出现)|直接(?=的(?:[，。！？、,!?\s]|$))|\bdirect\s+ones?\b|'
     r'\bdirect(?:ly)?[-\s]+(?:associat\w*|relat\w*|referenc\w*|used|link\w*|records?|measurements?)\b|'
     r'\b(?:referenced|used|linked|associated)\s+directly\b|'
@@ -42,10 +44,11 @@ _CONTEXT = re.compile(
 _CONTEXT_TERM = r'(?:(?:genetic|biological)[-\s]+)?context(?:ual)?'
 _CONTEXT_TERM_ZH = r'(?:(?:经|通过)\s*)?(?:遗传|生物)?背景'
 _RELATION_LABELS = re.compile(
-    rf'(?:标明|标注|标清|注明|区分|说明)\s*(?:'
-    rf'是否\s*(?:为|属于)?\s*(?:直接(?:测量)?关联|{_CONTEXT_TERM_ZH}(?:关联)?)|'
+    rf'(?:标明|标注|标清|注明|区分|说明)\s*(?:每(?:一)?(?:项|个(?:实验)?)\s*)?(?:'
+    rf'是否\s*(?:为|属于)?\s*(?:直接(?:测量关联|关联|涉及)|{_CONTEXT_TERM_ZH}(?:关联)?)|'
     rf'(?:是)?(?:直接(?:关联)?\s*(?:还是|或)\s*{_CONTEXT_TERM_ZH}(?:关联)?|'
     rf'{_CONTEXT_TERM_ZH}(?:关联)?\s*(?:还是|或)\s*直接(?:关联)?))|'
+    r'(?:表头|列名)\s*(?:写[成为]|设[成为]|用|叫)\s*直接\s*涉及|'
     r'\b(?:indicat(?:e|ing)|show(?:ing)?|label(?:ing|ling)?|mark(?:ing)?|tell\s+me)\s+whether\s+'
     r'(?:(?!\b(?:and|but)\s+(?:only|exclude|keep|include|restrict|limit|return|list)\b)[^,.?!;\r\n])+',
     re.I,

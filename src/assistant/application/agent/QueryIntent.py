@@ -55,7 +55,7 @@ ENGLISH_ID_TAIL = re.compile(
     r'(?:please|overview|information|details?|measurements?|values?|readings?|used|associated|related|'
     r'experiments?|steps?|note|author|date|references|operations|sequence|features|where|which|in\s+which|with|without|'
     r'global|overall|conditions?|and|or|was|is|typically)\b|'
-    rf'{_RECORD_AFTER_EXPERIMENT}|(?:只|仅)?(?:直接(?:测量|关联)|经(?:遗传|生物)?背景关联)|'
+    rf'{_RECORD_AFTER_EXPERIMENT}|(?:只|仅)?(?:直接(?:测量|关联|涉及)|经(?:遗传|生物)?背景关联)|'
     r'主要|具体|通常|能否|怎么|属于|登记|registered\b|[里中的号在哪有用使参与是测整全条信相和及或序标备属引作日结宿原])', re.I,
 )
 _ASSOCIATION_KIND = r'(?:direct|(?:(?:genetic|biological)[-\s]+)?context(?:ual)?)'
