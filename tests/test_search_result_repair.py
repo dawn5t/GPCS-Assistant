@@ -3,8 +3,106 @@ import json
 import httpx
 import pytest
 
-from QueryErrors import expect_plan_unverified
+from QueryErrors import assert_plan_unverified, expect_plan_unverified
+from test_query_followups import scenario_client
 from test_query_planning import planned_client, send
+
+
+@pytest.mark.parametrize('role', [
+    'experiment-list', 'experiment-list-short', 'experiment-list-independent-heading', 'one-record-per-row',
+    'heading', 'unquoted-heading', 'heading-tail', 'written-heading-tail', 'example', 'negated',
+])
+def test_only_verified_experiment_rows_can_repair_the_result_grain(role):
+    condition_quote = 'Condition 是 Lot-X/Glu 0.2%_16h'
+    replicate_quote = 'BiologicalReplicate 恰为 1'
+    requested_columns = '实验编号、命中的原记录号及出处'
+    actual_lookup = role.startswith('experiment-list')
+    host_quote = '宿主全名等于 DemoHost'
+    selection = f'只要{host_quote}的{requested_columns}'
+    display = {
+        'experiment-list': selection,
+        'experiment-list-short': '只要' + requested_columns,
+        'experiment-list-independent-heading': selection + '，把方法名作为表头',
+        'one-record-per-row': '每条命中的记录一行，显示' + requested_columns,
+        'heading': '表头写作「' + requested_columns + '」',
+        'unquoted-heading': '表头写成显示' + requested_columns,
+        'heading-tail': '将显示' + requested_columns + '作为表头',
+        'written-heading-tail': '把列出' + requested_columns + '写在表头',
+        'example': '格式示例：给出' + requested_columns,
+        'negated': '不要列出' + requested_columns,
+    }[role]
+    question = f'记录得同时满足两个判据才算：{condition_quote}，{replicate_quote}。'
+    if role not in ('experiment-list', 'experiment-list-independent-heading'):
+        question += host_quote + '。'
+    question += display + '。'
+    conditions = [
+        {'field': 'Condition', 'op': 'eq', 'value': 'Lot-X/Glu 0.2%_16h', 'scope': 'record'},
+        {'field': 'BiologicalReplicate', 'op': 'eq', 'value': 1, 'scope': 'record'},
+    ]
+    first = {
+        'action': {'tool': 'experiment_search', 'hosts': [{'value': 'DemoHost', 'match': 'exact'}],
+                   'conditions': conditions, 'combination': 'and', 'sameRecord': True,
+                   'resultKind': 'records', 'resultRange': 'batch'},
+        'presentation': {'columns': ['experimentId', 'recordId', 'source'], 'sourcePlacement': 'afterTable'},
+        'requirements': [
+            {'role': role, 'path': path, 'quote': quote, 'source': 'current', 'start': question.index(quote)}
+            for role, path, quote in [
+                ('filter', 'action.hosts[0].value', host_quote),
+                ('filter', 'action.conditions[0].value', condition_quote),
+                ('filter', 'action.conditions[1].value', replicate_quote),
+                ('presentation', 'presentation.columns', requested_columns),
+            ]
+        ],
+    }
+    searches = []
+    repair_fields = []
+
+    def model(payload):
+        if not payload.get('repair'):
+            return first
+        assert not searches
+        repair_fields.append(payload['allowed'])
+        return {'changes': [{'operation': 'set', 'field': 'action.resultKind', 'value': 'experiments',
+                             'quote': display + '。'}]}
+
+    def upstream(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        assert request.method == 'GET' and request.url.path == '/api/experiment/search'
+        searches.append((request.url.params.get_list('host'),
+                         [json.loads(value) for value in request.url.params.get_list('condition')]))
+        return httpx.Response(200, json={
+            'items': [{'experimentId': 77, 'name': 'Fixture experiment', 'methodId': None,
+                       'contextIds': [], 'recordIds': ['R-11', 'R-12'], 'conditions': []}],
+            'total': 1, 'nextCursor': None, 'hasMore': False, 'generation': 'fixture',
+        })
+
+    with scenario_client({question: model}, upstream) as client:
+        client.get('/assistant/capabilities')
+        response = client.post('/assistant/query', json={
+            'requestId': 'rs03-grain', 'scopeKey': 'fixture', 'locale': 'zh', 'message': question,
+        })
+    if not actual_lookup:
+        assert_plan_unverified(response, 'rs03-grain')
+        assert len(repair_fields) == 1 and 'action.resultKind' not in repair_fields[0]
+        assert searches == []
+        return
+
+    assert repair_fields == [['action.resultKind']]
+    assert response.status_code == 200, response.text
+    answer = response.json()
+    assert answer['status'] == 'answer'
+    assert searches == [(['DemoHost'], [dict(condition, unit=None) for condition in conditions])]
+    assert answer['appliedQuery']['hosts'] == [{'value': 'DemoHost', 'match': 'exact'}]
+    assert answer['appliedQuery']['combination'] == 'and'
+    assert answer['appliedQuery']['sameRecord'] is True
+    assert answer['appliedQuery']['resultKind'] == 'experiments'
+    assert answer['display']['columns'] == ['experimentId', 'matchingRecords', 'source']
+    assert answer['display']['sourcePlacement'] == 'afterTable'
+    assert [(item['experimentId'], item['recordIds']) for item in answer['experimentSearch']['items']] == [
+        ('77', ['R-11', 'R-12']),
+    ]
+    assert [item['sourceId'] for item in answer['sources']] == ['experiment:77']
 
 
 @pytest.mark.parametrize('comparison,operator,value,result_kind', [

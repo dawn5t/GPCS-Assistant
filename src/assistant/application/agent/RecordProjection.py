@@ -3,7 +3,7 @@ import re
 
 from assistant.application.query.QueryPlan import Presentation, QueryPlan
 from assistant.application.agent.AssociationIntent import requests_record_listing
-from assistant.application.agent.QueryIntent import QUOTED_NAME, without_format_examples
+from assistant.application.agent.QueryIntent import QUOTED_NAME, display_operand, without_format_examples
 
 
 _ALIASES: dict[str, tuple[str, ...]] = {
@@ -44,20 +44,34 @@ _KEEP_RECORD_PRESENTATION = re.compile(
 )
 _MATCHED_EXPERIMENT_ROWS = re.compile(
     r'(?:给出|列出?|返回|显示)\s*(?:命中(?:的)?|匹配(?:的)?|符合(?:筛选)?条件的)\s*实验(?!\s*(?:测量)?记录)|'
-    r'(?:给(?:出|我)?|列出|返回|显示)\s*(?:命中(?:的)?|匹配(?:的)?)?实验编号'
-    r'\s*(?:[、，,]|和|及)\s*(?:匹配|命中)(?:的)?(?:测量)?记录(?:号|编号)|'
+    r'(?:(?:给(?:出|我)?|列出|返回|显示)\s*|'
+    r'^\s*(?:请\s*)?(?:只|仅)要\s*'
+    r'(?:(?:宿主(?:全名|全称|名称|标签)?\s*(?:等于|为|是|[=＝])|符合|满足)[^，,、]*?的\s*)?)'
+    r'(?:命中(?:的)?|匹配(?:的)?)?实验编号'
+    r'\s*(?:[、，,]|和|及)\s*(?:匹配|命中)(?:的)?(?:原(?:始)?)?(?:测量)?记录(?:号|编号)|'
     r'\b(?:one|a)\s+row\s+per\s+experiment\b|'
     r'\b(?:list|show|return|give)\s+(?:the\s+)?(?:matching|matched|qualifying)\s+experiments?\b'
     r'(?!\s+(?:measurement\s+)?records?\b)', re.I,
 )
+_GROUPED_SOURCE_SUFFIX = re.compile(r'\s*(?:[、，,]|和|及|以及|与)\s*(?:来源(?:链接)?|出处|链接)')
+_WRITTEN_COLUMN_SUFFIX = re.compile(r'\s*写在\s*(?:表头|列名)')
 
 
 def matched_experiment_rows(wording: str) -> bool:
     query = QUOTED_NAME.sub(' ', without_format_examples(wording))
     if requests_record_listing(query):
         return False
-    return any((match := _MATCHED_EXPERIMENT_ROWS.search(clause))
-               and not _NEGATED_PROJECTION.search(clause[:match.start()]) for clause in _CLAUSE_END.split(query))
+    for clause in _CLAUSE_END.split(query):
+        for match in _MATCHED_EXPERIMENT_ROWS.finditer(clause):
+            prefix = clause[:match.start()]
+            suffix = clause[match.end():]
+            source = _GROUPED_SOURCE_SUFFIX.match(suffix)
+            if source:
+                suffix = suffix[source.end():]
+            if not (_NEGATED_PROJECTION.search(prefix) or display_operand(prefix, '')
+                    or display_operand('', suffix) or _WRITTEN_COLUMN_SUFFIX.match(suffix)):
+                return True
+    return False
 
 
 def only_record_projection(wording: str, *, columns: list[str] | None = None) -> bool:
