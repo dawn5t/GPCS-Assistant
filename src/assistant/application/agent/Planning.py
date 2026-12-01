@@ -617,6 +617,8 @@ async def _propose(model, message, current, previous=None, *, language=None,
             waiting_field = (defer_search_value(proposal, question, mentions)
                              if proposal.continuation == 'new' else None)
             waiting_options = None
+            if waiting_field:
+                mentions = [item for item in mentions if not (item.deferred and item.field.casefold() == waiting_field.casefold())]
             if proposal.continuation == 'new' and not waiting_field:
                 choice = defer_condition_choice(proposal, question, mentions)
                 if choice:

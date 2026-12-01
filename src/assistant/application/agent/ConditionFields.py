@@ -54,12 +54,14 @@ _CLAUSE_END = re.compile(_DEFERRED_CLAUSE_END.pattern + r'|(?:并且|以及|并|
 _COLUMN_LABEL = re.compile(r'(?:列名|表头|展示列|输出字段|\b(?:column|header)(?:\s+name)?)\s*[:：]?\s*$', re.I)
 _DISPLAY_SUFFIX = re.compile(r'\s*(?:这一列|这列|的列名|字段名|(?:column|header|values?)\b)', re.I)
 _SET_VALUE = re.compile(
-    r'\s*(?:(?:的?\s*值\s*)?(?:再\s*)?(?:改|换|替换|设置)(?:成|为|用)|(?:set|change|switch)(?:\s+it)?\s+to)\s*',
+    r'\s*(?:(?:栏|字段)?(?:的?\s*值\s*)?(?:再\s*)?(?:改|换|替换|设置|订正|更正)(?:成|为|用)|'
+    r'(?:set|change|switch)(?:\s+it)?\s+to)\s*',
     re.I,
 )
 KEEP_FILTERS = re.compile(
     r'(?:其余|其他|其它)(?:的?条件)?(?:(?:及|和|与)原?(?:输出|展示)?列)?'
-    r'(?:都|均)?(?:照(?:旧|刚才|原来|之前|上次)|保留|不变|保持(?:原样|不变))|'
+    r'(?:都|均)?(?:照(?:旧|刚才|原来|之前|上次)|保留|不变|保持(?:原样|不变)?)(?=\s*(?:$|[，,。.!！；;]))|'
+    r'别动\s*(?:原(?:来的?|有的?)?)?宿主(?:标签)?(?:\s*(?:及|和|与)(?:原)?(?:输出|展示)?列)?|'
     r'保留\s*(?:原(?:来的?|有的?)?\s*)?宿主(?:标签)?(?:\s*(?:及|和|与)\s*原(?:有的?)?(?:输出|展示)?列)?|'
     r'宿主(?:标签)?\s*(?:仍然?|还是)?\s*(?:不变|不动|照旧)|'
     r'\b(?:keep|leave)\s+(?:all\s+)?(?:the\s+)?(?:other\s+(?:filters|conditions)|rest|everything\s+else)'
@@ -78,45 +80,63 @@ _VALUE_FOR_FIELD = re.compile(r'\bfor\s+(?:the\s+)?|作为\s*', re.I)
 _REFERENCED_FIELD = re.compile(
     r'\s+(?:instead\s+)?for\s+(?:that|the\s+same)\s+(?:field|filter|condition)(?:\s+now)?\b', re.I)
 _REFERENCED_VALUE_EDIT = re.compile(
-    r'\s*(?:把|将)?\s*(?:同一(?:个|项)?|这(?:个|项)|该|刚才的)\s*(?:字段|条件|筛选(?:项)?)' + _SET_VALUE.pattern,
+    r'\s*(?:最后\s*)?(?:请\s*)?(?:把|将)?\s*(?:'
+    r'(?:同一(?:个|项)?|这(?:个|项)|该|刚才的)\s*(?:字段|条件|筛选(?:项)?)|(?:这[个项]|那[个项]|该|刚才的)\s*值)'
+    + _SET_VALUE.pattern,
     re.I,
 )
 _VALUE_CLAUSE_END = re.compile(_CLAUSE_END.pattern + r'|\.(?=\s|$)', re.I)
 _CONDITION_PATH = re.compile(r'(?:action\.)?conditions\[([0-9]{1,3})\](.*)')
-_BARE_VALUE = re.compile(r'\s*([A-Za-z0-9][A-Za-z0-9_.+-]*[A-Za-z0-9_+-]|[A-Za-z0-9])')
+_BARE_VALUE = re.compile(r'\s*((?:[A-Za-z0-9][A-Za-z0-9_.+-]*[A-Za-z0-9_+-]|[A-Za-z0-9])(?:\([A-Za-z0-9_.+-]+\))*)')
 _NEGATED = re.compile(r'不(?:是|为|等于|含)|排除|除外|\b(?:not|except|exclude)\b|[!≠]=?', re.I)
 _VALUE_TO_BE_GIVEN = re.compile(
     r'下一(?:条|轮)|(?:稍后|之后|回头)(?:再)?\s*(?:给|补|告诉|提供)|(?:还没|尚未|未)\s*(?:给|提供|指定|确定)|'
     r'(?:仍|还)(?:要|需要|得).{0,14}(?:给出|提供|说明|告诉)|'
     r'(?:我)?(?:将|会)(?:再|随后)?\s*(?:补(?:充|上)?|给出|提供|指定)|'
     r'待定|待补|缺少|问我|\b(?:later|missing|not\s+(?:provided|specified|given|set)|ask\s+me|'
-    r'will\s+(?:also\s+)?(?:give|provide|specify|supply|send)|not\s+yet\s+specified|'
+    r"(?:will|(?:i|we)['’]ll)\s+(?:also\s+)?(?:give|provide|specify|supply|send)|not\s+yet\s+specified|"
     r"(?:have|has)(?:\s+not|n['’]t)\s+(?:given|provided|specified|supplied)\b[^.!?;\r\n]{0,90}\byet|"
     r'still\s+(?:have|need)\s+to\s+(?:say|specify|give|provide|tell\s+you))\b', re.I,
 )
-_GENERIC_DEFERRED_VALUE = re.compile(r'\b(?:the|that|this|its)\s+value\b|^\s*(?:这个|那个|该)?值', re.I)
+_GENERIC_DEFERRED_VALUE = re.compile(
+    r'\b(?:the|that|this|its)\s+value\b|^\s*(?:这个|那个|该)?值|'
+    r"^\s*(?:I|we)\s+(?:have\s+not|haven['’]t)\s+(?:given|provided|specified|supplied)\s+it\s+yet\s*$",
+    re.I,
+)
+_DEFERRED_OPERAND = re.compile(
+    r"(?:the|that|this|a)\s+value\s+(?:that\s+)?(?:I|we)(?:\s+will|['’]ll)\s+(?:give|provide|specify|supply|send)"
+    r'(?:\s+(?:later|(?:in|with)\s+(?:(?:the|my|our)\s+)?next\s+(?:message|reply)))?'
+    r'(?=\s*(?:$|[.。；;，,?!？！\r\n]))', re.I,
+)
 _VALUE_ASSERTION = re.compile(
     r'\s*(?:the|this|that)\s+value\s+(?:(?:on|in|from)\s+(?:my|the)\s+(?:sheet|worksheet|notes|table|file)\s+)?'
     r'(?:is|was|=)\s*', re.I,
 )
+_VALUE_SOURCE_TAIL = re.compile(
+    r'\s+(?:is|was)\s+the\s+(?:entry|value)\s+(?:on|in|from)\s+(?:my|the)\s+(?:sheet|worksheet|notes|table|file)\b', re.I,
+)
 _UNSUPPLIED_VALUE = re.compile(
     r'不知道|不确定|没决定|还没(?:选|想好|确定)|取消|算了|'
-    r"\b(?:i\s+don[’']t\s+know|not\s+sure|undecided|never\s+mind|skip|cancel)\b", re.I)
+    r"\b(?:i\s+don[’']t\s+know|not\s+sure|undecided|never\s+mind|skip|cancel)\b|"
+    r"\b(?:cannot|can\s+not|can[’']t|couldn[’']t|unable\s+to)\s+(?:(?:yet|currently)\s+)?"
+    r'(?:give|provide|specify|supply|send|tell)\b', re.I)
 _ALTERNATIVE_FILTER = re.compile(r'或者?|\s+or\s+', re.I)
+_EITHER_VALUE = re.compile(r'either\s+', re.I)
 _VALUE_ALTERNATIVE = re.compile(r'\s*[,，]?\s*(?:或者?|或是|\bor\b)\s*(?:恰好是|等于|为|是|exactly\b|=)?\s*', re.I)
 _ALTERNATIVE_END = re.compile(r'\s*(?:都要|均可|任一即算)\s*(?=$|[，、。；？！,;?!])')
 _OPTION_START = re.compile(
     r'\s*(?:(?:那(?:就)?\s*)?(?:先\s*)?(?:单独|只|仅)?\s*(?:查询|选取|查|选|取|用|看)\s*'
-    r'|(?:(?:then|please|just)\s+)*(?:check|search|use|try|select)\s+(?:only\s+)?)?', re.I,
+    r'|(?:(?:then|please|just)\s+)*(?:check|search|use|try|select|choose)\s+(?:only\s+)?)?', re.I,
 )
 _OPTION_END = re.compile(
-    r'\s*(?:这一(?:种|项)|这个|这项|\bonly\b|\bfirst\b)?\s*[。.!！]*\s*'
+    r'\s*(?:这一(?:种|项)|这个|这项|\bonly\b|\bfirst\b)?(?:\s*for\s+(?:this|the\s+current)\s+(?:pass|search|query))?\s*[。.!！]*\s*'
     r'(?:(?:[,，。.]\s*)?(?:(?:仍用|沿用|保留)\s*(?:原(?:来的?)?)?'
     r'(?:宿主(?:标签)?(?:(?:和|及|与)原(?:有)?(?:输出|展示)列)?|原列|输出列)'
     r'|(?:仍|还)?(?:按|依照)\s*(?:上次|上一轮|刚才的?|原(?:来的?)?)\s*宿主(?:标签)?'
     r'|(?:上次|上一轮|之前|先前|原先)的?宿主(?:标签|限制)?\s*(?:继续有效|照旧|保持不变)'
     r'|(?:原)?宿主(?:和|及|与)(?:输出列|展示列|原列)\s*沿用(?:前面|上次|原样)'
-    r'|(?:keep|retain)\s+(?:the\s+)?(?:same|original)\s+(?:host(?:\s+and\s+(?:the\s+)?(?:columns|output))?|columns)))?'
+    r'|(?:keep|retain)\s+(?:the\s+)?(?:same|original)\s+(?:host(?:\s+and\s+(?:return\s+)?(?:the\s+)?'
+    r'(?:requested\s+)?(?:columns|output))?|columns)))?'
     r'(?:\s*[,，]?\s*(?:给(?:出)?|列出|展示|返回|和|及|与)\s*'
     r'(?P<columns>(?:实验)?编号\s*(?:和|及|与|、)?\s*(?:来源|出处)))?'
     r'\s*[。.!！]*\s*', re.I,
@@ -137,6 +157,7 @@ class ConditionMention:
     comparison_text: str
     value_update: bool
     operand_end: int | None = None
+    deferred: bool = False
 
 
 @dataclass(frozen=True)
@@ -162,7 +183,7 @@ def defer_search_value(plan: QueryPlan, message: str, mentions: list[ConditionMe
     if (not _VALUE_TO_BE_GIVEN.search(unresolved)
             or sum(bool(item.strip()) for item in _VALUE_CLAUSE_END.split(unresolved)) != 1):
         return None
-    bound = {item.field.casefold() for item in mentions}
+    bound = {item.field.casefold() for item in mentions if not item.deferred}
     fields = set()
     reported: dict[str, list[re.Pattern[str]]] = {}
     for label, field in labels.items():
@@ -305,19 +326,22 @@ def fill_search_value(saved: QueryPlan, proposal: QueryPlan, field: str,
             or _ALTERNATIVE_FILTER.search(unquoted) or _VALUE_TO_BE_GIVEN.search(unquoted)):
         return None
     assertion = _VALUE_ASSERTION.match(wording)
+    source_tail = _VALUE_SOURCE_TAIL.search(unquoted)
     field_prefix = r'\s*(?:(?:the\s+)?' + name + r'\s*(?:名称|名字|(?:的)?值|name|value)?\s*(?:是|为|用|就用|is|=)?\s*)?'
     literal = re.fullmatch(
         (_VALUE_ASSERTION.pattern if assertion else field_prefix)
         + r'(?:(?:(?:那)?就\s*)?(?:用|取|选)\s*|(?:那)?就\s*|(?:use|try|just|make it)\s+)?'
         # A leading, unquoted qualifier must not backtrack into the operand.
         r'(?:(?:exactly|precisely)\s+)?+'
-        r'["“「『]?(?P<value>' + re.escape(value) + r')["”」』]?\s*(?:吧|即可|please)?[。.!！\s]*',
+        r'["“「『]?(?P<value>' + re.escape(value) + r')["”」』]?(?P<source>' + _VALUE_SOURCE_TAIL.pattern
+        + r')?\s*(?:吧|即可|please)?[。.!！\s]*',
         wording, re.I)
     prefix = re.match(_VALUE_CHOICE, wording, re.I)
     begins_with_field = re.match(r'\s*(?:the\s+)?' + name + r'(?![A-Za-z0-9_.-])', unquoted, re.I)
     named_field = None if assertion or begins_with_field else _VALUE_FOR_FIELD.search(unquoted, prefix.end())
-    if assertion and (literal is None or literal['value'] != value
-                      or _VALUE_CLAUSE_END.search(unquoted, *literal.span('value'))):
+    if (assertion or source_tail) and (literal is None or literal['value'] != value
+                                      or (source_tail and not literal['source'])
+                                      or _VALUE_CLAUSE_END.search(unquoted, *literal.span('value'))):
         return None
     if named_field:
         tail = wording[named_field.end():]
@@ -474,7 +498,8 @@ def condition_mentions(message: str, planned: list[Condition]) -> list[Condition
         mentions.append(ConditionMention(name, field, op, value_start, scope,
                                          scope_match[0] if scope_match else None, explicit or modal_field,
                                          comparison is None, comparison_text, value_update,
-                                         start if value_start < start else None))
+                                         start if value_start < start else None,
+                                         op == 'eq' and _DEFERRED_OPERAND.match(message, value_start) is not None))
     return mentions
 
 
@@ -764,6 +789,8 @@ def _matched_conditions(plan: QueryPlan, message: str, mentions: list[ConditionM
         match = None
         field = condition.field.casefold()
         for mention in sorted(available, key=lambda mention: mention.field.casefold() != field):
+            if mention.deferred:
+                continue
             names = (mention.field.casefold(), mention.requested.casefold()) if mention.requested in FIELD_ALIASES else (mention.field.casefold(),)
             retained_operator = mention.value_update and prior is not None and condition.op == prior.op
             if field not in names or (mention.op is not None and condition.op != mention.op and not retained_operator):
@@ -797,7 +824,9 @@ def _alternative_operands(message: str, mention: ConditionMention
                           ) -> tuple[tuple[str, int, int], tuple[str, int, int]] | None:
     if not mention.explicit or mention.op not in ('eq', None):
         return None
-    first = _text_operand(message, mention.value_start)
+    either = _EITHER_VALUE.match(message, mention.value_start)
+    first_start = either.end() if either else mention.value_start
+    first = _text_operand(message, first_start)
     if first is None:
         return None
     alternative = _VALUE_ALTERNATIVE.match(message, first[1])
@@ -805,7 +834,7 @@ def _alternative_operands(message: str, mention: ConditionMention
         return None
     second = _text_operand(message, alternative.end())
     if second and (_PREDICATE_END.match(message, second[1]) or _ALTERNATIVE_END.match(message, second[1])):
-        return (first[0], mention.value_start, first[1]), (second[0], alternative.end(), second[1])
+        return (first[0], first_start, first[1]), (second[0], alternative.end(), second[1])
     return None
 
 
@@ -847,7 +876,8 @@ def _only_replaces_value(condition: Condition, mention: ConditionMention, messag
     tail = message[_VALUE_EDIT_END.match(message, operand[1]).end():].strip(' \t\r\n。.!！')
     prefix = _PRIOR_EMPTY_RESULT.sub('', message[:mention.value_start], count=1)
     field = re.escape(mention.requested)
-    if re.fullmatch(r'\s*(?:(?:只|仅)\s*)?(?:(?:把|将|please\s+)\s*)?' + field + _SET_VALUE.pattern, prefix, re.I):
+    if re.fullmatch(r'\s*(?:(?:只|仅)\s*)?(?:(?:把|将|please\s+)\s*)?(?:(?:刚才|上次|原来)的?\s*)?'
+                    + field + _SET_VALUE.pattern, prefix, re.I):
         return not tail or KEEP_FILTERS.fullmatch(tail) is not None
     return bool(re.fullmatch(_VALUE_CHOICE, prefix, re.I)
                 and re.fullmatch(_named_value_edit(mention.field), tail, re.I))

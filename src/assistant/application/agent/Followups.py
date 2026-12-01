@@ -46,12 +46,16 @@ def remove_search_echoes(plan: QueryPlan, previous: SearchAction, message: str) 
         action.conditions = _remove_echoes(plan, 'conditions', action.conditions, previous.conditions, message)
         # A full single-value edit authorizes inheriting a repeated host.
         # A separate host request must still provide current host evidence.
-        inherit_hosts = bool(action.hosts and action.hosts == previous.hosts
-                             and len(action.conditions) == 1 and not action.removeConditions
-                             and (referenced_value_mention(action.conditions[0], previous, message)
-                                  or any(verified_value_change(action.conditions[0], mention, previous, message)
-                                         for mention in condition_mentions(message, action.conditions))))
-        action.hosts = _remove_echoes(plan, 'hosts', action.hosts, previous.hosts, message, inherit=inherit_hosts)
+        value_only = bool((not action.hosts or action.hosts == previous.hosts)
+                          and len(action.conditions) == 1 and not action.removeConditions
+                          and (referenced_value_mention(action.conditions[0], previous, message)
+                               or any(verified_value_change(action.conditions[0], mention, previous, message)
+                                      for mention in condition_mentions(message, action.conditions))))
+        action.hosts = _remove_echoes(plan, 'hosts', action.hosts, previous.hosts, message, inherit=value_only)
+        if value_only:
+            # The verified command changes a filter value. Presentation is
+            # inherited or set from the user's independently checked columns.
+            plan.requirements = [item for item in plan.requirements if item.role != 'presentation']
 
 
 def _has_evidence(plan: QueryPlan, role: str, path: str) -> bool:

@@ -58,7 +58,10 @@ def test_value_evidence_must_point_to_the_real_filter_occurrence():
 
 
 @pytest.mark.parametrize('placeholder,keep_batch', [(False, False), (True, False), (True, True)])
-@pytest.mark.parametrize('future_value', ['tell', 'send', 'quoted-value', 'collapsed-value', 'collapsed-next-sentence'])
+@pytest.mark.parametrize('future_value', [
+    'tell', 'send', 'quoted-value', 'collapsed-value', 'collapsed-next-sentence', 'asserted-equality', 'collapsed-entry',
+    'cannot-supply', 'quoted-cannot-supply',
+])
 def test_deferred_value_does_not_submit_an_empty_model_placeholder(placeholder, keep_batch, future_value):
     first = ('Show experiment IDs and links for exact host Host-X, '
              + ('Batch >= 4, ' if keep_batch else '')
@@ -74,6 +77,15 @@ def test_deferred_value_does_not_submit_an_empty_model_placeholder(placeholder, 
         reply += ' Also show the experiment names.'
     elif future_value == 'quoted-value':
         reply = 'The value on my sheet is “Broth A. Variant B”.'
+    elif future_value in ('asserted-equality', 'collapsed-entry', 'cannot-supply', 'quoted-cannot-supply'):
+        first = ('Show experiment IDs and links for exact host Host-X. '
+                 + ('Keep Batch >= 4. ' if keep_batch else '')
+                 + 'Each matching record must have Medium equal to the value I will provide. I have not supplied it yet.')
+        reply = 'Broth-A(Lot1) is the entry on the sheet.'
+        if future_value == 'cannot-supply':
+            reply = 'I cannot supply it yet.'
+        elif future_value == 'quoted-cannot-supply':
+            reply = '"I cannot supply it yet."'
     conditions = [{'field': 'Medium', 'op': 'eq', 'value': ''}] if placeholder else []
     evidence = [{'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'Host-X'}]
     if placeholder:
@@ -89,7 +101,10 @@ def test_deferred_value_does_not_submit_an_empty_model_placeholder(placeholder, 
     }
     model_value = {'collapsed-value': reply.rstrip('.'),
                    'collapsed-next-sentence': 'Broth-A. Also show the experiment names',
-                   'quoted-value': 'Broth A. Variant B'}.get(future_value, 'Broth-A')
+                   'collapsed-entry': reply.rstrip('.'),
+                   'cannot-supply': reply,
+                   'quoted-cannot-supply': 'I cannot supply it yet.',
+                   'quoted-value': 'Broth A. Variant B', 'asserted-equality': 'Broth-A(Lot1)'}.get(future_value, 'Broth-A')
     supplied = search([('Medium', model_value)])
     supplied['continuation'] = 'clarification'
     calls = []
@@ -99,7 +114,7 @@ def test_deferred_value_does_not_submit_an_empty_model_placeholder(placeholder, 
         assert pending['status'] == 'clarification'
         assert pending['sources'] == [] and calls == []
         answer = ask(client, 'supply', reply, pending)
-    if future_value.startswith('collapsed-'):
+    if future_value.startswith('collapsed-') or future_value == 'cannot-supply':
         assert answer['status'] == 'clarification' and not calls
         return
     assert answer['status'] == 'empty'
@@ -109,6 +124,65 @@ def test_deferred_value_does_not_submit_an_empty_model_placeholder(placeholder, 
     }
     assert answer['display']['columns'] == ['experimentId', 'source']
     assert calls == [['Batch', 'Medium'] if keep_batch else ['Medium']]
+
+
+@pytest.mark.parametrize('binding', ['quoted-value', 'guessed-value', 'omitted-filter'])
+@pytest.mark.parametrize('timing', ['', ' later', ' in the next message'])
+def test_deferred_equality_is_never_used_as_an_unquoted_literal(binding, timing):
+    value = 'the value I will provide' + timing
+    operand = f'"{value}"' if binding == 'quoted-value' else value
+    question = f'Return experiments with exact host Host-X where Medium equals {operand}.'
+    proposal = search([] if binding == 'omitted-filter' else [('Medium', value)])
+    proposal['action']['hosts'] = [{'value': 'Host-X'}]
+    proposal['requirements'].append({'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'Host-X'})
+    calls = []
+    with scenario_client({question: [proposal, {'changes': []}]}, catalog(calls)) as client:
+        client.get('/assistant/capabilities')
+        if binding == 'quoted-value':
+            answer = ask(client, 'literal-filter', question)
+            assert answer['appliedQuery']['conditions'][0]['value'] == value
+        else:
+            expect_plan_unverified(client, 'missing-filter', question)
+    assert calls == ([['Medium']] if binding == 'quoted-value' else [])
+
+
+@pytest.mark.parametrize('reply,choice,expected', [
+    ('Choose Alpha for this pass. Keep the same host and return the requested columns.', 'Alpha', 'Alpha'),
+    ('Choose Beta(Lot1) for this pass. Keep the same host and return the requested columns.', 'Beta(Lot1)', 'Beta(Lot1)'),
+    ('Choose Beta(Lot1) for this pass.', 'Beta', None),
+    ('Choose Alpha for this pass, then change the host to Host-Y.', 'Alpha', None),
+])
+def test_either_in_one_condition_waits_for_one_verified_literal(reply, choice, expected):
+    first = ('In the exact host Host-X, return a single experiment list for records where Medium equals '
+             'either Alpha or Beta(Lot1). Include an ID and a source per hit.')
+    initial = search([('Medium', 'Alpha'), ('Medium', 'Beta(Lot1)')])
+    initial['action'].update(combination='or', hosts=[{'value': 'Host-X', 'match': 'exact'}])
+    initial['requirements'].append({'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'Host-X'})
+    initial['presentation'] = {'columns': ['experimentId', 'source']}
+    selected = search([('Medium', choice)])
+    selected['continuation'] = 'clarification'
+    calls = []
+
+    def lookup(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        assert request.url.path == '/api/experiment/search'
+        calls.append((request.url.params.get_list('host'),
+                      [json.loads(item) for item in request.url.params.get_list('condition')]))
+        return httpx.Response(200, json={'items': [], 'total': 0, 'hasMore': False, 'nextCursor': None,
+                                        'generation': 'fixture', 'conditionFieldChecks': [{'field': 'Medium', 'state': 'present'}]})
+
+    with scenario_client({first: [initial, {'changes': []}], reply: selected}, lookup) as client:
+        client.get('/assistant/capabilities')
+        pending = ask(client, 'either-choice', first)
+        assert pending['status'] == 'unsupported' and r'Beta\(Lot1\)' in pending['summary'] and not calls
+        result = ask(client, 'select-choice', reply, pending)
+    if expected is None:
+        assert result['status'] == 'unsupported' and not calls
+        return
+    assert result['status'] == 'empty'
+    assert result['display']['columns'] == ['experimentId', 'source']
+    assert calls == [(['Host-X'], [{'field': 'Medium', 'op': 'eq', 'value': expected, 'scope': 'record', 'unit': None}])]
 
 
 @pytest.mark.parametrize('extra_constraint', [None, 'bookmarked', 'batch', 'non-record', 'negated-record', 'effective-equality'])
@@ -269,13 +343,14 @@ def test_single_value_revision_does_not_skip_another_clause(suffix, includes_suf
 
 
 @pytest.mark.parametrize('edit', ['named', 'host-change', 'referenced', 'referenced-with-host-evidence', 'referenced-now',
-                                  'value-and-columns'])
+                                  'value-and-columns', 'spoken-column'])
 def test_repeated_confirmed_host_does_not_need_new_literal_evidence_for_a_value_change(edit):
     initial = '查宿主标签精确为 Host-A、培养基为 Alpha 的实验，给实验编号和来源。'
     request_different_host = edit == 'host-change'
     host_quote = '只查宿主' if request_different_host else '保留宿主'
     change = ('培养基改为 Beta，只查宿主为 Host-B 的实验。' if request_different_host
               else '只把培养基替换为 Beta，保留宿主及原列。')
+    middle = 'Beta'
     columns_quote = host_quote if request_different_host else '及原列'
     if edit == 'value-and-columns':
         columns_quote = '其他条件及列都保留'
@@ -290,6 +365,12 @@ def test_repeated_confirmed_host_does_not_need_new_literal_evidence_for_a_value_
         change_again = 'Try Gamma for the same field now, keeping the rest of that search.'
     elif edit == 'value-and-columns':
         change_again = '同一个条件再改成 Gamma，还是要实验编号和出处。'
+    elif edit == 'spoken-column':
+        middle = 'Beta(Lot1)'
+        change = f'刚才的培养基栏改成 {middle}，别动原来的宿主与列。'
+        host_quote = '别动原来的宿主'
+        columns_quote = '别动原来的...列'
+        change_again = '最后请把那个值订正为 Gamma，其他保持。'
     proposals = {}
     model_calls = []
     reads = []
@@ -325,10 +406,10 @@ def test_repeated_confirmed_host_does_not_need_new_literal_evidence_for_a_value_
         })
 
     proposals[initial] = first_plan('Alpha')
-    proposals[change] = first_plan('Beta', revision=True, host_quote=host_quote, columns_quote=columns_quote)
+    proposals[change] = first_plan(middle, revision=True, host_quote=host_quote, columns_quote=columns_quote)
     if edit.startswith('referenced'):
         proposals[change]['requirements'][0]['quote'] = 'Use Beta instead for that field'
-    evidence = None if edit in ('referenced-now', 'value-and-columns') else '宿主仍不动'
+    evidence = None if edit in ('referenced-now', 'value-and-columns', 'spoken-column') else '宿主仍不动'
     final_columns = '还是要实验编号和出处' if edit == 'value-and-columns' else evidence
     proposals[change_again] = first_plan('Gamma', revision=True, host_quote=evidence, columns_quote=final_columns)
     with scenario_client({wording: propose for wording in proposals}, lookup) as client:
@@ -341,7 +422,7 @@ def test_repeated_confirmed_host_does_not_need_new_literal_evidence_for_a_value_
         second = ask(client, 'replace-value', change, first)
         third = ask(client, 'replace-value-again', change_again, second)
     assert model_calls == [(wording, False) for wording in proposals]
-    assert reads == [(['Host-A'], [('Medium', value)]) for value in ('Alpha', 'Beta', 'Gamma')]
+    assert reads == [(['Host-A'], [('Medium', value)]) for value in ('Alpha', middle, 'Gamma')]
     assert [answer['display']['columns'] for answer in (first, second, third)] == [['experimentId', 'source']] * 3
 
 
