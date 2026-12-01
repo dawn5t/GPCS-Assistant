@@ -57,6 +57,51 @@ def test_value_evidence_must_point_to_the_real_filter_occurrence():
     assert calls == []
 
 
+@pytest.mark.parametrize('binding,expected', [
+    ('叫', True), ('名为', True), ('不叫', False), ('叫我先抄成', False),
+])
+def test_quoted_condition_name_binds_the_exact_same_record_value(binding, expected):
+    phrase = f'同一条记录的培养基{binding}“Broth-A(Lot1)”'
+    message = f'我只想看宿主为 Host-X、{phrase}的实验。列实验号和来源。'
+    condition = {'field': 'Medium', 'op': 'eq', 'value': 'Broth-A(Lot1)', 'scope': 'record', 'unit': None}
+    proposal = {
+        'action': {'tool': 'experiment_search', 'hosts': [{'value': 'Host-X', 'match': 'exact'}],
+                   'conditions': [condition]},
+        'presentation': {'columns': ['experimentId', 'source']},
+        'requirements': [
+            {'quote': '宿主为 Host-X', 'role': 'filter', 'path': 'action.hosts[0].value', 'source': 'current'},
+            {'quote': phrase, 'role': 'filter', 'path': 'action.conditions[0].value', 'source': 'current', 'start': 4},
+        ],
+    }
+    calls = []
+    corrections = []
+    recorded = catalog(calls)
+
+    def propose(payload):
+        if payload.get('validationErrors'):
+            corrections.append(payload['validationErrors'])
+            return {'changes': []}
+        return proposal
+
+    def upstream(request):
+        if request.url.path == '/api/experiment/search':
+            assert request.url.params.get_list('host') == ['Host-X']
+            assert json.loads(request.url.params['condition']) == condition
+        return recorded(request)
+
+    with scenario_client({message: propose}, upstream) as client:
+        client.get('/assistant/capabilities')
+        if expected:
+            answer = ask(client, 'named-condition', message)
+            assert answer['status'] == 'empty'
+            assert answer['display']['columns'] == ['experimentId', 'source']
+        else:
+            expect_plan_unverified(client, 'named-condition', message)
+    assert calls == ([['Medium']] if expected else [])
+    if expected:
+        assert corrections == []
+
+
 @pytest.mark.parametrize('placeholder,keep_batch', [(False, False), (True, False), (True, True)])
 @pytest.mark.parametrize('future_value', [
     'tell', 'send', 'quoted-value', 'collapsed-value', 'collapsed-next-sentence', 'asserted-equality', 'collapsed-entry',

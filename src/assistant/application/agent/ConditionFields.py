@@ -27,6 +27,7 @@ _COMPARISON = re.compile(
     r'(?P<lt><|小于|低于|\bless\s+than\b|\bbelow\b)|'
     r'(?P<contains>#|包含|含有|\bcontains?\b)|'
     r'(?P<eq>==?|＝|(?:(?:精确|严格|恰好)\s*)?等于|精确\s*取|恰好是|为|是|'
+    r'(?:名为|叫(?:作|做)?)(?=\s*["“「『])|'
     r'\bis(?:\s+(?:exactly\s+)?equal\s+to)?\b|\b(?:exactly\s+)?equals?(?:\s+to)?\b|'
     r'\b(?:must|should)\s+be(?:\s+exactly)?\b|'
     r'\b(?:with\s+)?(?:a\s+)?value\s+of\b))\s*', re.I,
