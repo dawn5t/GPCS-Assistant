@@ -83,6 +83,9 @@ _RECORD_LABEL = re.compile(
     re.I,
 )
 _RECORD_END = re.compile(r'(?=$|\s|[\u3400-\u9fff，、。？！；：）】)]|[,.?!;:](?=\s|$))')
+_RECORD_TOKEN = re.compile(r'[A-Za-z0-9]+(?:[_.|-][A-Za-z0-9_-]+)*')
+_RECORD_ALTERNATIVE = re.compile(r'\s*(?:[,，]\s*)?(?:或(?:者)?|\bor\b)', re.I)
+_RECORD_CONJUNCTION = re.compile(r'\s*(?:[、，,]\s*)?(?:以及|还有|和|与|及|\b(?:and|plus)\b)\s*|\s*[、，,]\s*', re.I)
 _PARENT_BEFORE_RECORD = re.compile(rf'\s*{_RECORD_PARENT_LINK}?\s*', re.I)
 _PARENT_AFTER_RECORD = re.compile(r'\s+(?:of|from|in|within)\s+(?:the\s+)?', re.I)
 _TYPED_REFERENCES = (
@@ -360,6 +363,37 @@ def record_operand_texts(question: str, identity: str) -> tuple[str, ...]:
     """Supply unquoted operands for checking competing visible record IDs."""
     return tuple(operand for _, _, operand in _record_mentions(without_format_examples(question), identity)
                  if operand)
+
+
+def single_record_reference(question: str, identity: str, experiment_id: str | None) -> bool:
+    """A parent confirmation can proceed only for an original, selected record."""
+    question = without_format_examples(question)
+    masked = QUOTED_NAME.sub(lambda quote: ' ' * len(quote[0]), question)
+    selected = set()
+    spans = {start for start, _, _ in _record_mentions(question, identity)}
+    for label in _RECORD_LABEL.finditer(question):
+        start = label.start()
+        if not masked[start:label.end()].strip():
+            continue
+        prefix = _TARGET_CLAUSE_END.split(masked[:start])[-1]
+        if _EXCLUDE_OBJECT.search(prefix) or _DISPLAY_TARGET.search(prefix):
+            continue
+        operand = QUOTED_NAME.match(question, label.end()) or _RECORD_TOKEN.match(question, label.end())
+        if operand is None or not _RECORD_END.match(question, operand.end()):
+            continue
+        if _RECORD_ALTERNATIVE.match(masked, operand.end()):
+            return False
+        joined = _RECORD_CONJUNCTION.match(question, operand.end())
+        if joined:
+            next_token = _RECORD_TOKEN.match(question, joined.end())
+            if QUOTED_NAME.match(question, joined.end()) or (
+                    next_token and _RECORD_END.match(question, next_token.end())
+                    and any(ch.isdigit() or ch in '_.|-' for ch in next_token[0])):
+                return False
+        value = operand[0] if operand.re is _RECORD_TOKEN else operand[0][1:-1]
+        if start in spans or operand.re is QUOTED_NAME or any(ch.isdigit() or ch in '_.|-' for ch in value):
+            selected.add(value)
+    return selected == {identity} and record_reference_matches(question, identity, experiment_id)
 
 
 def record_reference_matches(question: str, identity: str, experiment_id: str | None,

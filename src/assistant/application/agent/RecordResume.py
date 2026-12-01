@@ -9,8 +9,10 @@ from pydantic import Field, model_validator
 from assistant.application.Conversation import PendingClarification
 from assistant.application.Query import ObjectAction, PlannedQuery, PlanUnverified, QueryPlan, QueryValue, Requirement, Target
 from assistant.application.agent.QueryIntent import (
-    ID_WIDTH, QUOTED_NAME, numbered_mentions, record_reference_matches, standalone_target, without_format_examples,
+    ID_WIDTH, QUOTED_NAME, numbered_mentions, record_reference_matches, single_record_reference, standalone_target,
+    without_format_examples,
 )
+from assistant.application.agent.RecordProjection import only_record_projection
 from assistant.application.agent.Validation import validate_plan
 from assistant.contracts.Failure import Failure
 
@@ -58,6 +60,10 @@ _UNCERTAIN = re.compile(
     r"\b(?:maybe|perhaps|either|unsure|uncertain|not sure|(?:don['’]t|do not) know|or)\b", re.I)
 _EXCLUDED = re.compile(r'不是|不对|排除|(?:先)?(?:别|不要|不用|暂缓|暂停)查|\b(?:not|never|exclude\w*)\b', re.I)
 _CLAUSE_END = re.compile(r'[,，;；。!?！？\n]|\.(?=\s|$)')
+_CONFIRM_ID = re.compile(
+    r"\s*(?:(?:我)?(?:确认|确定)(?:是|为)|(?:I\s+)?(?:confirmed|verified)\s+(?:that\s+)?it(?:['’]s|\s+is))\s*",
+    re.I,
+)
 _AFFIRMATION = re.compile(r"\s*(?:(?:它|这个|那个|编号|名称|名字|(?:父|所属)?实验)?(?:就是|是|叫|叫做|名为)|"
                           r"(?:it(?:'s| is)|that(?:'s| is)|(?:the )?(?:name|ID) is|(?:the )?experiment (?:named|called)))", re.I)
 _EXPERIMENT_NAME = re.compile(
@@ -84,6 +90,29 @@ _CHANGE_TOPIC = re.compile(r'^\s*(?:算了|换(?:个|一个)问题|换个话题|
 _QUESTION = re.compile(r'(?:^|[,，。;；!?！？]\s*|\.\s+)(?:请(?:帮我)?(?:查|找|列)|(?:列出|查询|查一下)|'
                        r'(?:what|which|how|where|who)\b)|\b(?:show|find|list|look up)\s+|'
                        r'(?:是什么|有哪些|怎么做|用在哪些)', re.I)
+
+
+def confirmed_record_parent(plan: QueryPlan, pending: PendingClarification, message: str) -> bool:
+    """An affirmative ID resolves the pending parent without changing its record."""
+    action = plan.action
+    if not (pending.missing == 'target' and pending.target == 'experiment'
+            and isinstance(action, ObjectAction) and action.tool == 'record_measurements' and action.recordId
+            and action.target.type == 'experiment' and action.target.mode == 'id'):
+        return False
+    wording = without_format_examples(message).strip()
+    affirmation = _CONFIRM_ID.match(wording)
+    if affirmation is None:
+        return False
+    reply = wording[affirmation.end():]
+    boundary = _CLAUSE_END.search(reply)
+    identity = reply[:boundary.start()] if boundary else reply
+    if not standalone_target(identity, action.target):
+        return False
+    if boundary and (boundary[0] in '？?' or not only_record_projection(reply[boundary.end():])):
+        return False
+    # Only the saved question can establish the original record. A new model
+    # citation could otherwise turn a quoted column label into a record ID.
+    return single_record_reference(pending.question, action.recordId, action.target.id)
 
 
 def _confirmed_target(reply: ExperimentReply, message: str) -> Target | None:

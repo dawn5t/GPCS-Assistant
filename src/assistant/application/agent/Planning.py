@@ -19,7 +19,7 @@ from assistant.application.agent.ConditionFields import (
     defer_search_value, fill_search_value, prepare_misplaced_condition_value, requested_removals, standalone_bound,
 )
 from assistant.application.agent.Followups import remove_search_echoes, revise_query
-from assistant.application.agent.RecordResume import resume_record
+from assistant.application.agent.RecordResume import confirmed_record_parent, resume_record
 from assistant.application.agent.RecordProjection import record_projection
 from assistant.application.agent.QueryIntent import (
     QUOTED_NAME, standalone_target, explicit_context_scope, has_named_target, numbered_mentions,
@@ -427,7 +427,8 @@ async def _propose(model, message, current, previous=None, *, language=None,
                         (item.role == 'filter' and item.path == 'action.relationshipKinds') for item in proposal.requirements)
                     and not numbered_mentions(without_format_examples(message)) and not explicit_context_scope(message)):
                 proposal.continuation = 'revision'
-            supplied_target = bool(pending and isinstance(proposal.action, ObjectAction)
+            parent_confirmation = bool(pending and confirmed_record_parent(proposal, pending, message))
+            supplied_target = parent_confirmation or bool(pending and isinstance(proposal.action, ObjectAction)
                                    and pending.missing == 'target' and proposal.action.target.type == pending.target
                                    and standalone_target(message, proposal.action.target))
             if (edit_base and isinstance(edit_base.plan.action, SearchAction) and len(edit_base.plan.action.conditions) > 1
@@ -502,7 +503,7 @@ async def _propose(model, message, current, previous=None, *, language=None,
                                   and action.recordId and action.recordId in item.quote
                                   for item in proposal.requirements))):
                             errors.append('Keep the original pending tool and full record identifier, or ground a new record in this reply.')
-                    elif supplied_target and not any(item.quote in pending.question and item.role != 'presentation'
+                    elif supplied_target and not parent_confirmation and not any(item.quote in pending.question and item.role != 'presentation'
                             and not item.path.startswith('action.target') for item in proposal.requirements):
                         allowed.add('action')
                         errors.append('Reconstruct the original operation using pendingClarification.question. '

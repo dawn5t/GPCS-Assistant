@@ -11,15 +11,16 @@ _ALIASES: dict[str, tuple[str, ...]] = {
     'measurementName': ('measurement names', 'measurement name', 'name of the measurement', '测量名称', '测量名'),
     'value': ('values', 'original value', 'saved value', 'stored value', 'unrounded value', '测量值', '原始值', '原值', '数值', '值'),
     'unit': ('units', 'measurement unit', '测量单位', '单位'),
-    'source': ('sources', 'source link', 'source links', '来源链接', '数据来源', '来源'),
+    'source': ('sources', 'source link', 'source links', '来源链接', '数据来源', '来源', '记录出处', '出处'),
 }
 RECORD_COLUMNS = frozenset(_ALIASES)
 _CANONICAL = {alias.casefold(): name for name, aliases in _ALIASES.items() for alias in (name, *aliases)}
 _SEARCH_RECORD_COLUMNS = frozenset(('recordid', 'recordids', 'record ids', 'record identifiers', 'record numbers', *_ALIASES['recordId']))
 _PROJECTION_START = re.compile(
     r'\b(?:give|show|list|include|return|report|display|provide|attach)\s+(?:(?:me|just|only|the)\s+)*|'
-    r'(?:请\s*)?(?:只|仅)?(?:列出|列|给出|显示|提供|输出|附(?:上)?)\s*', re.I,
+    r'(?:请\s*)?(?:只|仅)?(?:列出|列|给出|给我|显示|提供|输出|附(?:上)?)\s*', re.I,
 )
+_PROJECTION_PREFACE = re.compile(r'^\s*(?:现在(?:可以)?\s*|now\s+|please\s+)+', re.I)
 _CLAUSE_END = re.compile(r'[。；;？！?!\n]|\.(?=\s|$)')
 _NEGATED_PROJECTION = re.compile(r"(?:不要|不用|无需|别|\b(?:never|do\s+not|don['’]t|without)\b)", re.I)
 _SEPARATOR = re.compile(r'\s*(?:[,，、]\s*(?:and\b\s*)?|\band\b|和|以及|及)\s*', re.I)
@@ -41,6 +42,18 @@ def matched_experiment_rows(wording: str) -> bool:
         return False
     return any((match := _MATCHED_EXPERIMENT_ROWS.search(clause))
                and not _NEGATED_PROJECTION.search(clause[:match.start()]) for clause in _CLAUSE_END.split(query))
+
+
+def only_record_projection(wording: str) -> bool:
+    """Check that the rest of a reply requests columns of the same record."""
+    for clause in _CLAUSE_END.split(wording):
+        clause = _PROJECTION_PREFACE.sub('', clause.strip()).removesuffix('了').rstrip()
+        if not clause or _SOURCE_SUPPLEMENT.fullmatch(clause):
+            continue
+        lead = _PROJECTION_START.match(clause)
+        if not lead or any(label.strip().casefold() not in _CANONICAL for label in _SEPARATOR.split(clause[lead.end():])):
+            return False
+    return True
 
 
 def record_projection(plan: QueryPlan, wording: str) -> None:

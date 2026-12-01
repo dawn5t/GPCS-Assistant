@@ -140,6 +140,60 @@ def test_typed_experiment_number_selects_the_exact_record(message):
     assert [source['sourceId'] for source in answer['sources']] == ['experiment:77']
 
 
+@pytest.mark.parametrize('reply,proposed_id,record_id,use_quote,can_read', [
+    ('确定是 77。现在可以给我测量名称、值、单位和记录出处了。', '77', 'QA-2_5', False, True),
+    ("I confirmed it's 77. Give the measurement name, value, unit, and source.", '77', 'QA-2_5', True, True),
+    ('确定是 77。现在可以给我测量名称、值、单位和记录出处了。', '78', 'QA-2_5', True, False),
+    ('确定是 77。现在可以给我测量名称、值、单位和记录出处了。', '77', 'QA-2_50', False, False),
+    ('确定是 77。现在可以给我测量名称、值、单位和记录出处了。', '77', 'ALT_6', True, False),
+    ('可能是 77。现在可以给我测量名称、值、单位和记录出处了。', '77', 'QA-2_5', True, False),
+    ('确定是 77？', '77', 'QA-2_5', True, False),
+    ('确定是 77。也查实验 78 的详情。', '77', 'QA-2_5', True, False),
+    ('确定是 77。把记录改为 QA-2_50。', '77', 'QA-2_5', True, False),
+])
+@pytest.mark.parametrize('record_wording,record_chosen', [
+    ('有一条测量记录 QA-2_5', True),
+    ('不要查记录 ALT_6，要查记录 QA-2_5', True),
+    ('有一条测量记录可能是 QA-2_5 或 ALT_6', False),
+    ('可能要查记录 QA-2_5 或记录 ALT_6', False),
+    ('要查测量记录 QA-2_5 和 ALT_6', False),
+    ('要查测量记录 QA-2_5 以及 ALT_6', False),
+])
+def test_confirmation_resolves_the_original_record_parent(
+        reply, proposed_id, record_id, use_quote, can_read, record_wording, record_chosen):
+    first = record_wording + '，父实验号可能是 77，也可能是 78。请让我先确认是哪一个，再查原记录。表头名称是“ALT_6”。'
+    reads = []
+
+    def catalog(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(request.url.path)
+        return httpx.Response(200, json={'ID': int(proposed_id), 'name': 'Confirmed experiment', 'records': [
+            {'ID': 'QA-2_5', 'name': 'Recorded value', 'value': 0, 'unit': ''},
+        ]})
+
+    clarification = {'action': {'tool': 'clarification', 'missingSlot': 'target', 'missingTarget': 'experiment'}}
+    lookup = {'continuation': 'clarification',
+              'action': {'tool': 'record_measurements', 'recordId': record_id,
+                         'target': {'type': 'experiment', 'mode': 'id', 'id': proposed_id}},
+              'presentation': {'columns': ['measurementName', 'value', 'unit', 'source']},
+              'requirements': ([{'role': 'target', 'path': 'action.recordId',
+                                 'source': 'context', 'quote': record_id}] if use_quote else [])}
+    with scenario_client({first: clarification, reply: [lookup, {'changes': []}]}, catalog) as client:
+        client.get('/assistant/capabilities')
+        waiting = ask(client, 'ambiguous-parent', first)
+        assert waiting['status'] == 'clarification' and not reads
+        if not can_read or not record_chosen:
+            expect_plan_unverified(client, 'confirm-parent', reply, waiting)
+            assert not reads
+            return
+        answer = ask(client, 'confirm-parent', reply, waiting, pageObject={'type': 'experiment', 'id': '78'})
+    assert reads == ['/api/experiment/detail/77']
+    assert [(fact['recordId'], fact['value']) for fact in answer['facts']] == [('QA-2_5', 0)]
+    assert answer['display']['columns'] == ['measurementName', 'value', 'unit', 'source']
+    assert [source['sourceId'] for source in answer['sources']] == ['experiment:77']
+
+
 @pytest.mark.parametrize('expression,guessed', [
     ('七到九号实验', '9'),
     ('负七十七号实验', '77'),
