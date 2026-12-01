@@ -105,7 +105,7 @@ def test_quoted_condition_name_binds_the_exact_same_record_value(binding, expect
 @pytest.mark.parametrize('placeholder,keep_batch', [(False, False), (True, False), (True, True)])
 @pytest.mark.parametrize('future_value', [
     'tell', 'send', 'quoted-value', 'collapsed-value', 'collapsed-next-sentence', 'asserted-equality', 'collapsed-entry',
-    'cannot-supply', 'quoted-cannot-supply',
+    'cannot-supply', 'quoted-cannot-supply', 'referenced-entry', 'collapsed-entry-source', 'quoted-entry-source',
 ])
 def test_deferred_value_does_not_submit_an_empty_model_placeholder(placeholder, keep_batch, future_value):
     first = ('Show experiment IDs and links for exact host Host-X, '
@@ -131,6 +131,13 @@ def test_deferred_value_does_not_submit_an_empty_model_placeholder(placeholder, 
             reply = 'I cannot supply it yet.'
         elif future_value == 'quoted-cannot-supply':
             reply = '"I cannot supply it yet."'
+    elif future_value in ('referenced-entry', 'collapsed-entry-source', 'quoted-entry-source'):
+        first = ('For exact host Host-X, show experiment IDs and sources. '
+                 + ('Keep Batch >= 4. ' if keep_batch else '')
+                 + "A record must have Medium equal to an entry on a second sheet. I'll supply that entry next.")
+        reply = 'Use the literal entry Broth-A from the sheet.'
+        if future_value == 'quoted-entry-source':
+            reply = 'Use the literal entry “Broth-A from the sheet”.'
     conditions = [{'field': 'Medium', 'op': 'eq', 'value': ''}] if placeholder else []
     evidence = [{'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'Host-X'}]
     if placeholder:
@@ -147,6 +154,8 @@ def test_deferred_value_does_not_submit_an_empty_model_placeholder(placeholder, 
     model_value = {'collapsed-value': reply.rstrip('.'),
                    'collapsed-next-sentence': 'Broth-A. Also show the experiment names',
                    'collapsed-entry': reply.rstrip('.'),
+                   'collapsed-entry-source': 'Broth-A from the sheet',
+                   'quoted-entry-source': 'Broth-A from the sheet',
                    'cannot-supply': reply,
                    'quoted-cannot-supply': 'I cannot supply it yet.',
                    'quoted-value': 'Broth A. Variant B', 'asserted-equality': 'Broth-A(Lot1)'}.get(future_value, 'Broth-A')

@@ -100,18 +100,25 @@ _VALUE_TO_BE_GIVEN = re.compile(
     r'still\s+(?:have|need)\s+to\s+(?:say|specify|give|provide|tell\s+you))\b', re.I,
 )
 _GENERIC_DEFERRED_VALUE = re.compile(
-    r'\b(?:the|that|this|its)\s+value\b|^\s*(?:这个|那个|该)?值|'
+    r'\b(?:the|that|this|its)\s+(?:value|entry)\b|^\s*(?:这个|那个|该)?值|'
     r"^\s*(?:I|we)\s+(?:have\s+not|haven['’]t)\s+(?:given|provided|specified|supplied)\s+it\s+yet\s*$",
     re.I,
 )
+_VALUE_SOURCE = (
+    r'(?:on|in|from)\s+(?:my|our|the|a|another)\s+(?:(?:other|second|separate)\s+)?'
+    r'(?:sheet|worksheet|notes|notebook|table|file)'
+)
+_FUTURE_SUPPLY = r"(?:I|we)(?:\s+will|['’]ll)\s+(?:give|provide|specify|supply|send)"
 _DEFERRED_OPERAND = re.compile(
-    r"(?:the|that|this|a)\s+value\s+(?:that\s+)?(?:I|we)(?:\s+will|['’]ll)\s+(?:give|provide|specify|supply|send)"
-    r'(?:\s+(?:later|(?:in|with)\s+(?:(?:the|my|our)\s+)?next\s+(?:message|reply)))?'
+    rf'(?:(?:the|that|this|a)\s+value\s+(?:that\s+)?{_FUTURE_SUPPLY}'
+    r'(?:\s+(?:later|(?:in|with)\s+(?:(?:the|my|our)\s+)?next\s+(?:message|reply)))?|'
+    rf'(?:an?|the)\s+(?P<placeholder>entry|value)\s+{_VALUE_SOURCE}\s*[.,;]\s*'
+    rf'{_FUTURE_SUPPLY}\s+(?:this|that|the)\s+(?P=placeholder)\s+(?:later|next))'
     r'(?=\s*(?:$|[.。；;，,?!？！\r\n]))', re.I,
 )
 _VALUE_ASSERTION = re.compile(
-    r'\s*(?:the|this|that)\s+value\s+(?:(?:on|in|from)\s+(?:my|the)\s+(?:sheet|worksheet|notes|table|file)\s+)?'
-    r'(?:is|was|=)\s*', re.I,
+    rf'\s*(?:(?:the|this|that)\s+value\s+(?:{_VALUE_SOURCE}\s+)?(?:is|was|=)\s*|'
+    r'(?P<entry>\b(?:use|take)\s+(?:the\s+)?(?:literal\s+)?(?:entry|value))\s+)', re.I,
 )
 _VALUE_SOURCE_TAIL = re.compile(
     r'\s+(?:is|was)\s+the\s+(?:entry|value)\s+(?:on|in|from)\s+(?:my|the)\s+(?:sheet|worksheet|notes|table|file)\b', re.I,
@@ -327,14 +334,17 @@ def fill_search_value(saved: QueryPlan, proposal: QueryPlan, field: str,
             or _ALTERNATIVE_FILTER.search(unquoted) or _VALUE_TO_BE_GIVEN.search(unquoted)):
         return None
     assertion = _VALUE_ASSERTION.match(wording)
-    source_tail = _VALUE_SOURCE_TAIL.search(unquoted)
+    value_source = _VALUE_SOURCE_TAIL.pattern
+    if assertion and assertion['entry']:
+        value_source += rf'|\s+{_VALUE_SOURCE}\b'
+    source_tail = re.search(value_source, unquoted, re.I)
     field_prefix = r'\s*(?:(?:the\s+)?' + name + r'\s*(?:名称|名字|(?:的)?值|name|value)?\s*(?:是|为|用|就用|is|=)?\s*)?'
     literal = re.fullmatch(
         (_VALUE_ASSERTION.pattern if assertion else field_prefix)
         + r'(?:(?:(?:那)?就\s*)?(?:用|取|选)\s*|(?:那)?就\s*|(?:use|try|just|make it)\s+)?'
         # A leading, unquoted qualifier must not backtrack into the operand.
         r'(?:(?:exactly|precisely)\s+)?+'
-        r'["“「『]?(?P<value>' + re.escape(value) + r')["”」』]?(?P<source>' + _VALUE_SOURCE_TAIL.pattern
+        r'["“「『]?(?P<value>' + re.escape(value) + r')["”」』]?(?P<source>' + value_source
         + r')?\s*(?:吧|即可|please)?[。.!！\s]*',
         wording, re.I)
     prefix = re.match(_VALUE_CHOICE, wording, re.I)
