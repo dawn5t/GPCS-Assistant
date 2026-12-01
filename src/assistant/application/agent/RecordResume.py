@@ -13,7 +13,7 @@ from assistant.application.agent.QueryIntent import (
     ID_WIDTH, QUOTED_NAME, excluded_object_mentions, explicit_context_scope, has_named_target, numbered_mentions,
     record_reference_matches, single_record_reference, standalone_target, without_format_examples,
 )
-from assistant.application.agent.RecordProjection import keeps_record_presentation, only_record_projection
+from assistant.application.agent.RecordProjection import keeps_record_presentation, only_record_projection, record_reading_request
 from assistant.application.agent.Validation import validate_plan
 from assistant.contracts.Failure import Failure
 
@@ -202,6 +202,23 @@ _RECORD_LOOKUP_HEAD = re.compile(
     re.I,
 )
 _RECORD_FIELD_OWNER = re.compile(r'\s+(?:of|for|from|in)\s+(?:the\s+)?(?:record|row|entry)\s*$', re.I)
+_RECORD_NOTE_PREFIX = re.compile(
+    r'(?:我(?:的)?\s*)?(?:(?:手上|手头|手边|手里)(?:的)?\s*)?'
+    r'(?:抄录|笔记|手记|工作表|表上)(?:中|里|上)?\s*(?:只有|只(?:记|写|抄)(?:了|有)?)'
+    r'\s*(?:行号|记录(?:号|编号)?)\s*[:：]?\s*|'
+    r'(?:the|my|our)\s+(?:notes?|worksheet|log|copy)\s+'
+    r'(?:only\s+(?:lists?|gives?|shows?|has|contains))\s+(?:the\s+)?(?:record|row)(?:\s+(?:ID|number))?\s*[:#]?\s*',
+    re.I,
+)
+_RECORD_NOTE_SUFFIX = re.compile(
+    r'\s+is\s+all\s+(?:the|my|our)\s+(?:worksheet|notes?|log|copy)\s+'
+    r'(?:gives?|shows?|lists?)\s+(?:me|us)(?:\s+so\s+far)?', re.I,
+)
+_RECORD_NOTE_LABEL = re.compile(r'(?:the\s+)?(?:row|record|entry)(?:\s+(?:ID|number))?\s*', re.I)
+_DEFERRED_PARENT_SUFFIX = re.compile(
+    r'\s+(?:once|when|after)\s+(?:I|we)\s+(?:identify|find|specify|provide)\s+'
+    r'(?:its|the)\s+(?:parent(?:\s+experiment)?|owning\s+experiment)$', re.I,
+)
 _RECORD_TAIL_LINK = re.compile(r"^(?:[,，]\s*)?(?:的|['’]s\s+|(?:with|including)\s+(?:the\s+|its\s+)?)", re.I)
 _ASK_MEASUREMENT_NAME = re.compile(
     r'(?:记(?:载)?|测(?:量)?)(?:了|的)?(?:是)?(?:什么|哪(?:个|项)(?:测量|指标))|(?:measure|record|report)', re.I,
@@ -355,7 +372,7 @@ def _has_other_record_requirements(question: str) -> bool:
                 or condition_mentions(question, []))
 
 
-def _covered_record_lookup(clause: str, record_id: str, columns: list[str]) -> bool:
+def _covered_record_lookup(clause: str, record_id: str, columns: list[str], *, current_evidence: bool = False) -> bool:
     operand = _record_operand(clause, record_id)
     if operand is None:
         return False
@@ -363,14 +380,29 @@ def _covered_record_lookup(clause: str, record_id: str, columns: list[str]) -> b
     tail = clause[operand.end():].lstrip(' \t」』”"》’')
     if not _RECORD_LOOKUP_HEAD.fullmatch(lead):
         owner = _RECORD_FIELD_OWNER.search(lead)
-        if not owner or not only_record_projection(lead[:owner.start()], columns=columns):
+        if not owner:
+            return False
+        head = lead[:owner.start()]
+        if (not only_record_projection(head, columns=columns)
+                and not (current_evidence and record_reading_request(head, columns=columns))):
             return False
     if _ASK_MEASUREMENT_NAME.fullmatch(tail):
         return only_record_projection('measurement name', columns=columns)
     return only_record_projection(_RECORD_TAIL_LINK.sub('', tail).strip(), columns=columns)
 
 
-def _complete_record_task(plan: QueryPlan, question: str, experiment_id: str | None) -> bool:
+def _record_identity_note(clause: str, record_id: str) -> bool:
+    operand = _record_operand(clause, record_id)
+    if operand is None:
+        return False
+    prefix = clause[:operand.start()].rstrip(' \t「『“"')
+    suffix = clause[operand.end():].lstrip('」』”"')
+    return bool((not suffix and _RECORD_NOTE_PREFIX.fullmatch(prefix))
+                or (_RECORD_NOTE_LABEL.fullmatch(prefix) and _RECORD_NOTE_SUFFIX.fullmatch(suffix)))
+
+
+def _complete_record_task(plan: QueryPlan, question: str, experiment_id: str | None, *,
+                          current_evidence: bool = False) -> bool:
     """Check the original lookup and each attached requirement before retaining it."""
     wording = without_format_examples(question)
     plain = QUOTED_NAME.sub(lambda match: ' ' * len(match[0]), wording)
@@ -381,24 +413,35 @@ def _complete_record_task(plan: QueryPlan, question: str, experiment_id: str | N
     if (_has_other_record_requirements(wording) or _CANCEL_RECORD_EDIT.search(plain)
             or not single_record_reference(wording, record_id, experiment_id, evidence)):
         return False
+    def role(start: int, end: int) -> Literal['lookup', 'context'] | None:
+        clause = wording[start:end].strip()
+        masked = plain[start:end].strip()
+        has_record = record_reference_matches(clause, record_id, experiment_id, evidence)
+        if has_record and _covered_record_lookup(clause, record_id, columns, current_evidence=current_evidence):
+            return 'lookup'
+        if current_evidence:
+            if has_record and _record_identity_note(clause, record_id):
+                return 'context'
+            if not has_record and record_reading_request(_DEFERRED_PARENT_SUFFIX.sub('', clause), columns=columns):
+                return 'lookup'
+        if not masked or _PARENT_NOTE.fullmatch(masked) or only_record_projection(clause, columns=columns):
+            return 'context'
+        return None
+
     lookup = False
     start = 0
     for sentence_end in [match.start() for match in _RECORD_TASK_SENTENCE.finditer(plain)] + [len(plain)]:
-        sentence = plain[start:sentence_end].strip()
-        sentence_text = wording[start:sentence_end].strip()
-        if (record_reference_matches(sentence_text, record_id, experiment_id, evidence)
-                and _covered_record_lookup(sentence_text, record_id, columns)):
-            lookup = True
-        elif sentence and not (_PARENT_NOTE.fullmatch(sentence) or only_record_projection(sentence_text, columns=columns)):
+        sentence_role = role(start, sentence_end)
+        if sentence_role is None:
             clauses = [(match.start(), match.end()) for match in _RECORD_TASK_CLAUSE.finditer(plain, start, sentence_end)]
             for end, next_start in clauses + [(sentence_end, sentence_end)]:
-                clause = wording[start:end].strip()
-                if (record_reference_matches(clause, record_id, experiment_id, evidence)
-                        and _covered_record_lookup(clause, record_id, columns)):
-                    lookup = True
-                elif not (_PARENT_NOTE.fullmatch(plain[start:end].strip()) or only_record_projection(clause, columns=columns)):
+                clause_role = role(start, end)
+                if clause_role is None:
                     return False
+                lookup = lookup or clause_role == 'lookup'
                 start = next_start
+        else:
+            lookup = lookup or sentence_role == 'lookup'
         start = sentence_end + 1
     return lookup
 
@@ -417,8 +460,22 @@ def awaits_record_parent(plan: QueryPlan, question: str) -> bool:
     # The record and its requested output come from the user's question.
     # The model's explanation can flag another missing parameter, but does not establish this one.
     declared = {path.casefold() for path in _DECLARED_SLOT.findall(marker)}
+    current_requirements = [
+        requirement for requirement in plan.requirements
+        if requirement.source == 'current' and requirement.start is not None
+        and question[requirement.start:requirement.start + len(requirement.quote)] == requirement.quote
+    ]
+    current_evidence = (
+        any(requirement.path == 'action.recordId' and requirement.role in ('target', 'filter')
+            and record_reference_matches(requirement.quote, action.recordId, None, (requirement.quote,))
+            for requirement in current_requirements)
+        and any(requirement.path == 'presentation.columns' and requirement.role == 'presentation'
+                and only_record_projection(requirement.quote, columns=plan.presentation.columns, require_field=True)
+                for requirement in current_requirements)
+    )
     return (declared <= _PARENT_SLOTS and not numbered_mentions(question) and not has_named_target(question)
-            and explicit_context_scope(question) is None and _complete_record_task(plan, question, None))
+            and explicit_context_scope(question) is None
+            and _complete_record_task(plan, question, None, current_evidence=current_evidence))
 
 
 def _record_parent_choices(question: str) -> tuple[tuple[str, ...], str] | None:

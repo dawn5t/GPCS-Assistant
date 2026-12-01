@@ -8,11 +8,12 @@ from assistant.application.agent.QueryIntent import QUOTED_NAME, display_operand
 
 _ALIASES: dict[str, tuple[str, ...]] = {
     'recordId': ('record id', 'record identifier', 'record number', '记录号', '记录编号', '记录 ID'),
-    'measurementName': ('measurement names', 'measurement name', 'name of the measurement', 'saved measurement',
+    'measurementName': ('measurement names', 'measurement name', 'name of the measurement', 'saved measurement', 'measured quantity',
                         'measurement', '测量名称', '测量名', '测量项', '测量'),
     'value': ('values', 'original value', 'saved value', 'stored value', 'unrounded value', 'reading', '测量值', '原始值', '原值', '原数', '读数', '数值', '值'),
-    'unit': ('units', 'measurement unit', '测量单位', '单位'),
-    'source': ('sources', 'source link', 'source links', 'link', '来源链接', '数据来源', '来源', '记录出处', '出处', '链接'),
+    'unit': ('units', 'measurement unit', 'original unit', 'recorded unit', '测量单位', '单位'),
+    'source': ('sources', 'source link', 'source links', 'a source link', 'the source link', 'link', '来源链接', '数据来源', '来源',
+               '记录出处', '出处', '链接'),
 }
 RECORD_COLUMNS = frozenset(_ALIASES)
 _CANONICAL = {alias.casefold(): name for name, aliases in _ALIASES.items() for alias in (name, *aliases)}
@@ -26,6 +27,16 @@ _PROJECTION_PREFACE = re.compile(
     r'^\s*(?:(?:现在(?:可以)?|顺便|同时|并且)\s*|(?:(?:can|could|would)\s+you|now|please|also)\s+)+', re.I,
 )
 _AFTER_CHOICE_TAIL = re.compile(r'\s*(?:给我|列给我)(?:吗)?$')
+_READING_REQUEST = re.compile(
+    r"^(?:what(?:[’']s|\s+(?:is|was))|(?:I|we)\s+(?:need|want)|"
+    r"(?:(?:could|can|would)\s+you\s+)(?:please\s+)?(?:recover|check|read|retrieve|show|give)(?:\s+me)?|"
+    r'(?:能否|能不能|可以|能)(?:请)?(?:帮我)?(?:查|核对|核实|查看|读出)|(?:我想|我需要)(?:核对|查看|查阅)?)'
+    r'\s*(?:(?:the|its|exact|original)\s+)*', re.I,
+)
+_SAVED_READING_TAIL = re.compile(r'\s+(?:saved|stored|recorded)$', re.I)
+_ROW_SOURCE_REQUEST = re.compile(
+    r'(?<=[，,、])\s*(?:再|并)?附(?:上)?\s*(?:该|这(?:一)?|那(?:一)?)行(?:的)?(?:入口|链接|来源)(?:吗)?\s*$', re.I,
+)
 _CLAUSE_END = re.compile(r'[。；;？！?!\n]|\.(?=\s|$)')
 _NEGATED_PROJECTION = re.compile(r"(?:不要|不用|无需|别|\b(?:never|do\s+not|don['’]t|without)\b)", re.I)
 _SEPARATOR = re.compile(r'\s*(?:[,，、]\s*(?:and\b\s*)?|\band\b|和|以及|及)\s*', re.I)
@@ -74,10 +85,11 @@ def matched_experiment_rows(wording: str) -> bool:
     return False
 
 
-def only_record_projection(wording: str, *, columns: list[str] | None = None) -> bool:
+def only_record_projection(wording: str, *, columns: list[str] | None = None, require_field: bool = False) -> bool:
     """Check that the rest of a reply requests columns of the same record."""
     chosen = [_CANONICAL.get(item.casefold(), item) for item in columns] if columns is not None else None
     available = set(chosen or RECORD_COLUMNS)
+    has_field = False
     for clause in _CLAUSE_END.split(wording):
         clause = _PROJECTION_PREFACE.sub('', clause.strip()).removesuffix('了').rstrip()
         if not clause:
@@ -95,7 +107,18 @@ def only_record_projection(wording: str, *, columns: list[str] | None = None) ->
             return False
         if chosen is not None and lead and _ONLY_PROJECTION.search(lead[0]) and requested != chosen:
             return False
-    return True
+        has_field = True
+    return has_field or not require_field
+
+
+def record_reading_request(wording: str, *, columns: list[str]) -> bool:
+    """Check an affirmative request whose requested subjects are record fields."""
+    lead = _READING_REQUEST.match(wording)
+    if not lead:
+        return False
+    labels = _SAVED_READING_TAIL.sub('', wording[lead.end():]).rstrip()
+    labels = _ROW_SOURCE_REQUEST.sub('来源', labels)
+    return only_record_projection(labels, columns=columns, require_field=True)
 
 
 def keeps_record_presentation(phrase: str) -> bool:

@@ -838,6 +838,113 @@ def test_verified_record_can_wait_for_one_parent_without_interpreting_model_pros
     assert [source['sourceId'] for source in answer['sources']] == ['experiment:189']
 
 
+@pytest.mark.parametrize('locale,difference', [
+    ('zh', 'none'), ('en', 'none'), ('zh', 'identity-only'), ('zh', 'extra-filter'),
+    ('en', 'aggregate'), ('en', 'another-record'), ('en', 'negated'), ('en', 'wrong-evidence'),
+    ('en', 'empty-display-evidence'), ('zh', 'filler-display-evidence'),
+])
+def test_record_identity_and_reading_request_can_be_confirmed_across_sentences(locale, difference):
+    columns = ['measurementName', 'value', 'unit', 'source']
+    if locale == 'zh':
+        record_id, parent_id, title = 'TG_21', '638', '2031-02 Laboratory fixture'
+        identity = '手边的手记只写了行号 TG_21。'
+        reading = '可以帮我核实测量名、数值、单位，再附上这行的链接吗？'
+        record_quote, display_quote = '行号 TG_21', '测量名、数值、单位'
+        reply = f'完整标题是《{title}》。' if difference == 'none' else f'所属实验编号 {parent_id}。'
+    else:
+        record_id, parent_id, title = 'LT-3_9', '741', None
+        identity = 'What was the original value recorded for row LT-3_9? '
+        reading = 'We need the measurement name, recorded unit and a source link.'
+        record_quote, display_quote = 'row LT-3_9', 'measurement name'
+        reply = f'Parent experiment ID: {parent_id}.'
+
+    if difference == 'filler-display-evidence':
+        reading, display_quote = '我想现在。', '现在'
+    question = identity + ('' if difference == 'identity-only' else reading)
+    question += {
+        'extra-filter': '另按宿主标签筛选。',
+        'aggregate': ' Also count all experiments.',
+        'another-record': ' Also read row OTHER_82.',
+        'negated': ' Do not read this record.',
+    }.get(difference, '')
+    read_expected = difference == 'none'
+    missing = ['action.target: owning experiment is missing' if locale == 'en' else '所属实验编号未提供']
+    draft = {
+        'action': {'tool': 'record_measurements', 'recordId': record_id,
+                   'target': {'type': 'experiment', 'mode': 'reference', 'reference': 'demonstrative'}},
+        'presentation': {'columns': columns, 'includeSources': True},
+        'requirements': [
+            {'role': 'target', 'path': 'action.recordId', 'quote': record_quote, 'source': 'current', 'start': 1},
+        ],
+        'unresolvedRequirements': missing,
+    }
+    if difference != 'identity-only':
+        draft['requirements'].append({
+            'role': 'target' if difference == 'wrong-evidence' else 'presentation',
+            'path': 'action.target' if difference == 'wrong-evidence' else 'presentation.columns',
+            'quote': '?' if difference == 'empty-display-evidence' else display_quote,
+            'source': 'current', 'start': 1,
+        })
+    reads, first_calls, reply_calls = [], [], []
+
+    def primary_model(payload):
+        repair = bool(payload.get('validationErrors'))
+        first_calls.append(repair)
+        return {'changes': [], 'unresolvedRequirements': missing} if repair else draft
+
+    def continuation_model(payload):
+        reply_calls.append(payload.get('missingExperiment'))
+        if reply_calls[-1] is None:
+            return {'action': {'tool': 'clarification', 'missingSlot': 'target', 'missingTarget': 'experiment'}}
+        if title:
+            return {'decision': 'supply', 'experimentName': title, 'quote': reply}
+        return {'decision': 'supply', 'experimentId': parent_id, 'quote': reply}
+
+    def lookup(request):
+        path = request.url.path
+        if path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(path)
+        if title and path == '/api/experiment/view':
+            assert request.url.params['filter'].split('#', 1)[1] == title
+            return httpx.Response(200, json={'items': [
+                {'ID': int(parent_id), 'name': title}, {'ID': 499, 'name': title + '-Archive'},
+            ]})
+        assert path == f'/api/experiment/detail/{parent_id}'
+        return httpx.Response(200, json={'ID': int(parent_id), 'name': title or 'Test experiment', 'records': [
+            {'ID': record_id + '0', 'name': 'Unrelated', 'value': 8, 'unit': 'AU'},
+            {'ID': record_id, 'name': 'Original reading', 'value': 0, 'unit': ''},
+        ]})
+
+    with scenario_client({question: primary_model, reply: continuation_model}, lookup) as client:
+        client.get('/assistant/capabilities')
+        common = {'scopeKey': 'fixture', 'locale': locale}
+        first = client.post('/assistant/query', json=common | {'requestId': 'first', 'message': question})
+        assert reads == []
+        if read_expected:
+            assert first.status_code == 200 and first.json()['status'] == 'clarification'
+            assert not first.json()['facts'] and not first.json()['sources']
+            assert first_calls == [False]
+        else:
+            assert_plan_unverified(first, 'first')
+            assert first_calls == [False, True]
+        second = client.post('/assistant/query', json=common | {
+            'requestId': 'second', 'message': reply, 'conversationId': first.json()['conversationId'],
+        })
+    if not read_expected:
+        assert not reads and not any(reply_calls)
+        return
+    assert second.status_code == 200, second.text
+    result = second.json()
+    assert len(reply_calls) == 1
+    assert reply_calls[0]['question'] == question and reply_calls[0]['recordId'] == record_id
+    assert reply_calls[0]['presentation']['columns'] == columns
+    assert reads == (['/api/experiment/view'] if title else []) + [f'/api/experiment/detail/{parent_id}']
+    assert result['status'] == 'answer' and result['display']['columns'] == columns
+    assert [(row['recordId'], row['value'], row['unit']) for row in result['facts']] == [(record_id, 0, '')]
+    assert [row['sourceId'] for row in result['sources']] == [f'experiment:{parent_id}']
+
+
 @pytest.mark.parametrize('extra,other_missing,annotation,can_resume', [
     ('', False, None, True),
     ('', False, 'action.target: 实验全称未提供', True),
