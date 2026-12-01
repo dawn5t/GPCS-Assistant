@@ -192,6 +192,63 @@ def test_single_value_revision_does_not_skip_another_clause(suffix, includes_suf
     assert calls == [['Medium']]
 
 
+@pytest.mark.parametrize('request_different_host', [False, True])
+def test_repeated_confirmed_host_does_not_need_new_literal_evidence_for_a_value_change(request_different_host):
+    initial = '查宿主标签精确为 Host-A、培养基为 Alpha 的实验，给实验编号和来源。'
+    host_quote = '只查宿主' if request_different_host else '保留宿主'
+    change = ('培养基改为 Beta，只查宿主为 Host-B 的实验。' if request_different_host
+              else '只把培养基替换为 Beta，保留宿主及原列。')
+    change_again = '刚才那次为空。培养基再改为 Gamma，宿主仍不动。'
+    proposals = {}
+    model_calls = []
+    reads = []
+
+    def first_plan(value, *, revision=False, host_quote='Host-A', columns_quote='给实验编号和来源'):
+        plan = search([('Medium', value)])
+        plan['action']['hosts'] = [{'value': 'Host-A', 'match': 'exact'}]
+        plan['presentation'] = {'columns': ['experimentId', 'source']}
+        plan['requirements'].extend([
+            {'role': 'filter', 'path': 'action.hosts[0].value', 'source': 'current', 'quote': host_quote},
+            {'role': 'presentation', 'path': 'presentation.columns', 'source': 'current', 'quote': columns_quote},
+        ])
+        if revision:
+            plan.update(continuation='revision', basis='last')
+        return plan
+
+    def propose(payload):
+        wording = payload['message']
+        model_calls.append((wording, payload.get('repair', False)))
+        return {'changes': []} if payload.get('repair') else proposals[wording]
+
+    def lookup(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        assert request.url.path == '/api/experiment/search'
+        conditions = [json.loads(item) for item in request.url.params.get_list('condition')]
+        reads.append((request.url.params.get_list('host'), [(item['field'], item['value']) for item in conditions]))
+        return httpx.Response(200, json={
+            'items': [], 'total': 0, 'hasMore': False, 'nextCursor': None, 'generation': 'fixture',
+            'conditionFieldChecks': [{'field': 'Medium', 'state': 'present'}],
+        })
+
+    proposals[initial] = first_plan('Alpha')
+    proposals[change] = first_plan('Beta', revision=True, host_quote=host_quote,
+                                 columns_quote=host_quote if request_different_host else '及原列')
+    proposals[change_again] = first_plan('Gamma', revision=True, host_quote='宿主仍不动', columns_quote='宿主仍不动')
+    with scenario_client({wording: propose for wording in proposals}, lookup) as client:
+        client.get('/assistant/capabilities')
+        first = ask(client, 'confirm-original', initial)
+        if request_different_host:
+            expect_plan_unverified(client, 'replace-value', change, first)
+            assert reads == [(['Host-A'], [('Medium', 'Alpha')])]
+            return
+        second = ask(client, 'replace-value', change, first)
+        third = ask(client, 'replace-value-again', change_again, second)
+    assert model_calls == [(wording, False) for wording in proposals]
+    assert reads == [(['Host-A'], [('Medium', value)]) for value in ('Alpha', 'Beta', 'Gamma')]
+    assert [answer['display']['columns'] for answer in (first, second, third)] == [['experimentId', 'source']] * 3
+
+
 @pytest.mark.parametrize('field,valid', [('培养基', True), ('Condition', False)])
 def test_value_before_a_named_field_still_requires_matching_the_field(field, valid):
     initial = '查 Condition = Active 且培养基为 Alpha 的实验。'

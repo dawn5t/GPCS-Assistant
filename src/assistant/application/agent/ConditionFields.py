@@ -653,6 +653,14 @@ def _only_replaces_value(condition: Condition, mention: ConditionMention, messag
                 and re.fullmatch(_named_value_edit(mention.field), tail, re.I))
 
 
+def verified_value_change(condition: Condition, mention: ConditionMention, previous: SearchAction, message: str) -> bool:
+    original = previous_condition(condition, previous)
+    field = FIELD_ALIASES.get(condition.field, condition.field)
+    return bool(mention.value_update and original and field.casefold() == mention.field.casefold()
+                and (condition.op, condition.scope, condition.unit) == (original.op, original.scope, original.unit)
+                and _only_replaces_value(condition, mention, message))
+
+
 def check_conditions(plan: QueryPlan, message: str, mentions: list[ConditionMention], *, repair_fields: set[str], reviewed: bool = False,
                      unit_reply: str | None = None, previous: SearchAction | None = None,
                      pending_question: str | None = None, current_message: str | None = None
@@ -701,20 +709,14 @@ def check_conditions(plan: QueryPlan, message: str, mentions: list[ConditionMent
         if re.search(r'(?:或(?:者)?|\bor\b)\s*(?:(?:the|a)\s+)?(?:条件\s*|(?:record\s+)?condition\s+)?'
                      + re.escape(right[1]) + r'\s*', wording[left[0]:right[0]], re.I):
             return ConditionCheck(errors, matched, unsupported_combination=True)
-    verified_value_change = False
+    value_only = False
     if previous is not None and len(action.conditions) == 1 and not action.hosts and not action.removeConditions and not errors:
-        condition = action.conditions[0]
         mention = matched[0]
-        original = previous_condition(condition, previous)
-        verified_value_change = bool(
-            mention and mention.value_update and original
-            and (condition.op, condition.scope, condition.unit) == (original.op, original.scope, original.unit)
-            and _only_replaces_value(condition, mention, message)
-        )
-    if not reviewed and not verified_value_change and any(mention is not None and mention.needs_review for mention in matched):
+        value_only = bool(mention and verified_value_change(action.conditions[0], mention, previous, message))
+    if not reviewed and not value_only and any(mention is not None and mention.needs_review for mention in matched):
         errors.append('Independently check the comparison and scope of the original condition wording. '
                       'Preserve every condition and host, with exact field/value pairs.')
-    return ConditionCheck(errors, matched, verified_value_change=verified_value_change)
+    return ConditionCheck(errors, matched, verified_value_change=value_only)
 
 
 def normalize_condition_fields(plan: QueryPlan, matches: list[ConditionMention | None]) -> list[str]:

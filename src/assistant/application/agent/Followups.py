@@ -4,7 +4,9 @@ from typing import TypeVar
 
 from assistant.application.Query import Condition, Host
 from assistant.application.Query import CatalogAction, MethodAction, ObjectAction, PlannedQuery, QueryPlan, SearchAction
-from assistant.application.agent.ConditionFields import bound_ops, condition_change_evidence, requested_removals
+from assistant.application.agent.ConditionFields import (
+    bound_ops, condition_change_evidence, condition_mentions, requested_removals, verified_value_change,
+)
 from assistant.application.agent.QueryIntent import record_replacement_matches
 from assistant.application.agent.Validation import SPECIES_ALIASES, host_change_operands, host_label_in
 
@@ -13,7 +15,7 @@ Filter = TypeVar('Filter', Host, Condition)
 
 
 def _remove_echoes(plan: QueryPlan, group: str, current: list[Filter], previous: list[Filter],
-                   message: str) -> list[Filter]:
+                   message: str, *, inherit: bool = False) -> list[Filter]:
     pattern = re.compile(rf'(?:action\.)?{group}\[([0-9]+)\](.*)')
     evidence = set()
     paths = []
@@ -21,7 +23,7 @@ def _remove_echoes(plan: QueryPlan, group: str, current: list[Filter], previous:
         match = pattern.fullmatch(item.path)
         if match:
             paths.append((item, int(match[1]), match[2]))
-            if item.role == 'filter' and item.quote and item.quote in message:
+            if not inherit and item.role == 'filter' and item.quote and item.quote in message:
                 evidence.add(int(match[1]))
     retained, indexes = [], {}
     for index, value in enumerate(current):
@@ -40,8 +42,14 @@ def remove_search_echoes(plan: QueryPlan, previous: SearchAction, message: str) 
     """Copied filters retain their original proof and are not new changes."""
     action = plan.action
     if isinstance(action, SearchAction):
-        action.hosts = _remove_echoes(plan, 'hosts', action.hosts, previous.hosts, message)
         action.conditions = _remove_echoes(plan, 'conditions', action.conditions, previous.conditions, message)
+        # A full single-value edit authorizes inheriting a repeated host.
+        # A separate host request must still provide current host evidence.
+        inherit_hosts = bool(action.hosts and action.hosts == previous.hosts
+                             and len(action.conditions) == 1 and not action.removeConditions
+                             and any(verified_value_change(action.conditions[0], mention, previous, message)
+                                     for mention in condition_mentions(message, action.conditions)))
+        action.hosts = _remove_echoes(plan, 'hosts', action.hosts, previous.hosts, message, inherit=inherit_hosts)
 
 
 def _has_evidence(plan: QueryPlan, role: str, path: str) -> bool:
