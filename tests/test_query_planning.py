@@ -950,6 +950,7 @@ def test_raw_measurement_wording_keeps_exact_record_from_current_experiment(reco
     'Show experiment 12’s record 1_1 with its measurement name, saved value, and unit.',
     "Show experiment 12's record 1_1 with its saved value.",
     'Read record 1_1 from experiment 12, including its saved value.',
+    'While the current page is open, check a different entry: experiment 12, row 1_1. Give its label, reading and unit.',
 ])
 def test_explicit_experiment_and_record_override_other_experiment_page(question):
     reads = []
@@ -982,6 +983,12 @@ def test_explicit_experiment_and_record_override_other_experiment_page(question)
     ('实验 12 的记录 1_10 的原值。格式示例“record 1_1”。', '12', '1_1'),
     ('实验 12 的记录 1_10 的原值，输出列写作“1_1”。', '12', '1_1'),
     ('实验 12 的记录 1_1 的原值。当前页是实验 87。', '87', '1_1'),
+    ('Check experiment 12, row 1_10. Include its original reading.', '12', '1_1'),
+    ('Check experiment 12, row 1_1.v2. Include its original reading.', '12', '1_1'),
+    ('Check experiment 12, row 1_10. Use row 1_1 as the caption.', '12', '1_1'),
+    ('In experiment 12, do not read row 1_1. Read row 1_10.', '12', '1_1'),
+    ('Check experiment 12, sample 1_1. Give me the original reading.', '12', '1_1'),
+    ('Check experiment 12, sample ID "1_1". Give me the original reading.', '12', '1_1'),
 ])
 def test_record_read_requires_the_complete_record_and_its_parent(question, proposed_experiment, proposed_record):
     reads = []
@@ -997,6 +1004,10 @@ def test_record_read_requires_the_complete_record_and_its_parent(question, propo
     proposal = {'action': {'tool': 'record_measurements',
                            'target': {'mode': 'id', 'type': 'experiment', 'id': proposed_experiment},
                            'recordId': proposed_record}}
+    if 'row ' in question or 'sample' in question:
+        proposal['requirements'] = [{'path': 'action.recordId', 'role': 'target',
+                                     'quote': f'row {proposed_record}' if 'row ' in question else proposed_record,
+                                     'source': 'current'}]
     with planned_client([proposal, proposal], upstream) as client:
         expect_plan_unverified(client, 'p1', question)
     assert all(path == '/api/part/view' for path in reads)

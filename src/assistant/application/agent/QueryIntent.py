@@ -48,7 +48,7 @@ NUMBERED_ENTITY = re.compile(
     rf'(?<![0-9A-Za-z_.+\-/{_ZH_NUMBER_CHARS}])(?P<id>{_ID_TOKEN})\s*号\s*(?:的\s*)?(?P<kind>{ENTITY})', re.I,
 )
 
-_RECORD_NOUN = r'(?:测量)?记录|\b(?:measurement\s+)?record\b'
+_RECORD_NOUN = r'(?:测量)?记录|\b(?:measurement\s+)?(?:record|row)\b'
 _RECORD_PARENT_LINK = (
     r"(?:的|(?:里(?:面)?|中|内)的?|['’]s|"
     r'\b(?:check|inspect|read|show|look\s+up)\s+(?:the\s+)?)'
@@ -93,11 +93,15 @@ _RECORD_LABEL = re.compile(
     r'(?:[:：=#＃＝]\s*)?',
     re.I,
 )
+_NON_RECORD_LABEL = re.compile(
+    rf'(?:{ENTITY}|样本|\bsample\b)\s*'
+    rf'(?:(?:编号|号|\b(?:ID|number)\b|\bno\.){_NUMBER_LABEL_SUFFIX})?\s*[:=：]?\s*$', re.I,
+)
 _RECORD_END = re.compile(r'(?=$|\s|[\u3400-\u9fff，、。？！；：）】)]|[,.?!;:](?=\s|$))')
 _RECORD_TOKEN = re.compile(r'[A-Za-z0-9]+(?:[_.|-][A-Za-z0-9_-]+)*')
 _RECORD_ALTERNATIVE = re.compile(r'\s*(?:[,，]\s*)?(?:或(?:者)?|\bor\b)', re.I)
 _RECORD_CONJUNCTION = re.compile(r'\s*(?:[、，,]\s*)?(?:以及|还有|和|与|及|\b(?:and|plus)\b)\s*|\s*[、，,]\s*', re.I)
-_PARENT_BEFORE_RECORD = re.compile(rf'\s*{_RECORD_PARENT_LINK}?\s*', re.I)
+_PARENT_BEFORE_RECORD = re.compile(rf'\s*(?:{_RECORD_PARENT_LINK}|[,，:：])?\s*', re.I)
 _PARENT_AFTER_RECORD = re.compile(r'\s+(?:of|from|in|within)\s+(?:the\s+)?', re.I)
 _TYPED_REFERENCES = (
     ('previous', re.compile(
@@ -209,11 +213,26 @@ def _request_operand(text: str, match: re.Match[str], prefix: str) -> bool:
                 or NON_ENTITY_NUMBER.search(prefix))
 
 
+def _display_operand(prefix: str, tail: str) -> bool:
+    if _DISPLAY_ID_PREFIX.search(prefix):
+        return True
+    clause_tail = _TARGET_CLAUSE_END.split(tail, maxsplit=1)[0]
+    display = _DISPLAY_ID_TAIL.search(clause_tail)
+    if display is None:
+        return False
+    between = clause_tail[:display.start()].strip()
+    return not between or bool(_DISPLAY_VALUE_PREFIX.search(prefix) and not _NEW_DISPLAY_ACTION.search(between))
+
+
+def _cited_spans(text: str, evidence: tuple[str, ...]) -> list[tuple[int, int]]:
+    return [span.span() for quote in evidence if quote for span in re.finditer(re.escape(quote), text)]
+
+
 def numbered_mentions(question: str, *, target_evidence: tuple[str, ...] = (),
                       reference_kind: TargetKind | None = None) -> list[tuple[ObjectRef, re.Match[str]]]:
     question = without_format_examples(question)
     text = QUOTED_NAME.sub(lambda match: ' ' * len(match[0]), question).translate(ID_WIDTH)
-    cited_spans = [span.span() for quote in target_evidence if quote for span in re.finditer(re.escape(quote), question)]
+    cited_spans = _cited_spans(question, target_evidence)
     cited_kinds: set[EntityKind] = set()
     mentions: list[tuple[ObjectRef, re.Match[str]]] = []
     without_known_tail: list[tuple[ObjectRef, re.Match[str]]] = []
@@ -222,21 +241,13 @@ def numbered_mentions(question: str, *, target_evidence: tuple[str, ...] = (),
             if pattern is not FORWARD_ID and NON_ENTITY_NUMBER.search(text[:match.start()]):
                 continue
             prefix = _TARGET_CLAUSE_END.split(text[:match.start()])[-1]
-            if _DISPLAY_ID_PREFIX.search(prefix):
-                continue
-            if _NAME_OPERAND.search(prefix):
-                continue
             if (_QUANTITY_PREFIX.search(text[:match.start('id')])
                     or _QUANTITY_SUFFIX.match(text, match.end('id'))):
                 continue
             kind = entity_kind(match['kind'])
             tail = text[match.end():]
-            tail_clause = _TARGET_CLAUSE_END.split(tail, maxsplit=1)[0]
-            display = _DISPLAY_ID_TAIL.search(tail_clause)
-            if display:
-                between = tail_clause[:display.start()].strip()
-                if not between or (_DISPLAY_VALUE_PREFIX.search(prefix) and not _NEW_DISPLAY_ACTION.search(between)):
-                    continue
+            if _display_operand(prefix, tail) or _NAME_OPERAND.search(prefix):
+                continue
             known_mention = pattern is not FORWARD_ID or (
                 match['label'] or match['hash'] or ENGLISH_ID_TAIL.match(tail)
                 or (kind == 'part' and _PART_ASSOCIATION_ID_TAIL.match(tail))
@@ -413,8 +424,15 @@ def standalone_target(message: str, target: Target) -> bool:
     return False
 
 
+def _requested_record_operand(masked: str, start: int, end: int, *, unlabelled: bool = False) -> bool:
+    prefix = _TARGET_CLAUSE_END.split(masked[:start])[-1]
+    return not (_EXCLUDE_OBJECT.search(prefix) or _display_operand(prefix, masked[end:])
+                or (unlabelled and _NON_RECORD_LABEL.search(prefix)))
+
+
 def _record_mentions(question: str, identity: str) -> list[tuple[int, int, str]]:
     quotes = list(QUOTED_NAME.finditer(question))
+    masked = QUOTED_NAME.sub(lambda quote: ' ' * len(quote[0]), question)
     spans = []
     for label in _RECORD_LABEL.finditer(question):
         if any(quote.start() <= label.start() < quote.end() for quote in quotes):
@@ -422,11 +440,12 @@ def _record_mentions(question: str, identity: str) -> list[tuple[int, int, str]]
         start = label.end()
         quoted = QUOTED_NAME.match(question, start)
         if quoted is not None:
-            if quoted[0][1:-1] == identity:
+            if quoted[0][1:-1] == identity and _requested_record_operand(masked, label.start(), quoted.end()):
                 spans.append((label.start(), quoted.end(), ''))
             continue
         end = start + len(identity)
-        if identity and question.startswith(identity, start) and _RECORD_END.match(question, end):
+        if (identity and question.startswith(identity, start) and _RECORD_END.match(question, end)
+                and _requested_record_operand(masked, label.start(), end)):
             spans.append((label.start(), end, question[start:]))
     return spans
 
@@ -447,11 +466,9 @@ def single_record_reference(question: str, identity: str, experiment_id: str | N
         start = label.start()
         if not masked[start:label.end()].strip():
             continue
-        prefix = _TARGET_CLAUSE_END.split(masked[:start])[-1]
-        if _EXCLUDE_OBJECT.search(prefix) or _DISPLAY_TARGET.search(prefix):
-            continue
         operand = QUOTED_NAME.match(question, label.end()) or _RECORD_TOKEN.match(question, label.end())
-        if operand is None or not _RECORD_END.match(question, operand.end()):
+        if (operand is None or not _RECORD_END.match(question, operand.end())
+                or not _requested_record_operand(masked, start, operand.end())):
             continue
         if _RECORD_ALTERNATIVE.match(masked, operand.end()):
             return False
@@ -474,22 +491,30 @@ def record_reference_matches(question: str, identity: str, experiment_id: str | 
     question = without_format_examples(question)
     spans = _record_mentions(question, identity)
     if not spans and evidence:
+        cited = _cited_spans(question, evidence)
+        unquoted = QUOTED_NAME.sub(lambda quote: ' ' * len(quote[0]), question)
+        labelled = {label.end() for label in _RECORD_LABEL.finditer(question)
+                    if unquoted[label.start():label.end()].strip()}
         for quote in QUOTED_NAME.finditer(question):
-            if quote[0][1:-1] == identity and any(identity in item and item in question for item in evidence):
+            if (quote[0][1:-1] == identity and quote.start() not in labelled
+                    and any(start <= quote.start() + 1 and quote.end() - 1 <= end for start, end in cited)
+                    and _requested_record_operand(unquoted, quote.start(), quote.end(), unlabelled=True)):
                 spans.append((quote.start(), quote.end(), ''))
         # An unquoted opaque ID must be complete and independently bound to
         # the record slot, not just a substring of a quoted label or example.
         if re.fullmatch(r'[A-Za-z0-9]+(?:[_|.-][A-Za-z0-9_-]+)+', identity):
-            unquoted = QUOTED_NAME.sub(lambda quote: ' ' * len(quote[0]), question)
             for match in re.finditer(r'(?<![A-Za-z0-9_.|+/-])' + re.escape(identity)
-                                     + r'(?![A-Za-z0-9_.|+/-])', unquoted):
-                if any(identity in item and item in question for item in evidence):
+                                     + r'(?![A-Za-z0-9_|+/-]|\.(?!\s|$))', unquoted):
+                if (match.start() not in labelled and any(start <= match.start() and match.end() <= end for start, end in cited)
+                        and _requested_record_operand(unquoted, match.start(), match.end(), unlabelled=True)):
                     spans.append((match.start(), match.end(), ''))
     if not spans:
         return False
     parents = set()
     for ref, mention in numbered_mentions(question):
         if ref.type != 'experiment':
+            continue
+        if excluded_object_mentions([(ref, mention)]):
             continue
         for start, end, _ in spans:
             if ((mention.end() <= start and _PARENT_BEFORE_RECORD.fullmatch(question, mention.end(), start))

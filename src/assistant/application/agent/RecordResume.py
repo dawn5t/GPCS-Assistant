@@ -106,11 +106,16 @@ _ORIGINAL_RECORD_RESTRICTION = re.compile(
     r'仅当|只在|前提|筛选|宿主(?:是|为)|'
     r'\b(?:only\s+if|provided\s+that|subject\s+to|criterion|filter(?:s|ed)?|host\s+(?:is|must|label))\b', re.I,
 )
-_KEEP_RECORD_COLUMNS = re.compile(
-    r'(?:please\s+)?(?:keep|retain|leave)\s+(?:the\s+)?(?:same|original|previous)\s+(?:columns|fields)', re.I,
+_KEEP_RECORD_PRESENTATION = re.compile(
+    r'(?:please\s+)?(?:keep|retain|leave)\s+(?:the\s+)?(?:(?:same|original|previous)\s+(?:columns|fields|format)|format)',
+    re.I,
 )
 
 
+_RECORD_EDIT_INTRO = re.compile(
+    r'\s*(?:(?:I\s+)?(?:transposed|mistyped|misread|mixed\s+up)\s+(?:the\s+)?|'
+    r'(?:correction|typo)\s+(?:to|in)\s+(?:the\s+)?)(?:row|record)\s+(?:number|ID)\s*:\s*', re.I,
+)
 _RECORD_EDIT = re.compile(
     r'\s*(?:(?:please|now|instead)\s+)*(?:use|read|switch\s+to|change\s+to|i\s+meant|'
     r'replace\s+(?:the\s+)?record\s+with)\s+(?:(?:the\s+)?record\s*(?:ID\s*)?)?|'
@@ -150,15 +155,19 @@ def record_replacement_matches(question: str, identity: str, experiment_id: str 
         return False
     bounds = [0, *(match.end() for match in _CLAUSE_END.finditer(masked)), len(question)]
     clauses = [question[start:end].strip(' ，,。；;！？!?\n.') for start, end in zip(bounds, bounds[1:])]
-    edits = [(index, match) for index, clause in enumerate(clauses) if (match := _RECORD_EDIT.match(clause))]
+    edits = []
+    for index, clause in enumerate(clauses):
+        intro = _RECORD_EDIT_INTRO.match(clause)
+        if edit := _RECORD_EDIT.match(clause, intro.end() if intro else 0):
+            edits.append((index, edit, intro is not None))
     if len(edits) != 1:
         return False
-    index, edit = edits[0]
+    index, edit, introduced = edits[0]
     confirmed_parent = any(_CONFIRMED_RECORD_PARENT.fullmatch(previous) for previous in clauses[:index])
-    if edit['assignment'] is not None and (
+    if (introduced or edit['assignment'] is not None) and (
         '?' in masked or '？' in masked
         or any(previous and not _CONFIRMED_RECORD_PARENT.fullmatch(previous) for previous in clauses[:index])
-        or any(not (_KEEP_RECORD_COLUMNS.fullmatch(following) or only_record_projection(following))
+        or any(not (_KEEP_RECORD_PRESENTATION.fullmatch(following) or only_record_projection(following))
                for following in clauses[index + 1:])
     ):
         return False
