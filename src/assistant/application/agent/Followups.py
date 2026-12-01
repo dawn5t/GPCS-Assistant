@@ -9,7 +9,6 @@ from assistant.application.agent.ConditionFields import (
     verified_value_change,
 )
 from assistant.application.agent.QueryIntent import explicit_context_scope
-from assistant.application.agent.RecordResume import record_replacement_matches
 from assistant.application.agent.Validation import SPECIES_ALIASES, host_change_operands, host_label_in
 
 
@@ -78,7 +77,8 @@ def normalize_record_parent_echo(change: QueryPlan, previous: ObjectAction, mess
 
 def revise_query(previous: PlannedQuery, change: QueryPlan, message: str,
                  requested_fields: tuple[str, ...], *, relationship_changed: bool = False,
-                 value_only: bool = False, record_projection_resolved: bool = False) -> PlannedQuery:
+                 value_only: bool = False, record_projection_resolved: bool = False,
+                 replacement_record_id: str | None = None) -> PlannedQuery:
     original = previous.plan.action
     update = change.action
     if type(original) is not type(update) or original.tool != update.tool:
@@ -175,12 +175,9 @@ def revise_query(previous: PlannedQuery, change: QueryPlan, message: str,
         if update.fields and _has_evidence(change, 'presentation', 'action.fields'):
             action.fields = update.fields
         if update.recordId and update.recordId != action.recordId:
-            evidence = tuple(item.quote for item in change.requirements
-                             if item.path == 'action.recordId' and item.role in ('target', 'filter'))
-            if (action.tool != 'record_measurements' or not evidence
-                    or not record_replacement_matches(message, update.recordId, action.target.id, evidence)):
+            if update.recordId != replacement_record_id:
                 raise ValueError('Identify the intended replacement record in this turn.')
-            action.recordId = update.recordId
+            action.recordId = replacement_record_id
     elif isinstance(action, MethodAction) and update != original:
         raise ValueError('A different method search is a new query.')
     elif isinstance(action, CatalogAction) and update != original:

@@ -96,6 +96,82 @@ def test_evidence_only_reply_can_restate_the_record_without_replacing_it(confirm
     assert [source['sourceId'] for source in answer['sources']] == ['experiment:742']
 
 
+@pytest.mark.parametrize('citation,correction,can_read', [
+    ('misplaced', 'none', False),
+    ('misplaced', 'evidence', True),
+    ('duplicated', 'old-record', False),
+    ('duplicated', 'evidence', True),
+    ('missing', 'evidence', True),
+    ('wrong-id', 'old-record', False),
+    ('wrong-id', 'old-record-from-context', False),
+    ('wrong-id', 'correct-id', True),
+])
+def test_record_revision_checks_that_the_quote_covers_the_replacement_id(citation, correction, can_read):
+    question = 'Read record QA-2_5 in experiment 742. Include the value and source.'
+    reply = 'Keep the previous experiment. Read record QA-2_6. Keep the same columns.'
+    target = {'type': 'experiment', 'mode': 'id', 'id': '742'}
+    presentation = {'format': 'table', 'columns': ['value', 'source']}
+    first = {'action': {'tool': 'record_measurements', 'target': target, 'recordId': 'QA-2_5'},
+             'presentation': presentation}
+    evidence = {'role': 'target', 'path': 'action.recordId', 'source': 'current'}
+    record_id = 'QA-2_60' if citation == 'wrong-id' else 'QA-2_6'
+    quotes = {'duplicated': ['Keep the same columns', 'Keep the previous experiment'], 'missing': []}
+    replacement = {'action': {'tool': 'record_measurements', 'target': target, 'recordId': record_id},
+                   'continuation': 'revision', 'basis': 'last', 'presentation': presentation,
+                   'requirements': [{**evidence, 'quote': quote}
+                                    for quote in quotes.get(citation, ['Keep the same columns'])]}
+    reads = []
+    repairs = []
+
+    def catalog(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(request.url.path)
+        return httpx.Response(200, json={'ID': 742, 'name': 'Fixture', 'records': [
+            {'ID': 'QA-2_5', 'name': 'Initial', 'value': 1, 'unit': ''},
+            {'ID': 'QA-2_6', 'name': 'Corrected', 'value': 0, 'unit': ''}]})
+
+    def model(payload):
+        if not payload.get('repair'):
+            return replacement
+        repairs.append(payload)
+        assert not reads
+        if correction == 'evidence':
+            return {'changes': [], 'evidence': [{**evidence, 'quote': 'Read record QA-2_6'}]}
+        if correction.startswith('old-record'):
+            source = 'context' if correction == 'old-record-from-context' else 'current'
+            quote = 'Read record QA-2_5' if source == 'context' else 'Keep the same columns'
+            return {'changes': [{'operation': 'set', 'field': 'action.recordId', 'value': 'QA-2_5',
+                                 'quote': quote, 'source': source}]}
+        if correction == 'correct-id':
+            return {'changes': [{'operation': 'set', 'field': 'action.recordId', 'value': 'QA-2_6',
+                                 'quote': 'Read record QA-2_6'}]}
+        return {'changes': []}
+
+    with scenario_client({question: first, reply: model}, catalog) as client:
+        client.get('/assistant/capabilities')
+        initial = ask(client, 'original-quote', question)
+        assert reads == ['/api/experiment/detail/742']
+        reads.clear()
+        page = {'type': 'experiment', 'id': '743'}
+        if can_read:
+            answer = ask(client, 'replacement-quote', reply, initial, pageObject=page)
+        else:
+            response = client.post('/assistant/query', json=dict(requestId='replacement-quote', scopeKey='fixture',
+                                   message=reply, conversationId=initial['conversationId'], pageObject=page))
+            assert_plan_unverified(response, 'replacement-quote', initial['conversationId'])
+    assert len(repairs) == 1
+    assert repairs[0]['evidenceOnly'] == ['action.recordId']
+    assert ('action.recordId' in repairs[0]['allowed']) == (citation == 'wrong-id')
+    if can_read:
+        assert reads == ['/api/experiment/detail/742']
+        assert answer['display']['columns'] == ['value', 'source']
+        assert [(fact['recordId'], fact['value']) for fact in answer['facts']] == [('QA-2_6', 0)]
+        assert [source['sourceId'] for source in answer['sources']] == ['experiment:742']
+    else:
+        assert not reads
+
+
 @pytest.mark.parametrize('instruction,replacement,expected,parent_phrase', [
     ('Use Y_9', 'Y_9', True, 'in the same experiment'),
     ('Use Y_9', 'Y_9', True, 'in that same experiment'),
@@ -201,6 +277,29 @@ def test_record_revision_reuses_the_confirmed_experiment_and_display(instruction
      ('sourcePlacement', 'afterTable')),
     ('Keep the previous experiment. Correct the record number to Plate18-H11_1. Keep the same columns.',
      'Correct the record number to Plate18-H11_1', '97', 'Keep the same columns', ['measurementName', 'value', 'unit', 'source'], None),
+    ('One correction to my note: in that same experiment it was Plate18-H11_1. '
+     'Could you give me that row with the same columns?',
+     'Plate18-H11_1', '97', 'same columns', ['measurementName', 'value', 'unit', 'source'], None),
+    ('In the same experiment the row I need is Plate18-H11_1. Could you show that entry?',
+     'Plate18-H11_1', '97', '', ['measurementName', 'value', 'unit', 'source'], None),
+    ('In the same experiment was it Plate18-H11_1? Keep the same columns.',
+     'Plate18-H11_1', '97', 'same columns', None, None),
+    ('In that same experiment it was Plate18-H11_1. Could you also give me the registered method?',
+     'Plate18-H11_1', '97', '', None, None),
+    ('Put Plate18-H11_1 in the caption for that same experiment.',
+     'Plate18-H11_1', '97', '', None, None),
+    ("In that same experiment it wasn't Plate18-H11_1. Keep the same columns.",
+     'Plate18-H11_1', '97', '', None, None),
+    ('在同一实验不用 Plate18-H11_1。沿用原列。',
+     'Plate18-H11_1', '97', '', None, None),
+    ("I don't think it was Plate18-H11_1 in that same experiment. Keep the same columns.",
+     'Plate18-H11_1', '97', '', None, None),
+    ('In the same experiment the sample was Plate18-H11_1. Show that row.',
+     'Plate18-H11_1', '97', '', None, None),
+    ('In the same experiment the caption was Plate18-H11_1. Show that row.',
+     'Plate18-H11_1', '97', '', None, None),
+    ('Read the experiment overview first and in that same experiment it was Plate18-H11_1.',
+     'Plate18-H11_1', '97', '', None, None),
     ('上一轮的实验照旧，记录号换成 Plate18-H11_1。',
      '记录号换成 Plate18-H11_1', '97', '', ['measurementName', 'value', 'unit', 'source'], None),
     ('更正一下孔位，还是刚才的实验，该抄的是 Plate18-H11_1。各列照旧。',
@@ -215,7 +314,10 @@ def test_record_revision_reuses_the_confirmed_experiment_and_display(instruction
      '该抄的是 Plate18-H11_1', '97', '', None, None),
 ], ids=['captured', 'truncated-retention-quote', 'record-quote-as-presentation', 'explicit-new-column',
         'missing-column-quote', 'keep-and-add-column', 'english-exclusive', 'keep-format', 'keep-source-placement', 'english',
-        'short-correction', 'wrong-parent', 'changed-scope', 'two-records', 'column-label', 'additional-filter'])
+        'same-experiment-note', 'same-experiment-paraphrase', 'uncertain-record', 'another-query',
+        'caption-only', 'negated-assignment', 'reject-replacement', 'tentative-assignment', 'sample-id',
+        'caption-text', 'compound-read', 'short-correction', 'wrong-parent', 'changed-scope', 'two-records', 'column-label',
+        'additional-filter'])
 def test_record_revision_verifies_the_changed_record_and_keeps_the_executed_parent(
         reply, record_quote, target_id, display_quote, expected_columns, display_override):
     question = '给实验 97 做条目校对，先从 Plate18-H10_1 抄测量、值、单位、出处。'
@@ -338,6 +440,76 @@ def test_confirming_an_experiment_in_the_original_pair_reads_only_its_original_r
     assert answer['display']['columns'] == ['measurementName', 'unit', 'value', 'source']
     assert [(row['recordId'], row['value'], row['unit']) for row in answer['facts']] == [('4_1', 0, '')]
     assert [row['sourceId'] for row in answer['sources']] == [f'experiment:{choice}']
+
+
+@pytest.mark.parametrize('reply,choice,accepted', [
+    ('核定好了，取后面那个编号，也就是 175。', '175', True),
+    ('核定好了，取后面那个编号，也就是实验 175。', '175', True),
+    ('第一个编号是 161，用这一项。', '161', True),
+    ('175', '175', True),
+    ('核定好了，取后面那个编号，也就是 176。', '176', False),
+    ('核定好了，取前面那个编号，也就是 175。', '175', False),
+    ('核定好了，不取后面那个编号，也就是 175。', '175', False),
+    ('取后面那个编号，也就是 175 个样本。', '175', False),
+    ('取后面那个编号，也就是 175。仅在宿主为 Host-B 时查。', '175', False),
+    ('取后面那个编号，也就是 175。还要记录 4_2。', '175', False),
+], ids=['captured', 'explicit-parent-type', 'first', 'standalone', 'unoffered', 'conflicting-choice', 'rejected', 'quantity',
+        'additional-filter', 'additional-record'])
+def test_confirming_a_candidate_number_keeps_the_original_record_and_output(reply, choice, accepted):
+    question = ('我需要引用记录 4_1 的测量名称、数值和单位，并附出处。'
+                '笔记上有两个可能的实验，分别是 161 和 175；请等我核定哪一个再查。')
+    columns = ['measurementName', 'value', 'unit', 'source']
+    original_evidence = [
+        {'role': 'target', 'path': 'action.recordId', 'quote': '记录 4_1'},
+        {'role': 'presentation', 'path': 'presentation.columns', 'quote': '测量名称、数值和单位'},
+        {'role': 'presentation', 'path': 'presentation.includeSources', 'quote': '附出处'},
+    ]
+    wait = {'action': {'tool': 'clarification', 'missingSlot': 'target', 'missingTarget': 'experiment'},
+            'presentation': {'columns': columns}, 'requirements': original_evidence,
+            'unresolvedRequirements': ['需要确认记录 4_1 所属的实验（161 或 175）']}
+    proposal = {
+        'action': {'tool': 'record_measurements', 'recordId': '4_1',
+                   'target': {'type': 'experiment', 'mode': 'id', 'id': choice}},
+        'presentation': {'columns': columns}, 'continuation': 'clarification',
+        'requirements': [{'role': 'target', 'path': 'action.target.id', 'quote': choice, 'source': 'current'},
+                         *[{**evidence, 'source': 'context'} for evidence in original_evidence]],
+    }
+    reads = []
+
+    def catalog(request):
+        path = request.url.path
+        if path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(path)
+        return httpx.Response(200, json={'ID': int(path.rsplit('/', 1)[-1]), 'name': 'Fixture', 'records': [
+            {'ID': '4_1', 'name': 'Expected record', 'value': 0, 'unit': ''},
+            {'ID': '4_10', 'name': 'Other record', 'value': 8, 'unit': 'AU'},
+        ]})
+
+    with scenario_client({question: wait, reply: [proposal, {'changes': []}]}, catalog) as client:
+        client.get('/assistant/capabilities')
+        pending = ask(client, 'propose-parent-options', question)
+        assert pending['status'] == 'clarification'
+        assert not reads
+        response = client.post('/assistant/query', json={
+            'requestId': 'confirm-parent-option', 'scopeKey': 'fixture',
+            'message': reply, 'conversationId': pending['conversationId'],
+            'pageObject': {'type': 'experiment', 'id': '77'},
+        })
+        if not accepted:
+            assert not reads
+            if response.status_code == 500:
+                assert_plan_unverified(response, 'confirm-parent-option', pending['conversationId'])
+            else:
+                assert response.status_code == 200
+                assert response.json()['status'] == 'clarification'
+            return
+        assert response.status_code == 200, response.text
+        answer = response.json()
+    assert reads == [f'/api/experiment/detail/{choice}']
+    assert answer['display']['columns'] == columns
+    assert [(row['recordId'], row['value'], row['unit']) for row in answer['facts']] == [('4_1', 0, '')]
+    assert [source['sourceId'] for source in answer['sources']] == [f'experiment:{choice}']
 
 
 @pytest.mark.parametrize('message', [

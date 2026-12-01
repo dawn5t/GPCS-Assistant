@@ -20,7 +20,7 @@ from assistant.application.agent.ConditionFields import (
 )
 from assistant.application.agent.Followups import normalize_record_parent_echo, remove_search_echoes, revise_query
 from assistant.application.agent.RecordResume import (
-    awaits_record_parent, confirmed_record_parent, literal_experiment_title, record_replacement_matches, resume_record,
+    awaits_record_parent, confirmed_record_parent, literal_experiment_title, resume_record, verified_record_replacement,
 )
 from assistant.application.agent.RecordProjection import record_projection
 from assistant.application.agent.QueryIntent import (
@@ -30,7 +30,7 @@ from assistant.application.agent.QueryIntent import (
 from assistant.application.agent.Validation import (
     host_change_operands, identifies_successful_task, normalize_hosts, requires_exact_title, resolve_reference, validate_plan,
 )
-from assistant.application.agent.PlanRepair import ActionCorrection, Correction, merge_correction
+from assistant.application.agent.PlanRepair import ActionCorrection, Correction, merge_correction, supports_record_evidence
 from assistant.contracts.Failure import Failure
 from assistant.application.query.Fields import FIELDS
 
@@ -292,6 +292,8 @@ async def plan(model, message, current, previous=None, *, language=None,
         return replace(prepared, page=current, bound_target=current if selected_scope == 'page' else previous)
     if isinstance(prepared, PendingClarification):
         return prepared
+    if prepared.bound_target is not None:
+        return replace(prepared, page=current)
     proposal = prepared.plan
     action = proposal.action
     page = current
@@ -331,17 +333,9 @@ async def plan(model, message, current, previous=None, *, language=None,
         proposal = QueryPlan(action=ObjectAction(tool='experiment_method', target=target), presentation=proposal.presentation)
     kind = target.type if target else action.missingTarget
     relative = bool(target and (target.mode == 'reference' or proposal.continuation == 'revision'))
-    same_record_parent = (
-        proposal.continuation == 'revision' and isinstance(action, ObjectAction)
-        and action.tool == 'record_measurements' and action.recordId and target.mode == 'id'
-        and record_replacement_matches(deciding, action.recordId, target.id, tuple(
-            item.quote for item in proposal.requirements
-            if item.path == 'action.recordId' and item.role in ('target', 'filter')
-        ), require_same_parent=True)
-    )
     ambiguous = (page and previous and page['type'] == previous['type'] and page['id'] != previous['id']
                  and kind in (None, page['type']) and not numbered_mentions(deciding)
-                 and not has_named_target(deciding) and explicit_context_scope(deciding) is None and not same_record_parent
+                 and not has_named_target(deciding) and explicit_context_scope(deciding) is None
                  and (missing_target or target.reference == 'demonstrative'
                       or (relative and re.search(r'它|这(?:个|项)|那(?:个|项)|\b(?:its?|this|that)\b', wording, re.I))))
     if ambiguous:
@@ -689,20 +683,6 @@ async def _propose(model, message, current, previous=None, *, language=None,
                     mentions.remove(mention)
                     request = DialogueAction(tool='unsupported', reason='condition_combination')
                     verified_data = PlannedQuery(QueryPlan(action=request), question)
-            previous_display = None
-            if (parent_confirmed and pending.plan is None and proposal.continuation == 'clarification'
-                    and action.target.mode == 'id'):
-                proposal.presentation.columns = []
-                record_projection(proposal, message)
-                if not proposal.presentation.columns:
-                    record_projection(proposal, parent_confirmation.original_lookup)
-            else:
-                if (base is not None and base is last and isinstance(prior, ObjectAction) and isinstance(action, ObjectAction)
-                        and prior.tool == action.tool == 'record_measurements'
-                        and action.target.reference == 'previous' and action.recordId != prior.recordId
-                        and explicit_context_scope(question) == 'previous'):
-                    previous_display = base.plan.presentation
-                record_projection(proposal, question, previous=previous_display)
             method_content = (_method_evidence_content(question)
                               if isinstance(action, ObjectAction) and action.tool == 'experiment_method' else None)
             for requirement in proposal.requirements:
@@ -755,6 +735,39 @@ async def _propose(model, message, current, previous=None, *, language=None,
                             errors.append('Use the actual query for lookup evidence. A format example only specifies presentation.')
                             if requirement.path == 'action.recordId':
                                 evidence_paths.add(requirement.path)
+            record_change = None
+            retained_record_parent = None
+            earlier_action = repair_draft.action if repair_draft is not None else None
+            repaired_record = (proposal.continuation == 'revision' and isinstance(action, ObjectAction)
+                               and isinstance(earlier_action, ObjectAction)
+                               and earlier_action.tool == action.tool == 'record_measurements'
+                               and earlier_action.recordId != action.recordId)
+            if (isinstance(prior, ObjectAction) and isinstance(action, ObjectAction)
+                    and prior.tool == action.tool == 'record_measurements' and action.recordId
+                    and (action.recordId != prior.recordId or repaired_record)
+                    and (action.target == prior.target or action.target.reference == 'previous')):
+                record_evidence = [item for item in proposal.requirements if item.path == 'action.recordId']
+                evidence = tuple(item.quote for item in record_evidence
+                                 if item.role in ('target', 'filter') and item.source == 'current'
+                                 and supports_record_evidence(proposal, item, sources))
+                record_change = verified_record_replacement(message, action.recordId, prior.target.id, evidence)
+                if record_change is not None and record_change.keeps_experiment and base is last:
+                    retained_record_parent = resolve_reference(prior.target, current, previous)
+                if not evidence:
+                    errors.append('Cite the full replacement record ID in the current turn.')
+                    evidence_paths.add('action.recordId')
+                elif repaired_record and record_change is None:
+                    errors.append('The corrected record must match the requested record in the current turn.')
+
+            previous_display = base.plan.presentation if retained_record_parent is not None else None
+            if (parent_confirmed and pending.plan is None and proposal.continuation == 'clarification'
+                    and action.target.mode == 'id'):
+                proposal.presentation.columns = []
+                record_projection(proposal, message)
+                if not proposal.presentation.columns:
+                    record_projection(proposal, parent_confirmation.original_lookup)
+            else:
+                record_projection(proposal, question, previous=previous_display)
             if (proposal.action.tool in ('experiment_search', 'clarification') and proposal.continuation == 'new'
                     and len({(item.field, item.op, item.scope) for item in mentions}) > MAX_SEARCH_CONDITIONS):
                 request = DialogueAction(tool='clarification', missingSlot='condition', reason=text(language, 'conditions_limit'))
@@ -848,8 +861,11 @@ async def _propose(model, message, current, previous=None, *, language=None,
                     changed = bool((intent and intent.explicit_scope) or quoted_scope)
                     revised = revise_query(base, proposal, question, requested_fields, relationship_changed=changed,
                                            value_only=checked.verified_value_change,
-                                           record_projection_resolved=previous_display is not None)
+                                           record_projection_resolved=previous_display is not None,
+                                           replacement_record_id=record_change.record_id if record_change else None)
                     revised.plan.basis = proposal.basis
+                    if retained_record_parent is not None:
+                        return replace(revised, bound_target=retained_record_parent)
                     return revised
                 except ValueError as exc:
                     errors.append(str(exc))

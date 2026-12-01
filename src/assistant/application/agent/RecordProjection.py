@@ -28,14 +28,15 @@ _NEGATED_PROJECTION = re.compile(r"(?:不要|不用|无需|别|\b(?:never|do\s+n
 _SEPARATOR = re.compile(r'\s*(?:[,，、]\s*(?:and\b\s*)?|\band\b|和|以及|及)\s*', re.I)
 _ONLY_PROJECTION = re.compile(r'只|仅|\b(?:only|just)\b', re.I)
 _SOURCE_SUPPLEMENT = re.compile(
-    r'\s*(?:(?:请\s*)?(?:另|并)?附(?:上)?\s*(?:来源|来源链接)|'
+    r'\s*(?:(?:请\s*)?(?:另|并)?附(?:上)?\s*(?:来源(?:链接)?|出处)|'
     r'(?:please\s+)?(?:also\s+)?(?:attach|add)\s+(?:the\s+)?(?:source|source\s+links?))\s*', re.I,
 )
 _KEEP_RECORD_PRESENTATION = re.compile(
     r'(?:and\s+)?(?:please\s+)?(?:keep|retain|leave)\s+(?:the\s+)?'
     r'(?:(?:same|original|previous|existing)\s+(?:columns|fields|format)|format|those\s+fields)|'
     r'(?:(?:各|所有|原有(?:的)?|原来(?:的)?|原)\s*)?(?:列|字段|格式)(?:照旧|不变|仍保持不变)|'
-    r'(?:保留|沿用)(?:原(?:来|有)?(?:的)?|同样的)(?:列|字段|格式)',
+    r'(?:保留|沿用)(?:原(?:来|有)?(?:的)?|同样的)(?:列|字段|格式)|'
+    r'(?:请\s*)?按(?:照)?(?:原(?:来|有)?|刚才|上一轮)(?:的)?(?:列|字段|格式)(?:重查|重新查询)',
     re.I,
 )
 _MATCHED_EXPERIMENT_ROWS = re.compile(

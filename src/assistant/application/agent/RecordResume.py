@@ -114,6 +114,15 @@ _RECORD_EDIT_INTRO = re.compile(
     r'\s*(?:(?:I\s+)?(?:transposed|mistyped|misread|mixed\s+up)\s+(?:the\s+)?|'
     r'(?:correction|typo)\s+(?:to|in)\s+(?:the\s+)?)(?:row|record)\s+(?:number|ID)\s*:\s*', re.I,
 )
+_RECORD_CORRECTION_NOTE = re.compile(
+    r'(?:(?:I\s+have\s+)?(?:a|one)\s+)?(?:quick\s+)?correction'
+    r'(?:\s+to\s+(?:(?:my|the)\s+)?notes?)?\s*:\s*', re.I,
+)
+_RECORD_ID_ASSERTION = re.compile(
+    r'(?:it|that|this|(?:the\s+)?(?:row|record|entry)(?:\s+(?:ID|number))?'
+    r'(?:\s+(?:I|we)\s+(?:need|want|meant))?)\s+(?:is|was|should\s+be)\s*|'
+    r'(?:这|那|该)(?:一)?(?:条|行)\s*(?:记录)?(?:的)?(?:编号|号)?\s*(?:是|为)\s*', re.I,
+)
 _RECORD_EDIT = re.compile(
     r'\s*(?:(?:please|now|instead)\s+)*(?:use|read|switch\s+to|change\s+to|i\s+meant|'
     r'replace\s+(?:the\s+)?record\s+with)\s+(?:(?:the\s+)?record\s*(?:ID\s*)?)?|'
@@ -125,11 +134,11 @@ _RECORD_EDIT = re.compile(
     r'(?:改用|换成|更正为|纠正为|用|查阅|读取)\s*(?:记录(?:号|编号)?)?)\s*', re.I,
 )
 _SAME_RECORD_PARENT = re.compile(
-    r'\s*(?:在(?:同一|同个|刚才的)实验(?:里|中)?|'
-    r'(?:in|from|of)\s+(?:(?:the|that|this)\s+)?same\s+experiment(?:\s+instead)?)\s*', re.I,
+    r'\s*(?:在(?:同一(?:个)?|同个|刚才的)实验(?:里|中)?|'
+    r'\b(?:in|from|of)\s+(?:(?:the|that|this)\s+)?same\s+experiment\b(?:\s+instead)?)\s*', re.I,
 )
 _CONFIRMED_RECORD_PARENT = re.compile(
-    r'(?:it|that|this)\s+(?:was|is)\s+the\s+(?:correct|right)\s+experiment|'
+    r'实验(?:号|编号)?(?:没|没有)抄错|(?:it|that|this)\s+(?:was|is)\s+the\s+(?:correct|right)\s+experiment|'
     r'the\s+experiment\s+(?:was|is)\s+(?:correct|right)', re.I,
 )
 _PREVIOUS_RECORD_PARENT = re.compile(
@@ -151,6 +160,13 @@ _CANCEL_RECORD_EDIT = re.compile(
     r'(?:(?:actually|please)\s+)?(?:never\s+mind|cancel\b|(?:do\s+not|don[’\x27]t)\s+(?:use|read)\b)|'
     r'(?:其实|那就)?(?:算了|取消|不要查|别查|不用查)', re.I,
 )
+_CHANGED_RECORD_SCOPE = re.compile(r'(?:当前|本)页(?:面)?|\b(?:this|current)\s+page\b', re.I)
+_RETURN_CORRECTED_RECORD = re.compile(
+    r'(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?'
+    r'(?:show(?:\s+me)?|give\s+me|return|display)\s+'
+    r'(?:(?:that|this|the\s+corrected)\s+(?:row|entry|record)|it)'
+    r'(?:\s+with\s+(?:the\s+)?(?:same|original)\s+(?:columns|fields))?', re.I,
+)
 _PARENT_NOTE = re.compile(
     r'(?:我(?:们)?\s*)?(?:手[上头]\s*)?(?:(?:有|知道|记得)\s*)?'
     r'(?:父|所属)?实验(?:的)?(?:完整\s*)?(?:编号|ID|全称|标题|名称)\s*'
@@ -167,7 +183,7 @@ _PARENT_NOTE = re.compile(
 _RECORD_TASK_SENTENCE = re.compile(r'[。；;！？!?\n]|\.(?=\s|$)')
 _RECORD_TASK_CLAUSE = re.compile(r'[,，]|\band\s+(?=(?:also\s+)?(?:give|list|check|look\s+up|read)\b)', re.I)
 _RECORD_LOOKUP_HEAD = re.compile(
-    r'(?:(?:请|帮我|请帮我|我想|我要|想|要|能否)\s*)?(?:查(?:看|询)?|检查|核对|核实|看|读(?:取|出)?|给我)?\s*'
+    r'(?:(?:请|帮我|请帮我|我想|我要|想|要|能否|我?需要)\s*)?(?:查(?:看|询)?|检查|核对|核实|看|读(?:取|出)?|给我|引用)?\s*'
     r'(?:(?:在)?(?:数据)?库里(?:的)?\s*)?(?:(?:该|这(?:一)?|那(?:一)?)(?:条|行)?\s*)?'
     r'(?:原(?:始)?|测量)?(?:记录(?:号|编号)?|行号|数据行)?\s*[:：#]?\s*|'
     r'(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?'
@@ -182,9 +198,14 @@ _ASK_MEASUREMENT_NAME = re.compile(
     r'(?:记(?:载)?|测(?:量)?)(?:了|的)?(?:是)?(?:什么|哪(?:个|项)(?:测量|指标))|(?:measure|record|report)', re.I,
 )
 _PARENT_CHOICE_LABEL = r'(?:所属|父)?实验(?:\s*(?:编号|号|ID))?|(?:(?:parent|owning)\s+)?experiments?(?:\s+(?:IDs?|numbers?))?'
+_PARENT_PAIR_HEADER = re.compile(
+    r'(?:(?:我(?:的)?)?(?:笔记|手记)(?:上|里|中)\s*)?(?:有\s*)?(?:两|二|[2２])\s*个\s*(?:可能的|候选的?)\s*'
+    rf'(?:{_PARENT_CHOICE_LABEL})', re.I,
+)
 _PARENT_CHOICE_PAIR = re.compile(
-    rf'(?:(?:可能的|候选的?)\s*|(?:the\s+)?possible\s+)?(?:{_PARENT_CHOICE_LABEL})'
-    r'\s*(?:可能是|可以是|(?:are|could\s+be)\s+)?\s*[:：]?\s*(?P<first>[0-9０-９]{1,20})'
+    rf'(?:(?:(?:可能的|候选的?)\s*|(?:the\s+)?possible\s+)?(?:{_PARENT_CHOICE_LABEL})'
+    rf'\s*(?:可能是|可以是|(?:are|could\s+be)\s+)?|{_PARENT_PAIR_HEADER.pattern}\s*[,，]?\s*分别(?:是|为))'
+    r'\s*[:：]?\s*(?P<first>[0-9０-９]{1,20})'
     rf'\s*(?:与|和|或(?:者)?|\b(?:and|or)\b)\s*(?:(?:{_PARENT_CHOICE_LABEL})\s*)?'
     r'(?P<second>[0-9０-９]{1,20})(?:\s*的(?:笔记|手记)(?:夹|混|放)(?:在)?一起|\s+have\s+mixed\s+notes)?',
     re.I,
@@ -196,6 +217,7 @@ _PAIR_RECORD_ORIGIN = re.compile(
 )
 _PARENT_CHOICE_FIRST = re.compile(
     r'(?:能(?:否|不能)?|可(?:否|以))?(?:请)?(?:先)?让我(?:先)?(?:确认|选择)(?:哪(?:一)?个)?(?:所属|父)?实验|'
+    r'(?:请\s*)?等(?:待)?我(?:先)?(?:确认|核定|选择)哪(?:一)?个(?:(?:所属|父)?实验)?(?:再|才)查(?:看|询)?|'
     r'(?:please\s+)?(?:first\s+)?let\s+me\s+(?:first\s+)?(?:confirm|choose)\s+'
     r'(?:(?:which|the)\s+)?(?:(?:parent|owning)\s+)?experiment(?:\s+first)?', re.I,
 )
@@ -203,39 +225,108 @@ _PARENT_CHOICE_ASSERTION = re.compile(
     r'(?:我)?(?:确认|确定)?(?:选择?|取|用|是|为)\s*|'
     r"(?:(?:I\s+(?:will\s+)?|I['’]ll\s+)?(?:choose|pick|select|use))\s+", re.I,
 )
+_PARENT_CHOICE_ORDER = re.compile(
+    r'(?P<select>(?:我)?(?:选(?:择)?|取|用)\s*)?'
+    r'(?:(?P<first>前面?那(?:一)?个|第\s*[一1１]\s*[个项])|后面?那(?:一)?个|第\s*[二2２]\s*[个项])'
+    r'\s*(?:实验)?(?:编号|号|ID)?(?P<assignment>\s*(?:是|为))?', re.I,
+)
+_PARENT_CHOICE_SELECTED = re.compile(r'(?:我)?(?:选(?:择)?|取|用)\s*(?:这|那)(?:一)?[个项]')
+_PARENT_CHOICE_RESTATEMENT = re.compile(r'(?:也就是|即(?:为)?)\s*')
 _PARENT_CHOICE_NOTE = re.compile(
     r'(?:我)?(?:刚(?:刚|才)?|已经)?(?:核对|核查|对|查|确认)(?:过|了)?'
     r'(?:纸上|笔记上|手记上)(?:的)?(?:实验)?(?:编号|号)|'
+    r'(?:我)?(?:刚(?:刚|才)?|已经)?核定(?:好)?了|'
     r'(?:I\s+(?:just\s+)?)(?:checked|verified)\s+(?:the|my)\s+(?:(?:paper|written)\s+)?notes',
     re.I,
 )
 
 
-def _record_clauses(wording: str, masked: str) -> list[str]:
-    ends = [0, *(match.end() for match in _CLAUSE_END.finditer(masked)), len(wording)]
-    return [wording[start:end].strip(' ，,。；;！？!?\n.') for start, end in zip(ends, ends[1:])]
+def _record_clauses(wording: str, masked: str) -> list[tuple[str, str]]:
+    clauses = []
+    start = 0
+    for boundary in _CLAUSE_END.finditer(masked):
+        clauses.append((wording[start:boundary.start()].strip(), boundary[0]))
+        start = boundary.end()
+    clauses.append((wording[start:].strip(), ''))
+    return clauses
 
 
-def record_replacement_matches(question: str, identity: str, experiment_id: str | None,
-                               evidence: tuple[str, ...], *, require_same_parent: bool = False) -> bool:
-    """Verify an affirmative replacement of the record in a successful lookup."""
+def _record_operand(clause: str, identity: str) -> re.Match[str] | None:
+    return re.search(r'(?<![A-Za-z0-9_.|+/-])' + re.escape(identity) + r'(?![A-Za-z0-9_.|+/-])', clause)
+
+
+@dataclass(frozen=True)
+class RecordReplacement:
+    record_id: str
+    keeps_experiment: bool
+
+
+def verified_record_replacement(question: str, identity: str, experiment_id: str | None,
+                                evidence: tuple[str, ...]) -> RecordReplacement | None:
+    """Verify the replacement record and, when explicit, its retained experiment."""
     question = without_format_examples(question)
     masked = QUOTED_NAME.sub(lambda match: ' ' * len(match[0]), question)
-    if re.search(r'或者?|可能|也许|\b(?:or|maybe|perhaps)\b', masked, re.I):
-        return False
+    if (not evidence or re.search(r'或者?|可能|也许|\b(?:or|maybe|perhaps)\b', masked, re.I)
+            or _CANCEL_RECORD_EDIT.search(masked) or _has_other_record_requirements(question)):
+        return None
     clauses = _record_clauses(question, masked)
-    previous_parent = {i for i, clause in enumerate(clauses) if _PREVIOUS_RECORD_PARENT.fullmatch(clause)}
+    scope = explicit_context_scope(question)
+    if scope == 'page' or _CHANGED_RECORD_SCOPE.search(masked):
+        return None
+    parent_notes = {index for index, (clause, _) in enumerate(clauses)
+                    if (_PREVIOUS_RECORD_PARENT.fullmatch(clause) or _CONFIRMED_RECORD_PARENT.fullmatch(clause)
+                        or _SAME_RECORD_PARENT.fullmatch(clause))}
+    if parent_notes or scope == 'previous' or _SAME_RECORD_PARENT.search(masked):
+        if (_UNCERTAIN.search(masked) or _EXCLUDED.search(masked) or has_named_target(question)
+                or any(ref.type != 'experiment' or ref.id != experiment_id for ref, _ in numbered_mentions(question))
+                or not single_record_reference(question, identity, experiment_id, evidence)):
+            return None
+        records = [(index, match) for index, (clause, _) in enumerate(clauses)
+                   if (match := _record_operand(clause, identity))]
+        if len(records) != 1:
+            return None
+        record_index, record = records[0]
+        clause, ending = clauses[record_index]
+        lead = _SAME_RECORD_PARENT.sub(' ', clause[:record.start()].rstrip('「『“"《‘'), count=1).lstrip()
+        intro = _RECORD_EDIT_INTRO.match(lead) or _RECORD_CORRECTION_NOTE.match(lead)
+        if intro:
+            lead = lead[intro.end():]
+        tail = clause[record.end():].lstrip(' \t」』”"》’')
+        if (ending in ('?', '？')
+                or not (_RECORD_EDIT.fullmatch(lead) or _RECORD_LOOKUP_HEAD.fullmatch(lead)
+                        or _RECORD_ID_ASSERTION.fullmatch(lead))
+                or not (_SAME_RECORD_PARENT.fullmatch(tail) or only_record_projection(tail))):
+            return None
+        for index, (other, end) in enumerate(clauses):
+            if index == record_index:
+                continue
+            if index in parent_notes:
+                if end in ('?', '？'):
+                    return None
+            elif not (keeps_record_presentation(other) or _CORRECTION_ASIDE.fullmatch(other)
+                      or _RETURN_CORRECTED_RECORD.fullmatch(other) or only_record_projection(other)):
+                return None
+        return RecordReplacement(identity, True)
+
+    # Without an explicit parent assertion, keep the same record-edit
+    # syntax but let the caller resolve the experiment scope independently.
     edits = []
-    for index, clause in enumerate(clauses):
-        if index in previous_parent:
-            continue
+    for index, (clause, _) in enumerate(clauses):
         intro = _RECORD_EDIT_INTRO.match(clause)
         if edit := _RECORD_EDIT.match(clause, intro.end() if intro else 0):
             edits.append((index, edit, intro is not None))
     if len(edits) != 1:
-        return False
+        return None
     index, edit, introduced = edits[0]
-    clause = clauses[index]
+    clause, ending = clauses[index]
+    if ending in ('?', '？'):
+        return None
+    if (introduced or edit['assignment'] is not None) and (
+        any(previous for previous, _ in clauses[:index])
+        or any(not (keeps_record_presentation(following) or only_record_projection(following))
+               for following, _ in clauses[index + 1:])
+    ):
+        return None
     quoted = QUOTED_NAME.match(clause, edit.end())
     if quoted:
         matches = quoted[0][1:-1] == identity
@@ -243,28 +334,10 @@ def record_replacement_matches(question: str, identity: str, experiment_id: str 
     else:
         matches = clause.startswith(identity, edit.end())
         tail = clause[edit.end() + len(identity):]
-    if previous_parent or explicit_context_scope(question) == 'previous':
-        same_parent = _SAME_RECORD_PARENT.fullmatch(tail) or (len(previous_parent) == 1 and not tail.strip())
-        return bool(matches and same_parent and '?' not in masked and '？' not in masked
-                    and all(i == index or i in previous_parent or keeps_record_presentation(other)
-                            or _CORRECTION_ASIDE.fullmatch(other) or only_record_projection(other)
-                            for i, other in enumerate(clauses))
-                    and single_record_reference(question, identity, experiment_id, evidence))
-    confirmed_parent = any(_CONFIRMED_RECORD_PARENT.fullmatch(previous) for previous in clauses[:index])
-    if (introduced or edit['assignment'] is not None) and (
-        '?' in masked or '？' in masked
-        or any(previous and not _CONFIRMED_RECORD_PARENT.fullmatch(previous) for previous in clauses[:index])
-        or any(not (keeps_record_presentation(following) or only_record_projection(following))
-               for following in clauses[index + 1:])
-    ):
-        return False
-    if any(_ADDITIONAL_RECORD.match(clause) or _CANCEL_RECORD_EDIT.match(clause)
-           or _RECORD_ADDITIONAL_LOOKUP.search(QUOTED_NAME.sub(' ', clause)) for clause in clauses[index + 1:]):
-        return False
-    valid_parent = (_SAME_RECORD_PARENT.fullmatch(tail)
-                    or ((not require_same_parent or confirmed_parent) and not tail.strip()))
-    return bool(matches and valid_parent
-                and record_reference_matches(question, identity, experiment_id, evidence))
+    if (not matches or tail.strip() or any(_ADDITIONAL_RECORD.match(other) for other, _ in clauses[index + 1:])
+            or not record_reference_matches(question, identity, experiment_id, evidence)):
+        return None
+    return RecordReplacement(identity, False)
 
 
 def _has_other_record_requirements(question: str) -> bool:
@@ -274,7 +347,7 @@ def _has_other_record_requirements(question: str) -> bool:
 
 
 def _covered_record_lookup(clause: str, record_id: str, columns: list[str]) -> bool:
-    operand = re.search(r'(?<![A-Za-z0-9_.|+/-])' + re.escape(record_id) + r'(?![A-Za-z0-9_.|+/-])', clause)
+    operand = _record_operand(clause, record_id)
     if operand is None:
         return False
     lead = clause[:operand.start()].rstrip(' \t「『“"《‘')
@@ -339,20 +412,29 @@ def awaits_record_parent(plan: QueryPlan, question: str) -> bool:
             and explicit_context_scope(question) is None and _complete_record_task(plan, question, None))
 
 
-def _record_parent_choices(question: str) -> tuple[set[str], str] | None:
-    """Extract a declared pair and retain only whole, checked context clauses."""
+def _record_parent_choices(question: str) -> tuple[tuple[str, ...], str] | None:
+    """Extract a declared pair in the user's order and retain the original lookup."""
     wording = without_format_examples(question)
     masked = QUOTED_NAME.sub(lambda match: ' ' * len(match[0]), wording)
-    choices: set[str] | None = None
+    choices: tuple[str, ...] | None = None
     remaining = []
     origins = []
     confirm_first = False
-    for clause in _record_clauses(wording, masked):
+    clauses = iter(_record_clauses(wording, masked))
+    for clause, ending in clauses:
+        header = _PARENT_PAIR_HEADER.fullmatch(clause)
+        if header:
+            if ending in ('?', '？'):
+                return (), ''
+            enumeration, ending = next(clauses, ('', ''))
+            clause = clause + '，' + enumeration
         pair = _PARENT_CHOICE_PAIR.fullmatch(clause)
         if pair:
-            if choices is not None:
-                return choices, ''
-            choices = {number.translate(ID_WIDTH).lstrip('0') for number in pair.groups()}
+            if choices is not None or ending in ('?', '？'):
+                return (), ''
+            choices = tuple(number.translate(ID_WIDTH).lstrip('0') for number in pair.groups())
+        elif header:
+            return (), ''
         elif _PARENT_CHOICE_FIRST.fullmatch(clause):
             confirm_first = True
         elif origin := _PAIR_RECORD_ORIGIN.fullmatch(clause):
@@ -361,7 +443,7 @@ def _record_parent_choices(question: str) -> tuple[set[str], str] | None:
             remaining.append(clause)
     if choices is None:
         return None
-    if len(choices) != 2 or '' in choices:
+    if len(set(choices)) != 2 or '' in choices:
         return choices, ''
     if origins and (len(origins) != 1 or not confirm_first
                     or not any(only_record_projection(clause) for clause in remaining)):
@@ -369,7 +451,7 @@ def _record_parent_choices(question: str) -> tuple[set[str], str] | None:
     return choices, '\n'.join(origins + remaining)
 
 
-def _confirm_parent_choice(plan: QueryPlan, choices: set[str], original: str, message: str) -> bool:
+def _confirm_parent_choice(plan: QueryPlan, choices: tuple[str, ...], original: str, message: str) -> bool:
     target = plan.action.target
     if target.id not in choices or not original:
         return False
@@ -378,7 +460,7 @@ def _confirm_parent_choice(plan: QueryPlan, choices: set[str], original: str, me
     if standalone_target(message, target):
         quotes = [message.strip()]
     return (any(_confirmed_target(ExperimentReply(decision='supply', experimentId=target.id, quote=quote),
-                                  message, paired=True) == target for quote in quotes if quote)
+                                  message, choices=choices) == target for quote in quotes if quote)
             and _complete_record_task(plan, original, target.id))
 
 
@@ -450,7 +532,7 @@ def literal_experiment_title(message: str) -> str | None:
     return name
 
 
-def _confirmed_target(reply: ExperimentReply, message: str, *, paired: bool = False) -> Target | None:
+def _confirmed_target(reply: ExperimentReply, message: str, *, choices: tuple[str, ...] = ()) -> Target | None:
     wording = without_format_examples(message).strip()
     quote = reply.quote
     if quote not in wording:
@@ -468,6 +550,8 @@ def _confirmed_target(reply: ExperimentReply, message: str, *, paired: bool = Fa
     target = (Target(type='experiment', mode='id', id=literal) if reply.experimentId else
               Target(type='experiment', mode='name', value=literal))
     confirmed = False
+    stated_by_order = False
+    selected_by_order = False
     boundaries = QUOTED_NAME.sub(lambda m: ' ' * len(m[0]), wording)
     if '?' in boundaries or '？' in boundaries:
         return None
@@ -489,6 +573,28 @@ def _confirmed_target(reply: ExperimentReply, message: str, *, paired: bool = Fa
             if value or not excluded or mentions != excluded:
                 return None
             continue
+        prefix = clause[:value.start()].strip(' 「『“"《') if value else clause
+        suffix = clause[value.end():].strip(' 」』”"》') if value else ''
+        suffixes = ('', '那个', '这个', '号') if reply.experimentId else ('', '那个', '这个')
+        if choices and (position := _PARENT_CHOICE_ORDER.fullmatch(prefix)):
+            if (choices[0 if position['first'] else 1] != reply.experimentId
+                    or (mentions and mentions != {reply.experimentId})
+                    or (value and (suffix not in suffixes or not (position['select'] or position['assignment'])))
+                    or (not value and (not position['select'] or position['assignment']))):
+                return None
+            stated_by_order |= value is not None
+            selected_by_order |= position['select'] is not None
+            continue
+        if choices and _PARENT_CHOICE_SELECTED.fullmatch(clause):
+            if not stated_by_order:
+                return None
+            selected_by_order = True
+            continue
+        if choices and selected_by_order and (restatement := _PARENT_CHOICE_RESTATEMENT.match(clause)):
+            if not standalone_target(clause[restatement.end():], target):
+                return None
+            stated_by_order = True
+            continue
         if mentions:
             if mentions != {reply.experimentId}:
                 return None
@@ -497,7 +603,7 @@ def _confirmed_target(reply: ExperimentReply, message: str, *, paired: bool = Fa
             assertion = re.sub(r'^(?:但是|但|不过|but\b)\s*', '', clause, flags=re.I)
             assertion = _CONFIRM_CONCLUSION.sub('', assertion)
             prefix = _CONFIRM_ID.match(assertion) or _AFFIRMATION.match(assertion)
-            if prefix is None and paired:
+            if prefix is None and choices:
                 prefix = _PARENT_CHOICE_ASSERTION.match(assertion)
             if prefix:
                 assertion = assertion[prefix.end():]
@@ -506,19 +612,16 @@ def _confirmed_target(reply: ExperimentReply, message: str, *, paired: bool = Fa
             else:
                 return None
         elif value:
-            prefix = clause[:value.start()].strip(' 「『“"《')
-            suffix = clause[value.end():].strip(' 」』”"》')
             standalone = wording.strip(' 。.!！?？「」『』“”"《》') == clause.strip(' 「」『』“”"《》') and not prefix
             typed_name = not reply.experimentId and _EXPERIMENT_NAME.fullmatch(_RECORD_ORIGIN.sub('', prefix, count=1))
-            choice = paired and reply.experimentId and _PARENT_CHOICE_ASSERTION.fullmatch(prefix)
-            suffixes = ('', '那个', '这个', '号') if reply.experimentId else ('', '那个', '这个')
+            choice = choices and reply.experimentId and _PARENT_CHOICE_ASSERTION.fullmatch(prefix)
             if (standalone or typed_name or choice or (_AFFIRMATION.fullmatch(prefix) and not _OTHER_SLOT.search(wording)
                                             and not _RECORD_LABEL.search(clause))) and suffix in suffixes:
                 confirmed = True
             else:
                 return None
         elif clause and not (_VERIFICATION_ASIDE.fullmatch(clause) or _CONTINUE_LOOKUP.fullmatch(clause)
-                             or (paired and (_PARENT_CHOICE_NOTE.fullmatch(clause) or only_record_projection(clause)))):
+                             or (choices and (_PARENT_CHOICE_NOTE.fullmatch(clause) or only_record_projection(clause)))):
             # A second substantive clause must be accounted for as a record
             # correction. Its new value and evidence are validated before execution.
             correction = reply.recordId and (
@@ -527,7 +630,7 @@ def _confirmed_target(reply: ExperimentReply, message: str, *, paired: bool = Fa
                     and (clause in reply.recordQuote or reply.recordQuote in clause)))
             if not correction:
                 return None
-    return target if confirmed else None
+    return target if confirmed or (stated_by_order and selected_by_order) else None
 
 
 def retain_record_correction(pending: PendingClarification, proposal: QueryPlan, question: str) -> PendingClarification:

@@ -29,7 +29,7 @@ class ActionCorrection(Correction):
     reconstructedAction: Action
 
 
-def _supports_record_evidence(draft: QueryPlan, item: Requirement, sources: dict[str, str]) -> bool:
+def supports_record_evidence(draft: QueryPlan, item: Requirement, sources: dict[str, str]) -> bool:
     if not isinstance(draft.action, ObjectAction) or not draft.action.recordId or not item.quote:
         return False
     identity = re.compile(r'(?<![\w./+|\-])' + re.escape(draft.action.recordId) + r'(?![\w/+|\-]|\.\w)', re.ASCII)
@@ -159,11 +159,13 @@ def merge_correction(draft: QueryPlan, correction: Correction, allowed: set[str]
     for requirement in correction.evidence:
         path = requirement.path
         can_change_parameter = any(path == p or path.startswith((p + '.', p + '[')) for p in allowed)
-        original = [item for item in draft.requirements if item.path == path]
-        evidence_only = path in evidence_paths and len(original) == 1 and original[0].role == requirement.role
+        record_roles = {item.role for item in draft.requirements
+                        if item.path == path and item.role in ('target', 'filter')}
+        evidence_only = (path == 'action.recordId' and path in evidence_paths
+                         and requirement.role in (record_roles or {'target', 'filter'}))
         if path in seen_evidence or not (can_change_parameter or evidence_only):
             raise ValueError('The evidence addresses a locked field.')
-        if evidence_only and not can_change_parameter and not _supports_record_evidence(draft, requirement, sources):
+        if evidence_only and not can_change_parameter and not supports_record_evidence(draft, requirement, sources):
             raise ValueError('The evidence must support the unchanged record identity.')
         seen_evidence.add(path)
         plan.requirements = [r for r in plan.requirements if r.path != requirement.path]
