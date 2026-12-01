@@ -321,6 +321,66 @@ def test_answering_the_parent_question_executes_the_saved_record_query():
     assert [s['sourceId'] for s in answer['sources']] == ['experiment:77']
 
 
+@pytest.mark.parametrize('diagnostic,parent_note,extra,can_resume', [
+    ('Experiment identity not provided', 'I know which experiment to fill in if the record number alone is insufficient.', '', True),
+    ('Owning experiment still unknown', 'I can supply the parent experiment later.', '', True),
+    ('Experiment identity not provided', 'I know which experiment to fill in if the record number alone is insufficient.',
+     'Compare to record 7_1 as well.', False),
+    ('Experiment identity not provided', 'I can supply the parent experiment later.', 'Use experiment 99.', False),
+    ('experiment missing; action.recordId also missing', 'I can supply the parent experiment later.', '', False),
+    ('presentation.columns', 'I can supply the parent experiment later.', '', False),
+], ids=['live-proposal', 'same-missing-slot', 'extra-record', 'explicit-experiment', 'additional-slot', 'different-slot'])
+def test_verified_record_can_wait_for_one_parent_without_interpreting_model_prose(
+        diagnostic, parent_note, extra, can_resume):
+    question = f'Could you cite record 5_1 with its measurement name, value and unit? {parent_note} {extra}'.strip()
+    reply = 'Parent experiment ID: 189.'
+    draft = {
+        'action': {'tool': 'record_measurements', 'recordId': '5_1',
+                   'target': {'mode': 'reference', 'reference': 'demonstrative', 'type': 'experiment'}},
+        'presentation': {'columns': ['measurementName', 'value', 'unit'], 'includeSources': True},
+        'requirements': [
+            {'quote': 'record 5_1', 'role': 'target', 'path': 'action.recordId', 'source': 'current'},
+            {'quote': 'measurement name, value and unit', 'role': 'presentation',
+             'path': 'presentation.columns', 'source': 'current'},
+        ],
+        'unresolvedRequirements': [diagnostic],
+    }
+    reads = []
+
+    def supply_experiment(payload):
+        assert payload['missingExperiment']['recordId'] == '5_1'
+        return {'decision': 'supply', 'experimentId': '189', 'quote': 'Parent experiment ID: 189'}
+
+    def catalog(request):
+        path = request.url.path
+        if path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(path)
+        assert path == '/api/experiment/detail/189'
+        return httpx.Response(200, json={'ID': 189, 'name': 'Run 189', 'records': [
+            {'ID': '5_10', 'name': 'Other reading', 'value': 42, 'unit': 'AU'},
+            {'ID': '5_1', 'name': 'Measured response', 'value': 0, 'unit': ''},
+        ]})
+
+    with scenario_client({question: [draft, {'changes': [], 'unresolvedRequirements': [diagnostic]}],
+                          reply: supply_experiment}, catalog) as client:
+        client.get('/assistant/capabilities')
+        page = {'type': 'experiment', 'id': '99'}
+        if not can_resume:
+            expect_plan_unverified(client, 'record-needs-review', question, pageObject=page)
+            assert reads == []
+            return
+        waiting = ask(client, 'identify-the-parent', question, pageObject=page)
+        assert waiting['status'] == 'clarification' and reads == []
+        answer = ask(client, 'resume-the-saved-record', reply, waiting, pageObject=page)
+
+    assert reads == ['/api/experiment/detail/189']
+    assert answer['display']['columns'] == ['measurementName', 'value', 'unit']
+    assert [(f['recordId'], f['measureName'], f['value'], f['unit']) for f in answer['facts']] == [
+        ('5_1', 'Measured response', 0, '')]
+    assert [source['sourceId'] for source in answer['sources']] == ['experiment:189']
+
+
 @pytest.mark.parametrize('extra,other_missing,annotation,can_resume', [
     ('', False, None, True),
     ('', False, 'action.target: 实验全称未提供', True),

@@ -10,8 +10,8 @@ from assistant.application.Conversation import PendingClarification
 from assistant.application.Query import ObjectAction, PlannedQuery, PlanUnverified, QueryPlan, QueryValue, Requirement, Target
 from assistant.application.agent.ConditionFields import condition_mentions
 from assistant.application.agent.QueryIntent import (
-    ID_WIDTH, QUOTED_NAME, excluded_object_mentions, numbered_mentions, record_reference_matches, single_record_reference,
-    standalone_target, without_format_examples,
+    ID_WIDTH, QUOTED_NAME, excluded_object_mentions, explicit_context_scope, has_named_target, numbered_mentions,
+    record_reference_matches, single_record_reference, standalone_target, without_format_examples,
 )
 from assistant.application.agent.RecordProjection import only_record_projection
 from assistant.application.agent.Validation import validate_plan
@@ -107,15 +107,8 @@ _ORIGINAL_RECORD_RESTRICTION = re.compile(
     r'仅当|只在|前提|筛选|宿主(?:是|为)|'
     r'\b(?:only\s+if|provided\s+that|subject\s+to|criterion|filter(?:s|ed)?|host\s+(?:is|must|label))\b', re.I,
 )
-_MISSING_PARENT = re.compile(
-    r'action\.target(?:\.(?:id|value))?(?:[ \t]*[:：](?P<reason>[^\r\n]+))?|'
-    r'(?:(?:所属|父)实验(?:的)?(?:编号|名称|全称)?|实验(?:的)?(?:编号|名称|全称))\s*'
-    r'(?:还没|尚未|未)\s*(?:给出?|提供|指定|抄过来)(?:\s*[（(]用于定位(?:记录)?所属实验[）)])?|'
-    r'(?:(?:parent|owning|source)\s+)?experiment(?:\s+(?:ID|name|title))?\s+'
-    r'(?:(?:is\s+)?missing|(?:was\s+)?not\s+(?:given|provided|specified))',
-    re.I,
-)
-_DECLARED_SLOT = re.compile(r'(?<![A-Za-z0-9_.])(?:action|presentation)(?:\.[A-Za-z_]\w*|\[\d+\])+[ \t]*[:：]', re.I)
+_DECLARED_SLOT = re.compile(r'(?<![A-Za-z0-9_.])(?:action|presentation)(?:\.[A-Za-z_]\w*|\[\d+\])+', re.I)
+_PARENT_SLOTS = frozenset(('action.target', 'action.target.id', 'action.target.value'))
 _KEEP_RECORD_PRESENTATION = re.compile(
     r'(?:please\s+)?(?:keep|retain|leave)\s+(?:the\s+)?(?:(?:same|original|previous)\s+(?:columns|fields|format)|format)',
     re.I,
@@ -161,7 +154,11 @@ _PARENT_NOTE = re.compile(
     r'(?:[,，]\s*)?(?:但(?:是)?\s*)?(?:我(?:们)?\s*)?'
     r'(?:(?:还没|尚未|未)\s*(?:抄过来|找到|给出?|提供)|(?:稍后|之后|下一轮)\s*(?:再)?(?:给出?|发给你|提供|补充))|'
     r'(?:I|we)\s+(?:(?:still\s+)?need\s+to|will)\s+(?:supply|provide|find|look\s+up)\s+'
-    r'(?:the|its)\s+(?:(?:parent|owning)\s+)?experiment\s+(?:ID|name|title)(?:\s+later)?',
+    r'(?:the|its)\s+(?:(?:parent|owning)\s+)?experiment\s+(?:ID|name|title)(?:\s+later)?|'
+    r'(?:I|we)\s+(?:can|will)\s+(?:supply|provide|specify)\s+(?:the|its)\s+'
+    r'(?:(?:parent|owning)\s+)?experiment(?:\s+(?:ID|name|title))?\s+(?:later|next|afterwards)|'
+    r'(?:I|we)\s+know\s+which\s+experiment\s+to\s+(?:fill\s+in|specify|provide)'
+    r'(?:\s+if\s+(?:the\s+)?record\s+(?:ID|number)\s+alone\s+is\s+(?:not\s+enough|insufficient))?',
     re.I,
 )
 _RECORD_TASK_SENTENCE = re.compile(r'[。；;！？!?\n]|\.(?=\s|$)')
@@ -262,7 +259,10 @@ def _complete_record_task(plan: QueryPlan, question: str, experiment_id: str | N
     for sentence_end in [match.start() for match in _RECORD_TASK_SENTENCE.finditer(plain)] + [len(plain)]:
         sentence = plain[start:sentence_end].strip()
         sentence_text = wording[start:sentence_end].strip()
-        if sentence and not (_PARENT_NOTE.fullmatch(sentence) or only_record_projection(sentence_text, columns=columns)):
+        if (record_reference_matches(sentence_text, record_id, experiment_id, evidence)
+                and _covered_record_lookup(sentence_text, record_id, columns)):
+            lookup = True
+        elif sentence and not (_PARENT_NOTE.fullmatch(sentence) or only_record_projection(sentence_text, columns=columns)):
             clauses = [(match.start(), match.end()) for match in _RECORD_TASK_CLAUSE.finditer(plain, start, sentence_end)]
             for end, next_start in clauses + [(sentence_end, sentence_end)]:
                 clause = wording[start:end].strip()
@@ -287,9 +287,11 @@ def awaits_record_parent(plan: QueryPlan, question: str) -> bool:
     marker = plan.unresolvedRequirements[0].strip()
     if len(marker.splitlines()) != 1:
         return False
-    declaration = _MISSING_PARENT.fullmatch(marker)
-    return bool(declaration and not _DECLARED_SLOT.search(declaration['reason'] or '')
-                and _complete_record_task(plan, question, None))
+    # The record and its requested output come from the user's question.
+    # The model's explanation can flag another missing parameter, but does not establish this one.
+    declared = {path.casefold() for path in _DECLARED_SLOT.findall(marker)}
+    return (declared <= _PARENT_SLOTS and not numbered_mentions(question) and not has_named_target(question)
+            and explicit_context_scope(question) is None and _complete_record_task(plan, question, None))
 
 
 def confirmed_record_parent(plan: QueryPlan, pending: PendingClarification, message: str) -> bool | None:
