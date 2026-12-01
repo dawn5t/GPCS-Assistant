@@ -70,8 +70,12 @@ _AFFIRMATION = re.compile(r"\s*(?:(?:它|这个|那个|编号|名称|名字|(?:�
                           r"(?:it(?:'s| is)|that(?:'s| is)|(?:the )?(?:name|ID) is|(?:the )?experiment (?:named|called)))", re.I)
 _EXPERIMENT_NAME = re.compile(
     r'(?:完整\s*)?(?:父|所属)?实验(?:(?:的)?(?:完整\s*)?(?:名称|标题|名))?(?:是|为|叫)?|'
-    r'(?:(?:its|the|this|that)\s+)?(?:parent\s+)?experiment(?:\s+(?:(?:is\s+)?(?:named|called)|name\s+is))?|'
+    r'(?:(?:its|the|this|that|an?)\s+)?(?:parent\s+)?experiment(?:\s+(?:(?:is\s+)?(?:named|called)|name\s+is))?|'
     r'(?:the\s+)?(?:(?:full|complete|exact)\s+)?(?:parent\s+)?experiment\s+(?:title|name)\s+is', re.I)
+_RECORD_ORIGIN = re.compile(
+    r'^(?:it|(?:this|that|the)\s+(?:measurement\s+)?record)\s+'
+    r'(?:belongs?\s+to|(?:comes?|came|is)\s+from|(?:was|is)\s+(?:recorded|measured)\s+in)\s+', re.I,
+)
 _OTHER_SLOT = re.compile(r'样本|元件|温度|浓度|\b(?:sample|part|temperature|concentration)\b', re.I)
 _RECORD_LABEL = re.compile(r'记录|\brecord\b', re.I)
 _CORRECTION_ASIDE = re.compile(
@@ -138,6 +142,8 @@ def _confirmed_target(reply: ExperimentReply, message: str) -> Target | None:
               Target(type='experiment', mode='name', value=literal))
     confirmed = False
     boundaries = QUOTED_NAME.sub(lambda m: ' ' * len(m[0]), wording)
+    if '?' in boundaries or '？' in boundaries:
+        return None
     start = 0
     for end in [m.start() for m in _CLAUSE_END.finditer(boundaries)] + [len(wording)]:
         clause = wording[start:end].strip()
@@ -170,7 +176,7 @@ def _confirmed_target(reply: ExperimentReply, message: str) -> Target | None:
             prefix = clause[:value.start()].strip(' 「『“"')
             suffix = clause[value.end():].strip(' 」』”"')
             standalone = wording.strip(' 。.!！?？「」『』“”"') == clause.strip(' 「」『』“”"') and not prefix
-            typed_name = not reply.experimentId and _EXPERIMENT_NAME.fullmatch(prefix)
+            typed_name = not reply.experimentId and _EXPERIMENT_NAME.fullmatch(_RECORD_ORIGIN.sub('', prefix, count=1))
             suffixes = ('', '那个', '这个', '号') if reply.experimentId else ('', '那个', '这个')
             if (standalone or typed_name or (_AFFIRMATION.fullmatch(prefix) and not _OTHER_SLOT.search(wording)
                                             and not _RECORD_LABEL.search(clause))) and suffix in suffixes:
@@ -307,8 +313,13 @@ async def resume_record(model, message: str, pending: PendingClarification) -> P
             return pending
         if not updated_record:
             # An identified experiment cannot authorize dropping a change to the record in another clause.
-            record_clauses = [clause for clause in _CLAUSE_END.split(without_format_examples(message))
-                              if _RECORD_LABEL.search(clause)]
+            record_wording = without_format_examples(message)
+            if target.mode == 'name':
+                # The verified title can contain text that looks like a record ID.
+                record_wording = QUOTED_NAME.sub(
+                    lambda item: ' ' * len(item[0]) if item[0][1:-1] == target.value else item[0], record_wording,
+                )
+            record_clauses = [clause for clause in _CLAUSE_END.split(record_wording) if _RECORD_LABEL.search(clause)]
             if any(re.search(r'改|换|错|纠正|\b(?:change|switch|correct|instead|wrong)\b', clause, re.I)
                    or (re.search(r'[A-Za-z0-9]+[_.|-][A-Za-z0-9_|-]+', clause)
                        and not record_reference_matches(clause, saved.action.recordId, target.id, (saved.action.recordId,)))

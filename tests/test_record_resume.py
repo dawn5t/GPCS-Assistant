@@ -308,9 +308,18 @@ def test_answering_the_parent_question_executes_the_saved_record_query():
     ('I checked: experiment 742 is the right one.', 'experimentId', '742', True),
     ('Its parent experiment is named “demo-catalog-title”.', 'experimentName', 'demo-catalog-title', True),
     ('The full experiment title is “demo-catalog-title”.', 'experimentName', 'demo-catalog-title', True),
+    ('It belongs to the experiment named “demo-catalog-title”.', 'experimentName', 'demo-catalog-title', True),
+    ('This record comes from an experiment called “demo-catalog-title”.', 'experimentName', 'demo-catalog-title', True),
+    ('The measurement record was recorded in the experiment named “demo-catalog-title”.',
+     'experimentName', 'demo-catalog-title', True),
+    ('It belongs to the experiment named “demo-title?” .', 'experimentName', 'demo-title?', True),
     ('实验是 742 号，可能是 743 号。', 'experimentId', '742', False),
     ('Its parent experiment is not named “demo-catalog-title”.', 'experimentName', 'demo-catalog-title', False),
     ('The full experiment title is not “demo-catalog-title”.', 'experimentName', 'demo-catalog-title', False),
+    ('It might belong to the experiment named “demo-catalog-title”.', 'experimentName', 'demo-catalog-title', False),
+    ('It belongs to the experiment named “demo-catalog-title”?', 'experimentName', 'demo-catalog-title', False),
+    ('It belongs to the experiment named “demo-catalog-title”, but I meant record Y_9.',
+     'experimentName', 'demo-catalog-title', False),
     ('实验是 742 号，请查另一个实验。', 'experimentId', '742', False),
     ('属于实验 742，接着查实验 743 即可。', 'experimentId', '742', False),
 ])
@@ -322,6 +331,7 @@ def test_parent_assertion_completes_only_the_pending_record(wording, slot, liter
              'presentation': {'format': 'table', 'columns': ['value', 'unit']}}
     supplied = {'decision': 'supply', slot: literal, 'quote': wording if whole_quote else literal}
     reads = []
+    title = literal if slot == 'experimentName' else 'demo-catalog-title'
 
     def catalog(request):
         path = request.url.path
@@ -329,8 +339,8 @@ def test_parent_assertion_completes_only_the_pending_record(wording, slot, liter
             return httpx.Response(200, json={'items': []})
         reads.append(path)
         if path == '/api/experiment/view':
-            return httpx.Response(200, json={'items': [{'ID': 742, 'name': 'demo-catalog-title'}]})
-        return httpx.Response(200, json={'ID': 742, 'name': 'demo-catalog-title', 'records': [
+            return httpx.Response(200, json={'items': [{'ID': 742, 'name': title}]})
+        return httpx.Response(200, json={'ID': 742, 'name': title, 'records': [
             {'ID': 'QA-2_5', 'name': 'Readout', 'value': 0, 'unit': ''}]})
 
     def proposal(payload):
