@@ -30,6 +30,8 @@ _SOURCE_SUPPLEMENT = re.compile(
 )
 _MATCHED_EXPERIMENT_ROWS = re.compile(
     r'(?:给出|列出?|返回|显示)\s*(?:命中(?:的)?|匹配(?:的)?|符合(?:筛选)?条件的)\s*实验(?!\s*(?:测量)?记录)|'
+    r'(?:给(?:出|我)?|列出|返回|显示)\s*(?:命中(?:的)?|匹配(?:的)?)?实验编号'
+    r'\s*(?:[、，,]|和|及)\s*(?:匹配|命中)(?:的)?(?:测量)?记录(?:号|编号)|'
     r'\b(?:one|a)\s+row\s+per\s+experiment\b|'
     r'\b(?:list|show|return|give)\s+(?:the\s+)?(?:matching|matched|qualifying)\s+experiments?\b'
     r'(?!\s+(?:measurement\s+)?records?\b)', re.I,

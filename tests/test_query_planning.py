@@ -272,9 +272,14 @@ def test_two_alternatives_for_one_condition_report_the_capability_limit(model_co
     ('先查 Beta，同时改宿主为 Host-B。', 'Beta', None),
     ('另外，请帮我保存新记录。', None, None),
 ])
-@pytest.mark.parametrize('unresolved', ['', '只查我收藏的实验。'])
-def test_selecting_one_unsupported_alternative_continues_with_the_original_host_and_columns(reply, proposed, expected, unresolved):
-    initial = ('限定宿主 DemoHost，同一条记录的培养基等于 Alpha 或等于 Beta，任一都算。'
+@pytest.mark.parametrize('unresolved,union_phrase', [
+    ('', '，任一都算'),
+    ('只查我收藏的实验。', '，任一都算'),
+    ('', ' 都要，任一即算'),
+])
+def test_selecting_one_unsupported_alternative_continues_with_the_original_host_and_columns(
+        reply, proposed, expected, unresolved, union_phrase):
+    initial = (f'限定宿主 DemoHost，同一条记录的培养基等于 Alpha 或等于 Beta{union_phrase}。'
                '同时 Condition = Active。请一次列出实验编号和来源。' + unresolved)
     reads = []
 
@@ -303,6 +308,9 @@ def test_selecting_one_unsupported_alternative_continues_with_the_original_host_
             {'role': 'filter', 'path': 'action.conditions[2].value', 'quote': 'Active'},
         ],
     }
+    initial_plan['requirements'].append({
+        'role': 'filter', 'path': 'action.combination', 'quote': union_phrase,
+    })
     if unresolved:
         initial_plan['unresolvedRequirements'] = [unresolved]
     selected = {

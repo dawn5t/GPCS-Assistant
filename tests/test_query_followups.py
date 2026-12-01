@@ -1212,6 +1212,35 @@ def test_named_exclusion_does_not_authorize_an_experiment_before_an_aside(choose
     assert reads == ['/api/experiment/detail/77']
 
 
+@pytest.mark.parametrize('message,lookup', [
+    ('I need the catalog entry for experiment 77 as a citation, does it have a registered method at all?', True),
+    ('Use experiment 77 as a citation in the column heading. What registered method does the current page use?', False),
+    ('Use experiment 77 as a citation in the column title. What registered method does the current page use?', False),
+])
+def test_experiment_citation_wording_keeps_the_explicit_method_target(message, lookup):
+    proposed = {'action': {'tool': 'experiment_method',
+                           'target': {'type': 'experiment', 'mode': 'id', 'id': '77'}},
+                'requirements': [{'role': 'target', 'path': 'action.target.id', 'quote': 'experiment 77'}]}
+    reads = []
+
+    def catalog(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(request.url.path)
+        return httpx.Response(200, json={'ID': 77, 'name': 'Citation experiment', 'records': [], 'methodID': None})
+
+    with scenario_client({message: [proposed, {'changes': []}]}, catalog) as client:
+        client.get('/assistant/capabilities')
+        if not lookup:
+            expect_plan_unverified(client, 'citation-heading', message, pageObject={'type': 'experiment', 'id': '78'})
+            assert not reads
+            return
+        answer = ask(client, 'citation', message, pageObject={'type': 'experiment', 'id': '78'})
+    assert answer['status'] == 'empty'
+    assert reads == ['/api/experiment/detail/77']
+    assert [source['sourceId'] for source in answer['sources']] == ['experiment:77']
+
+
 @pytest.mark.parametrize('instruction,requires_choice', [
     ('If there are multiple matches, let me choose before showing details.', True),
     ('If there are multiple matches, ask me to pick one before returning details.', True),

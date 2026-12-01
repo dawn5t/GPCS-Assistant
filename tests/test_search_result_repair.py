@@ -7,6 +7,41 @@ from QueryErrors import expect_plan_unverified
 from test_query_planning import planned_client, send
 
 
+def test_experiment_ids_and_matching_record_ids_keep_both_record_filters():
+    question = ('找同一条记录上满足两个筛选项的实验。Condition 精确取 ZX-Run_08x，'
+                'BiologicalReplicate 至少为 5；宿主限定为 Host-X。给实验编号、匹配的记录号和出处。')
+    reads = []
+
+    def upstream(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        assert request.url.path == '/api/experiment/search'
+        reads.append((request.url.params.get_list('host'), [json.loads(value) for value in request.url.params.get_list('condition')]))
+        return httpx.Response(200, json=dict(items=[dict(experimentId=77, name='Run 77',
+            methodId=None, contextIds=[], recordIds=['R-A'], conditions=[])],
+            total=1, nextCursor=None, hasMore=False, generation='fixture'))
+
+    conditions = [dict(field='Condition', op='eq', value='ZX-Run_08x'),
+                  dict(field='BiologicalReplicate', op='gte', value=5)]
+    first = dict(action=dict(tool='experiment_search', hosts=[dict(value='Host-X', match='exact')],
+                             conditions=conditions, resultKind='records'),
+                 presentation=dict(columns=['experimentId', 'matchingRecords', 'source']),
+                 requirements=[
+                     dict(role='filter', path='action.hosts[0].value', quote='Host-X'),
+                     dict(role='filter', path='action.conditions[0].value', quote='Condition 精确取 ZX-Run_08x'),
+                     dict(role='filter', path='action.conditions[1].value', quote='BiologicalReplicate 至少为 5'),
+                 ])
+    repair = dict(changes=[dict(field='action.resultKind', operation='set', value='experiments',
+                                quote='给实验编号、匹配的记录号和出处')])
+    with planned_client([first, repair], upstream) as client:
+        answer = send(client, question)
+    assert answer.get('status') == 'answer', answer
+    assert reads == [(['Host-X'], [dict(condition, scope='record', unit=None) for condition in conditions])]
+    assert answer['display']['columns'] == ['experimentId', 'matchingRecords', 'source']
+    assert answer['experimentSearch']['items'][0]['recordIds'] == ['R-A']
+    assert [source['sourceId'] for source in answer['sources']] == ['experiment:77']
+
+
 @pytest.mark.parametrize('question, quote, allowed', [
     ('请给实验编号，筛选记录宿主标签为 Host-X 的实验。', '给实验编号', True),
     ('List experiment IDs for records with host label Host-X.', 'List experiment IDs', True),
@@ -14,6 +49,8 @@ from test_query_planning import planned_client, send
     ('逐条列出宿主标签为 Host-X 的记录，附实验编号。', '实验编号', False),
     ('请给记录，按宿主标签 Host-X 查询，不要给实验编号。', '实验编号', False),
     ('给出宿主标签为 Host-X 的记录。格式示例：列出实验编号。', '列出实验编号', False),
+    pytest.param('只查宿主标签为 Host-X 的数据。按记录输出，给实验编号、匹配的记录号和出处。',
+                 '给实验编号、匹配的记录号和出处', False, id='explicit-record-grain'),
 ])
 def test_repair_search_grain_keeps_exact_host(question, quote, allowed):
     reads = []

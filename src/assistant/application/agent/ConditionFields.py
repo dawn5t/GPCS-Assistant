@@ -21,12 +21,12 @@ _COMPARISON = re.compile(
     r'\s*(?:(?:[，,]\s*)?(?:且\s*)?(?:其|它的|该字段的?)?\s*(?:的值|值)\s*|'
     r'(?:with\s+)?(?:a\s+|its\s+)?value\s+)?'
     r'(?:(?:column|field)\s+)?(?P<modal>(?:must|should)\s+(?:be\s+)?)?'
-    r'(?:(?P<gte>>=|≥|大于(?:或)?等于|不(?:少|低|小)于|至少|\bat\s+least\b|\bgreater\s+than\s+or\s+equal\s+to\b)|'
-    r'(?P<lte><=|≤|小于(?:或)?等于|不(?:多|高|大)于|不超过|至多|\bat\s+most\b|\bless\s+than\s+or\s+equal\s+to\b)|'
+    r'(?:(?P<gte>>=|≥|大于(?:或)?等于|不(?:少|低|小)于|至少(?:\s*为)?|\bat\s+least\b|\bgreater\s+than\s+or\s+equal\s+to\b)|'
+    r'(?P<lte><=|≤|小于(?:或)?等于|不(?:多|高|大)于|不超过|至多(?:\s*为)?|\bat\s+most\b|\bless\s+than\s+or\s+equal\s+to\b)|'
     r'(?P<gt>>|大于|高于|超过|\bgreater\s+than\b|\babove\b)|'
     r'(?P<lt><|小于|低于|\bless\s+than\b|\bbelow\b)|'
     r'(?P<contains>#|包含|含有|\bcontains?\b)|'
-    r'(?P<eq>==?|＝|(?:(?:精确|严格|恰好)\s*)?等于|恰好是|为|是|'
+    r'(?P<eq>==?|＝|(?:(?:精确|严格|恰好)\s*)?等于|精确\s*取|恰好是|为|是|'
     r'\bis(?:\s+(?:exactly\s+)?equal\s+to)?\b|\b(?:exactly\s+)?equals?(?:\s+to)?\b|'
     r'\b(?:must|should)\s+be(?:\s+exactly)?\b|'
     r'\b(?:with\s+)?(?:a\s+)?value\s+of\b))\s*', re.I,
@@ -40,8 +40,10 @@ _PREDICATE_END = re.compile(
 )
 _UNIT_ALIASES = {'C': ('摄氏度', '°C'), 'h': ('小时',), 'min': ('分钟',)}
 _FIELD_SCOPES = {
-    'experiment': re.compile(r'(?:整体|全局)\s*(?:的\s*)?(?:条件\s*)?$|\b(?:global|overall)\s+(?:condition\s+)?$', re.I),
-    'record': re.compile(r'记录(?:内|里|中|的)?\s*(?:的\s*)?(?:条件\s*)?$|\brecord(?:\s+condition)?\s*$', re.I),
+    'experiment': re.compile(r'(?:整体|全局|实验级)\s*(?:的\s*)?(?:条件\s*)?$|'
+                             r'\b(?:global|overall|experiment[-\s]+level)\s+(?:condition\s+)?$', re.I),
+    'record': re.compile(r'记录(?:内|里|中|的|级)?\s*(?:的\s*)?(?:条件\s*)?$|'
+                         r'\brecord(?:[-\s]+(?:condition|level))?\s*$', re.I),
     'effective': re.compile(r'有效(?:条件)?\s*$|\beffective(?:\s+condition)?\s*$', re.I),
 }
 _SAME_RECORD = re.compile(r'同一(?:条)?(?:测量)?记录|\bsame\s+(?:measurement\s+)?record\b', re.I)
@@ -57,7 +59,8 @@ KEEP_FILTERS = re.compile(
     r'\b(?:keep|leave)\s+(?:all\s+)?(?:the\s+)?(?:other\s+(?:filters|conditions)|rest|everything\s+else)'
     r'\s+(?:the\s+same|unchanged|as\s+is)\b|'
     r'\b(?:please\s+)?(?:keep|leave)\s+(?:the\s+)?(?:original\s+)?host'
-    r'(?:\s+and\s+(?:the\s+)?columns)?\s+(?:as\s+they\s+are|unchanged|the\s+same)\b', re.I,
+    r'(?:\s+and\s+(?:the\s+)?columns)?\s+(?:as\s+they\s+are|unchanged|the\s+same)\b|'
+    r'\bkeeping\s+the\s+rest\s+of\s+(?:that|the\s+same)\s+search\b', re.I,
 )
 _PRIOR_EMPTY_RESULT = re.compile(
     r'^\s*(?:刚才|上次|上一轮)(?:那次|的(?:查询|结果))?\s*'
@@ -66,7 +69,8 @@ _PRIOR_EMPTY_RESULT = re.compile(
 _VALUE_EDIT_END = re.compile(r'\s*(?:(?:吧|即可|就行|please\b)\s*)?(?:[，,。.!！]+\s*)?', re.I)
 _VALUE_CHOICE = r'\s*(?:(?:use|try|just|make it)\s+|(?:那就|就|那)?\s*(?:换成|改成|用|选)?)?\s*'
 _VALUE_FOR_FIELD = re.compile(r'\bfor\s+(?:the\s+)?|作为\s*', re.I)
-_REFERENCED_FIELD = re.compile(r'\s+(?:instead\s+)?for\s+(?:that|the\s+same)\s+(?:field|filter|condition)\b', re.I)
+_REFERENCED_FIELD = re.compile(
+    r'\s+(?:instead\s+)?for\s+(?:that|the\s+same)\s+(?:field|filter|condition)(?:\s+now)?\b', re.I)
 _VALUE_CLAUSE_END = re.compile(_CLAUSE_END.pattern + r'|\.(?=\s|$)', re.I)
 _CONDITION_PATH = re.compile(r'(?:action\.)?conditions\[([0-9]{1,3})\](.*)')
 _BARE_VALUE = re.compile(r'\s*([A-Za-z0-9][A-Za-z0-9_.+-]*[A-Za-z0-9_+-]|[A-Za-z0-9])')
@@ -86,6 +90,7 @@ _UNSUPPLIED_VALUE = re.compile(
     r"\b(?:i\s+don[’']t\s+know|not\s+sure|undecided|never\s+mind|skip|cancel)\b", re.I)
 _ALTERNATIVE_FILTER = re.compile(r'或者?|\s+or\s+', re.I)
 _VALUE_ALTERNATIVE = re.compile(r'\s*[,，]?\s*(?:或者?|或是|\bor\b)\s*(?:恰好是|等于|为|是|exactly\b|=)?\s*', re.I)
+_ALTERNATIVE_END = re.compile(r'\s*(?:都要|均可|任一即算)\s*(?=$|[，、。；？！,;?!])')
 _OPTION_START = re.compile(
     r'\s*(?:(?:那(?:就)?\s*)?(?:先\s*)?(?:单独|只|仅)?\s*(?:查询|查|选|用|看)\s*'
     r'|(?:(?:then|please|just)\s+)*(?:check|search|use|try|select)\s+(?:only\s+)?)?', re.I,
@@ -150,13 +155,18 @@ def defer_search_value(plan: QueryPlan, message: str, mentions: list[ConditionMe
             prefix = wording[:occurrence.start()]
             if label == 'Condition' and occurrence[0] != label and not _FIELD_LABEL.search(prefix):
                 continue
+            if _COLUMN_LABEL.search(prefix):
+                continue
+            clause_prefix = _VALUE_CLAUSE_END.split(prefix)[-1]
+            scopes = {scope for scope, pattern in _FIELD_SCOPES.items() if pattern.search(clause_prefix)}
+            if scopes and (scopes != {'record'} or _NEGATED.search(clause_prefix)):
+                return None
             clause = (_DEFERRED_CLAUSE_END.split(prefix)[-1]
                       + _DEFERRED_CLAUSE_END.split(wording[occurrence.start():], maxsplit=1)[0])
-            if not _VALUE_TO_BE_GIVEN.search(clause) or _COLUMN_LABEL.search(prefix):
+            if not _VALUE_TO_BE_GIVEN.search(clause):
                 continue
             comparison = _COMPARISON.match(wording, occurrence.end())
-            if (comparison and comparison.lastgroup != 'eq') or any(
-                    pattern.search(prefix) for scope, pattern in _FIELD_SCOPES.items() if scope != 'record'):
+            if comparison and comparison.lastgroup != 'eq':
                 return None
             fields.add(field)
             if declared.search(unresolved) or re.search(r'\b' + re.escape(field) + r'\b', unresolved, re.I):
@@ -182,11 +192,16 @@ def defer_search_value(plan: QueryPlan, message: str, mentions: list[ConditionMe
     else:
         # The model can cite the declared field without creating the empty filter.
         # That evidence belongs to the verified pending slot rather than the search.
-        path = f'conditions[{len(action.conditions)}].field'
+        path = f'conditions[{len(action.conditions)}]'
         plan.requirements = [item for item in plan.requirements if not (
-            item.role == 'filter' and item.path.removeprefix('action.') == path
+            item.role == 'filter'
             and item.source in (None, 'current') and item.quote in wording
-            and any(label.search(item.quote) for label in reported[field])
+            and any((occurrence := label.search(item.quote)) and
+                    (item.path.removeprefix('action.') == f'{path}.field'
+                     or (item.path.removeprefix('action.') == f'{path}.scope'
+                         and not _NEGATED.search(item.quote[:occurrence.start()])
+                         and _FIELD_SCOPES['record'].search(item.quote[:occurrence.start()])))
+                    for label in reported[field])
         )]
     return field
 
@@ -232,10 +247,10 @@ def _chosen_value(condition: Condition, question: str, reply: str,
             for mention in condition_mentions(question, [condition]):
                 alternatives = _alternative_operands(without_format_examples(question), mention)
                 if alternatives and mention.field.casefold() == condition.field.casefold():
-                    start = alternatives[index][1]
-                    span = _value_span(condition, question, start)
-                    if span:
-                        return 'context', start, *span
+                    value, start, end = alternatives[index]
+                    if value == condition.value:
+                        quoted = QUOTED_NAME.match(question, start) is not None
+                        return 'context', start, start + int(quoted), end - int(quoted)
     return None
 
 
@@ -728,7 +743,8 @@ def _matched_conditions(plan: QueryPlan, message: str, mentions: list[ConditionM
     return matched
 
 
-def _alternative_operands(message: str, mention: ConditionMention) -> tuple[tuple[str, int], tuple[str, int]] | None:
+def _alternative_operands(message: str, mention: ConditionMention
+                          ) -> tuple[tuple[str, int, int], tuple[str, int, int]] | None:
     if not mention.explicit or mention.op not in ('eq', None):
         return None
     first = _text_operand(message, mention.value_start)
@@ -738,8 +754,8 @@ def _alternative_operands(message: str, mention: ConditionMention) -> tuple[tupl
     if alternative is None or (mention.operand_end is not None and alternative.end() >= mention.operand_end):
         return None
     second = _text_operand(message, alternative.end())
-    if second and _PREDICATE_END.match(message, second[1]):
-        return (first[0], mention.value_start), (second[0], alternative.end())
+    if second and (_PREDICATE_END.match(message, second[1]) or _ALTERNATIVE_END.match(message, second[1])):
+        return (first[0], mention.value_start, first[1]), (second[0], alternative.end(), second[1])
     return None
 
 
@@ -767,6 +783,7 @@ def defer_condition_choice(plan: QueryPlan, message: str, mentions: list[Conditi
                    or condition.scope != 'record' or condition.unit is not None for index in positions)):
         return None
     _omit_conditions(plan, action, positions)
+    plan.requirements = [item for item in plan.requirements if item.path != 'action.combination']
     action.combination = 'and'
     return mention, values
 

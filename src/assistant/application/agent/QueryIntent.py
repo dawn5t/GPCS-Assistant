@@ -34,7 +34,7 @@ _QUANTITY_SUFFIX = re.compile(rf'\s*{_NUMBER_JOIN}\s*{_ID_TOKEN}{ID_END}', re.I)
 
 FORWARD_ID = re.compile(
     rf'(?P<kind>{ENTITY})\s*:?\s*(?:'
-    rf'(?P<label>(?:的\s*|with\s+)?(?:编号|ID|\bno\.){_NUMBER_LABEL_SUFFIX})|(?P<hash>#)\s*)?'
+    rf'(?P<label>(?:的\s*|with\s+)?(?:编号|ID|\bnumber\b|\bno\.){_NUMBER_LABEL_SUFFIX})|(?P<hash>#)\s*)?'
     rf'(?P<id>{_ID_TOKEN}){ID_END}', re.I,
 )
 
@@ -60,6 +60,7 @@ ENGLISH_ID_TAIL = re.compile(
     r'(?:please|overview|information|details?|measurements?|values?|readings?|used|associated|related|'
     r'experiments?|steps?|note|author|date|references|operations|sequence|features|where|which|in\s+which|with|without|'
     r'global|overall|conditions?|and|or|was|is|typically|even\s+(?:though|if)|although|though|while|despite|because)\b|'
+    r'as\s+(?:a|the)\s+(?:citation|source|reference)\b(?!\s+(?:example|format|placeholder)\b)|'
     rf'{_RECORD_AFTER_EXPERIMENT}|(?:只|仅)?(?:直接(?:测量|关联|涉及)|经(?:遗传|生物)?背景关联)|'
     r'主要|具体|通常|能否|怎么|属于|(?:实际\s*)?登记|(?:actually\s+)?registered\b|'
     r'[里中的号在哪有用使参与是测整全条信相和及或序标备属引作日结宿原])', re.I,
@@ -204,6 +205,8 @@ def numbered_mentions(question: str) -> list[tuple[ObjectRef, re.Match[str]]]:
                 continue
             kind = entity_kind(match['kind'])
             tail = text[match.end():]
+            if _DISPLAY_ID_TAIL.match(tail) and _DISPLAY_TARGET.search(_TARGET_CLAUSE_END.split(tail, maxsplit=1)[0]):
+                continue
             if pattern is FORWARD_ID and not (
                 match['label'] or match['hash'] or ENGLISH_ID_TAIL.match(tail)
                 or (kind == 'part' and _PART_ASSOCIATION_ID_TAIL.match(tail))
@@ -232,7 +235,10 @@ _TARGET_NAME_PREFIX = re.compile(
 )
 _COORDINATED_TARGET = re.compile(r'\s*(?:[、和及,，]|或(?:者)?|and|or)\s*', re.I)
 _UNQUOTED_ALTERNATIVE = re.compile(r'\s*(?:[、和及]|或(?:者)?|\b(?:and|or)\b)\s*[^\s，,。；;！？!?]', re.I)
-_DISPLAY_TARGET = re.compile(r'表头|列名|\b(?:header|column\s+(?:name|label|heading))\b', re.I)
+_DISPLAY_TARGET = re.compile(
+    r'表头|列名|\b(?:header|column\s+(?:name|label|heading|title)|table\s+(?:heading|title|caption))\b', re.I,
+)
+_DISPLAY_ID_TAIL = re.compile(r'\s*(?:作为|用作|\b(?:as|for|in)\b)', re.I)
 _NON_LOOKUP_CLAUSE = re.compile(
     r'不(?:要|用|必|能)?查|别查|无需|忽略|表头\s*(?:写|叫|用)|列名\s*(?:写|叫|用)|'
     r"\b(?:do\s+not|don[’']t|skip|ignore|label\s+the\s+column)\b", re.I,

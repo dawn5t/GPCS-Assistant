@@ -12,7 +12,7 @@ _EXPERIMENT = re.compile(r'实验|\bexperiments?\b', re.I)
 _ASSOCIATION = re.compile(r'关联|用(?:于|过)|使用|引用|参与|\b(?:associated|related|used|referenced|linked)\b', re.I)
 _EXPERIMENT_LIST_FOR_PART = re.compile(
     r'\b(?:(?:list|show|find)\s+(?:me\s+)?(?:all\s+)?(?:the\s+)?|which\s+)'
-    r'experiments\s+for\s+(?:(?:this|that|the\s+current)\s+)?part\b', re.I,
+    r'(?:experiments\s+for\s+(?:(?:this|that|the\s+current)\s+)?part|its\s+experiments)\b', re.I,
 )
 _EXPERIMENT_LIST_CHOICE = re.compile(
     r'^\s*(?:那就|改为|就)?(?:只|仅)?(?:要|给我?|列出?|看)?\s*实验(?:清单|列表)'
@@ -39,10 +39,13 @@ _CONTEXT_LINK_TERM = (
     r'(?:(?:genetic|biological)[-\s]+context[-\s]+matches|'
     r'(?:(?:genetic|biological)[-\s]+)?context[-\s]+only\s+(?:links?|associations?|matches?|relationships?))'
 )
+_THROUGH_CONTEXT = (
+    r'(?:via|through)\s+(?:(?:a|the|its)\s+)?'
+    r'(?:(?:(?:genetic|biological)\s+)?contexts?|(?:genetic|biological)\s+backgrounds?)'
+)
 _CONTEXT = re.compile(
     r'(?:(?:经(?:由|过)?|通过|由)\s*)?(?:遗传|生物)?背景\s*(?:关联|联系)|(?:背景|间接)(?=的(?:[，。！？、,!?\s]|$))|\b(?:contextual|indirect)\s+ones?\b|'
-    r'\b(?:via|through)\s+(?:(?:a|the)\s+)?'
-    r'(?:(?:(?:genetic|biological)\s+)?contexts?|(?:genetic|biological)\s+backgrounds?)\b|'
+    rf'\b{_THROUGH_CONTEXT}\b|'
     r'\b(?:context[-\s]+(?:records?|associat\w*|relat\w*|measurements?)|'
     rf'{_CONTEXT_LINK_TERM}|'
     r'contextually\s+(?:associated|related))\b', re.I,
@@ -63,7 +66,8 @@ _RELATION_LABELS = re.compile(
     r'(?:表头|列名)\s*(?:写[成为]|设[成为]|用|叫)\s*直接\s*涉及|'
     rf'\b(?:(?:label|mark|flag|highlight)\s+(?:the\s+)?|'
     rf'(?:column|header|heading)\s+(?:named|labelled|labeled|called|titled|as|to)\s+){_CONTEXT_LINK_TERM}\b|'
-    rf'\b{_CONTEXT_LINK_TERM}\s+as\s+(?:a|the)\s+(?:(?:column|table)\s+)?(?:column|header|heading)\b|'
+    rf'\b(?:{_CONTEXT_LINK_TERM}|{_THROUGH_CONTEXT})\s+as\s+(?:a|the)\s+'
+    r'(?:(?:column|table)\s+)?(?:column|header|heading)\b|'
     r'\b(?:indicat(?:e|ing)|show(?:ing)?|label(?:ing|ling)?|mark(?:ing)?|tell\s+me)\s+whether\s+'
     r'(?:(?!\b(?:and|but)\s+(?:only|exclude|keep|include|restrict|limit|return|list)\b)[^,.?!;\r\n])+',
     re.I,
@@ -99,7 +103,10 @@ _RECORD_LIST_REQUEST = re.compile(
     r'(?:(?:all|the|each|every)\s+)*(?:measurement\s+)?(?:records?|measurement\s+rows?)\b|'
     r'(?:^|[，,。；;？！?!\n])\s*(?:请\s*)?每(?:一)?条(?:测量)?记录\s*'
     r'(?:各|单独|分别)?\s*(?:为|占)?\s*(?:一|1)\s*行|'
-    r'(?:^|[,.!?;\n])\s*(?:please\s+)?(?:use\s+)?(?:one|a)\s+row\s+per\s+(?:measurement\s+)?record\b', re.I,
+    r'(?:^|[，,。；;？！?!\n])\s*(?:请\s*)?(?:按(?:每(?:一)?条)?|逐条)(?:测量)?记录\s*(?:输出|展示|返回|列出|显示)|'
+    r'(?:^|[,.!?;\n])\s*(?:please\s+)?(?:use\s+)?(?:one|a)\s+row\s+per\s+(?:measurement\s+)?record\b|'
+    r'(?:^|[,.!?;\n])\s*(?:please\s+)?(?:output|return|list)\s+(?:the\s+results\s+)?'
+    r'(?:by|per)\s+(?:measurement\s+)?record\b', re.I,
 )
 _MEASUREMENT_FACTS = re.compile(
     r'测量名(?:称)?|测量值|原始(?:测量)?(?:数)?值|原值|记录(?:号|编号)|单位|'
@@ -147,7 +154,7 @@ _DIRECT_RECORD_RESTRICTION = re.compile(
 _ONLY = re.compile(r'(?:只|仅|唯)\s*$|\b(?:only|solely)\s*$', re.I)
 _EXCLUDE = re.compile(r'(?:不要|排除|不包括|不看|(?<!有)没有|未曾|未)\s*(?:看|列出|查找|查询)?\s*$|'
                       r'\b(?:exclude|excluding|omit)\s+(?:(?:all|the)\s+)?experiments?\s+'
-                      r'(?:with|having)\s+(?:(?:a|the)\s+)?$|'
+                      r'(?:(?:with|having)\s+(?:(?:a|the)\s+)?|(?:associated|related|linked)\s+)$|'
                       r"\b(?:exclude|excluding|without|not|(?:don|doesn|didn)['’]t)\s*$", re.I)
 _DISAVOWED_LOOKUP = re.compile(r'(?:不(?:是|用|需要)查|无需查|不查)[^。？！；\r\n]*')
 _SENTENCE = re.compile(r'[^。？！?!；;\r\n]+')
@@ -185,7 +192,7 @@ def _association_text(message: str) -> str:
 
 
 def requests_record_rows(wording: str) -> bool:
-    return bool(_RECORD_GRAIN.search(wording) or
+    return bool(requests_record_listing(wording) or _RECORD_GRAIN.search(wording) or
                 _MEASUREMENT_FACTS.search(_MEASUREMENT_RELATION_LABEL.sub(' ', wording)))
 
 
