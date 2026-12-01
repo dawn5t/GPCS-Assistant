@@ -4,7 +4,7 @@ import re
 from typing import Literal
 
 from assistant.application.Query import DialogueAction, ObjectAction, QueryPlan
-from assistant.application.agent.QueryIntent import QUOTED_NAME, numbered_mentions, without_format_examples
+from assistant.application.agent.QueryIntent import MEASUREMENT_LOCATION, QUOTED_NAME, numbered_mentions, without_format_examples
 
 
 _PART = re.compile(r'元件|\bparts?\b', re.I)
@@ -43,6 +43,11 @@ _CONTEXT = re.compile(
 )
 _CONTEXT_TERM = r'(?:(?:genetic|biological)[-\s]+)?context(?:ual)?'
 _CONTEXT_TERM_ZH = r'(?:(?:经|通过)\s*)?(?:遗传|生物)?背景'
+_MEASUREMENT_RELATION = r'measurement(?:[-\s]+(?:records?|associations?|links?))?'
+_BOTH_ASSOCIATION_KINDS = (
+    rf'\bcount(?:ing)?\s+both\s+(?:{_MEASUREMENT_RELATION}\s+and\s+{_CONTEXT_TERM}|'
+    rf'{_CONTEXT_TERM}\s+and\s+{_MEASUREMENT_RELATION})\b'
+)
 _RELATION_LABELS = re.compile(
     rf'(?:标明|标注|标清|注明|区分|说明)\s*(?:每(?:一)?(?:项|个(?:实验)?)\s*)?(?:'
     rf'是否\s*(?:为|属于)?\s*(?:直接(?:测量关联|关联|涉及)|{_CONTEXT_TERM_ZH}(?:关联)?)|'
@@ -64,7 +69,8 @@ _SCOPE_TERMS = re.compile(
 _SCOPE_PATH = re.compile(r'action\.relationshipKinds(?:\[[0-9]+\])?')
 _SHARED_RELATION = re.compile(
     rf'\b(?:direct\s+and\s+{_CONTEXT_TERM}|{_CONTEXT_TERM}\s+and\s+direct)[-\s]+(?:associat\w*|relation\w*|link\w*)\b|'
-    rf'(?:直接\s*[和与及、]\s*{_CONTEXT_TERM_ZH}|{_CONTEXT_TERM_ZH}\s*[和与及、]\s*直接)\s*关联',
+    rf'(?:直接\s*[和与及、]\s*{_CONTEXT_TERM_ZH}|{_CONTEXT_TERM_ZH}\s*[和与及、]\s*直接)\s*关联|'
+    rf'{_BOTH_ASSOCIATION_KINDS}',
     re.I,
 )
 _RELATION_OBJECT = re.compile(r'\s*(?:的\s*)?(?:(?:全部|所有)\s*)?(?:实验|测量|记录|\b(?:experiments?|measurements?|records?)\b)', re.I)
@@ -89,7 +95,8 @@ _MEASUREMENT_FACTS = re.compile(
 )
 _MEASUREMENT_RELATION_LABEL = re.compile(
     r'\b(?:direct|contextual)\s+measurement\s+(?=(?:associations?|links?|relationships?|references?)\b)|'
-    r'\bmeasurement-(?=(?:linked|associated|related)\s+experiments?\b)', re.I,
+    rf'\bmeasurement-(?=(?:linked|associated|related)\s+experiments?\b)|'
+    rf'{MEASUREMENT_LOCATION}|{_BOTH_ASSOCIATION_KINDS}', re.I,
 )
 _RECORD_IN_EXPERIMENT_SET = re.compile(
     r'(?:仅|只)(?:经|由|通过)?(?:遗传|生物)?背景关联(?:的)?实验'
@@ -160,18 +167,19 @@ def requests_record_listing(wording: str) -> bool:
 def association_intent(message: str, *, assumed_part: bool = False) -> AssociationIntent | None:
     question = _association_text(message)
     question = _DISAVOWED_LOOKUP.sub('', question)
-    direct = list(_DIRECT.finditer(question))
-    context = list(_CONTEXT.finditer(question))
-    shared_relation = _SHARED_RELATION.search(question)
+    shared_relations = {_EXCLUDE.search(question[:match.start()]) is None for match in _SHARED_RELATION.finditer(question)}
+    scope_text = _SHARED_RELATION.sub(lambda match: ' ' * len(match[0]), question)
+    direct = list(_DIRECT.finditer(scope_text))
+    context = list(_CONTEXT.finditer(scope_text))
     all_experiment_records = bool(_ALL_EXPERIMENT_RECORDS.search(question))
     records = all_experiment_records or requests_record_rows(question)
-    relation_words = direct or context or shared_relation
+    relation_words = direct or context or shared_relations
     experiment_list = (_EXPERIMENT_LIST_FOR_PART.search(question)
                        or (_EXPERIMENT.search(question) and (_ASSOCIATION.search(question) or relation_words)))
     if not (assumed_part or _PART.search(question)) or not (experiment_list or records or relation_words):
         return None
 
-    positive = set(_KINDS) if shared_relation else set()
+    positive = set(_KINDS) if True in shared_relations else set()
     excluded = set()
     exclusive = set()
     for kind, occurrences in zip(_KINDS, (direct, context), strict=True):
@@ -185,7 +193,8 @@ def association_intent(message: str, *, assumed_part: bool = False) -> Associati
                     exclusive.add(kind)
     selected = (positive or set(_KINDS)) - excluded
     issue = None
-    if not selected or positive & excluded or (exclusive and selected != exclusive) or len(exclusive) > 1:
+    if (not selected or positive & excluded or (exclusive and selected != exclusive) or len(exclusive) > 1
+            or (False in shared_relations and len(selected) != 1)):
         issue = 'association_scope'
     elif all_experiment_records or (records and _RECORD_IN_EXPERIMENT_SET.search(question)):
         issue = 'association_context_measurements'

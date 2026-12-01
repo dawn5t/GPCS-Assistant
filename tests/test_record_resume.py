@@ -111,9 +111,14 @@ def test_record_revision_reuses_the_confirmed_experiment_and_display(instruction
     assert answer['display']['columns'] == ['value', 'unit', 'source']
 
 
-@pytest.mark.parametrize('expression', ['实验七十七', '七十七号实验', '实验编号七七'])
-def test_spoken_chinese_experiment_number_selects_the_exact_record(expression):
-    message = f'{expression}里的记录 QA-2_5 测到了什么？'
+@pytest.mark.parametrize('message', [
+    '实验七十七里的记录 QA-2_5 测到了什么？',
+    '七十七号实验里的记录 QA-2_5 测到了什么？',
+    '实验编号七七里的记录 QA-2_5 测到了什么？',
+    '要查的是实验 77 内的记录 QA-2_5，给出测量名称和来源。',
+    'For experiment 77 check record QA-2_5, with measurement name and source.',
+])
+def test_typed_experiment_number_selects_the_exact_record(message):
     proposal = {'action': {'tool': 'record_measurements', 'recordId': 'QA-2_5',
                            'target': {'type': 'experiment', 'mode': 'id', 'id': '77'}}}
     reads = []

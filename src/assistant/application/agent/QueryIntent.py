@@ -49,20 +49,26 @@ NUMBERED_ENTITY = re.compile(
 )
 
 _RECORD_NOUN = r'(?:测量)?记录|\b(?:measurement\s+)?record\b'
-_RECORD_AFTER_EXPERIMENT = rf"(?:里(?:面)?的?|中的?|['’]s)\s*(?:{_RECORD_NOUN})"
+_RECORD_PARENT_LINK = (
+    r"(?:的|(?:里(?:面)?|中|内)的?|['’]s|"
+    r'\b(?:check|inspect|read|show|look\s+up)\s+(?:the\s+)?)'
+)
+_RECORD_AFTER_EXPERIMENT = rf'{_RECORD_PARENT_LINK}\s*(?:{_RECORD_NOUN})'
+MEASUREMENT_LOCATION = r'\b(?:in|within)\s+(?:(?:a|an|the|its)\s+)?measurement(?:\s+records?)?\b'
 ENGLISH_ID_TAIL = re.compile(
     r'\s*(?:[?!.,:;，。？！：；、）)*`]|$|'
     r'(?:please|overview|information|details?|measurements?|values?|readings?|used|associated|related|'
     r'experiments?|steps?|note|author|date|references|operations|sequence|features|where|which|in\s+which|with|without|'
     r'global|overall|conditions?|and|or|was|is|typically)\b|'
     rf'{_RECORD_AFTER_EXPERIMENT}|(?:只|仅)?(?:直接(?:测量|关联|涉及)|经(?:遗传|生物)?背景关联)|'
-    r'主要|具体|通常|能否|怎么|属于|登记|registered\b|[里中的号在哪有用使参与是测整全条信相和及或序标备属引作日结宿原])', re.I,
+    r'主要|具体|通常|能否|怎么|属于|(?:实际\s*)?登记|(?:actually\s+)?registered\b|'
+    r'[里中的号在哪有用使参与是测整全条信相和及或序标备属引作日结宿原])', re.I,
 )
 _ASSOCIATION_KIND = r'(?:direct|(?:(?:genetic|biological)[-\s]+)?context(?:ual)?)'
 _PART_ASSOCIATION_ID_TAIL = re.compile(
     rf'\s+(?:with\s+(?:both\s+)?{_ASSOCIATION_KIND}(?:\s+and\s+{_ASSOCIATION_KIND})?'
     r'[-\s]+(?:associations?|relationships?)|(?:via|through)\s+(?:(?:the|its)\s+)?'
-    r'(?:(?:genetic|biological)\s+)?(?:contexts?|backgrounds?))\b', re.I,
+    rf'(?:(?:genetic|biological)\s+)?(?:contexts?|backgrounds?)|{MEASUREMENT_LOCATION})\b', re.I,
 )
 
 ID_WIDTH = str.maketrans('０１２３４５６７８９＃：＝', '0123456789#:=')
@@ -76,7 +82,7 @@ _RECORD_LABEL = re.compile(
     re.I,
 )
 _RECORD_END = re.compile(r'(?=$|\s|[\u3400-\u9fff，、。？！；：）】)]|[,.?!;:](?=\s|$))')
-_PARENT_BEFORE_RECORD = re.compile(r"\s*(?:的|里(?:面)?的?|中的?|['’]s)?\s*", re.I)
+_PARENT_BEFORE_RECORD = re.compile(rf'\s*{_RECORD_PARENT_LINK}?\s*', re.I)
 _PARENT_AFTER_RECORD = re.compile(r'\s+(?:of|from|in|within)\s+(?:the\s+)?', re.I)
 _TYPED_REFERENCES = (
     ('previous', re.compile(

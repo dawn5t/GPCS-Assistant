@@ -66,6 +66,10 @@ def scoped_rows(req, state):
      'all', ['1', '3', '5'], ['context-records'], ['direct-records', 'context-records']),
     ('List experiments for part 58 with both direct and context associations. Include experiment IDs and sources.',
      'all', ['1', '3', '5'], ['context-records'], ['direct-records', 'context-records']),
+    ('List all experiments associated with part 58, counting both measurement and genetic context. Give IDs and sources.',
+     'all', ['1', '3', '5'], ['direct-records'], ['direct-records', 'context-records']),
+    ('List experiments associated with part 58. Count direct associations. Do not count both measurement and genetic context.',
+     'direct', ['1', '5'], ['direct-records', 'context-records'], ['direct-records']),
     ('List experiments with both genetic-context and direct associations for part 58.',
      'all', ['1', '3', '5'], ['direct-records'], ['direct-records', 'context-records']),
     ('列出元件 58 的直接和遗传背景关联实验。',
@@ -151,6 +155,18 @@ def test_original_relation_restriction_repairs_plan_before_experiment_summary(
     assert [dict(params)['relation'] for path, params in calls if path.endswith('/experiments')] == [relation]
     assert state['model_calls'] == (1 if first_kinds == fixed_kinds else 2)
     assert not any(path.endswith('/relationships') or '/experiment/detail/' in path for path, _ in calls)
+
+
+def test_negating_both_relationships_without_choosing_one_waits_for_scope():
+    message = 'List experiments associated with part 58. Do not count both measurement and genetic context.'
+    client, calls, _ = fixture(override=scoped_rows)
+    with client:
+        client.get('/assistant/capabilities')
+        response = client.post('/assistant/query', json=dict(requestId='scope', scopeKey='fixture', message=message))
+    assert response.status_code == 200, response.text
+    assert response.json()['status'] == 'clarification'
+    assert response.json()['sources'] == []
+    assert all(path == '/api/part/view' for path, _ in calls)
 
 
 @pytest.mark.parametrize('repair', [

@@ -76,6 +76,29 @@ def test_method_operation_evidence_is_bound_to_the_requested_read(path, question
         assert answer['experimentMethod']['registrationState'] == 'verified'
 
 
+def test_registered_method_for_an_explicit_experiment_overrides_the_page():
+    question = '帮我核实实验 77 实际登记的方法，给出实验和方法的入口。'
+    reads = []
+
+    def upstream(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(request.url.path)
+        if request.url.path == '/api/experiment/detail/77':
+            return httpx.Response(200, json={'ID': 77, 'name': 'Fixture A', 'records': [], 'methodID': 42})
+        assert request.url.path == '/api/method/detail/42'
+        return httpx.Response(200, json={'ID': 42, 'name': 'Fixture Method', 'operations': []})
+
+    proposal = {'action': {'tool': 'experiment_method', 'content': 'registration',
+                           'target': {'type': 'experiment', 'mode': 'id', 'id': '77'}},
+                'requirements': [{'path': 'action.content', 'role': 'target', 'quote': '实际登记的方法'}]}
+    with planned_client([proposal, {'changes': []}], upstream) as client:
+        answer = send(client, question, pageObject={'type': 'experiment', 'id': '78'})
+    assert answer['status'] == 'answer', answer
+    assert reads == ['/api/experiment/detail/77', '/api/method/detail/42']
+    assert {item['sourceId'] for item in answer['sources']} == {'experiment:77', 'method:42'}
+
+
 @pytest.mark.parametrize('message',['元件Marker-X8的名称','Show part Marker-X8 information','元件“Marker-X8”的名称'])
 def test_explicit_named_target_repairs_page_reference_before_reading_page(message):
     reads=[]

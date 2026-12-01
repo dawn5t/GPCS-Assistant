@@ -894,9 +894,11 @@ def test_possessive_reference_after_page_change_waits_before_reading_either_part
         assert set(requests) <= {'/api/part/view'}
 
 
-def test_measurement_link_description_keeps_an_experiment_list():
-    question = ('For part 84, show directly measurement-linked experiments. '
-                'Table: names only. Place the citations underneath.')
+@pytest.mark.parametrize('question', [
+    'For part 84, show directly measurement-linked experiments. Table: names only. Place the citations underneath.',
+    'List experiments directly referencing part 84 in a measurement. One name per experiment. Put the sources underneath.',
+])
+def test_measurement_link_description_keeps_an_experiment_list(question):
     proposal = part_plan('84', presentation=dict(format='table', columns=['name'], sourcePlacement='afterTable'))
     proposal['action']['relationshipKinds'] = ['direct-records']
     reads = []
