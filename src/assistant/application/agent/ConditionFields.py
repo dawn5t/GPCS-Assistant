@@ -3,7 +3,7 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal
 
-from assistant.application.Query import MAX_SEARCH_CONDITIONS, Condition, DialogueAction, QueryPlan, Requirement, SearchAction
+from assistant.application.query.QueryPlan import MAX_SEARCH_CONDITIONS, Condition, DialogueAction, QueryPlan, Requirement, SearchAction
 from assistant.application.agent.QueryIntent import QUOTED_NAME, without_format_examples
 
 

@@ -2,7 +2,7 @@
 import re
 from decimal import Decimal, InvalidOperation
 from typing import Literal
-from assistant.application.Query import ObjectAction, SearchAction, MethodAction, CatalogAction, DialogueAction, QueryPlan
+from assistant.application.query.QueryPlan import ObjectAction, SearchAction, MethodAction, CatalogAction, DialogueAction, QueryPlan
 from assistant.application.agent.QueryIntent import (
     ENTITY, QUOTED_NAME, explicit_context_scope, numbered_mentions, has_named_target, record_reference_matches, typed_reference,
     excluded_object_mentions, literal_entity_name, postposed_target_names, requested_object_ids, without_format_examples,
@@ -10,7 +10,7 @@ from assistant.application.agent.QueryIntent import (
 from assistant.application.agent.ConditionFields import previous_condition, requested_removals
 from assistant.application.agent.AssociationIntent import requests_record_listing, requests_record_rows
 from assistant.application.agent.RecordProjection import matched_experiment_rows
-from assistant.application.Query import CATALOG_FIELDS
+from assistant.application.query.QueryPlan import CATALOG_FIELDS
 from assistant.application.query.Fields import FIELDS
 
 SPECIES_ALIASES: dict[str, tuple[str, ...]] = {

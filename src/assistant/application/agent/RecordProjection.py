@@ -1,7 +1,7 @@
 """Ground the display columns of an exact measurement record."""
 import re
 
-from assistant.application.Query import Presentation, QueryPlan
+from assistant.application.query.QueryPlan import Presentation, QueryPlan
 from assistant.application.agent.AssociationIntent import requests_record_listing
 from assistant.application.agent.QueryIntent import QUOTED_NAME, without_format_examples
 

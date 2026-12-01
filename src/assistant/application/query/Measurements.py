@@ -1,5 +1,5 @@
 """Read an exact experiment record without interpreting its opaque identifier."""
-from assistant.application.Reply import text
+from assistant.application.conversation.Reply import text
 from assistant.application.query.Retrieval import experiment
 from assistant.contracts.Failure import Failure
 

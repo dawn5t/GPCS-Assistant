@@ -2,8 +2,8 @@
 import re
 from typing import TypeVar
 
-from assistant.application.Query import Condition, Host
-from assistant.application.Query import CatalogAction, MethodAction, ObjectAction, PlannedQuery, QueryPlan, SearchAction, Target
+from assistant.application.query.QueryPlan import Condition, Host
+from assistant.application.query.QueryPlan import CatalogAction, MethodAction, ObjectAction, PlannedQuery, QueryPlan, SearchAction, Target
 from assistant.application.agent.ConditionFields import (
     bound_ops, condition_change_evidence, condition_mentions, experiment_source_columns, referenced_value_mention, requested_removals,
     verified_value_change,

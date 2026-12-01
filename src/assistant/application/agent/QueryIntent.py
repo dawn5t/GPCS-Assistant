@@ -1,8 +1,8 @@
 """Validate typed identifier mentions; this module does not route free questions."""
 import re
 from typing import Literal
-from assistant.application.Query import Target, TargetKind
-from assistant.application.Reply import QueryError
+from assistant.application.query.QueryPlan import Target, TargetKind
+from assistant.application.conversation.Reply import QueryError
 from assistant.contracts.Contracts import ObjectRef, EntityKind
 
 

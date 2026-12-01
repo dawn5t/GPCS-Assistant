@@ -4,7 +4,7 @@ import re
 
 from pydantic import Field, ValidationError
 
-from assistant.application.Query import Action, Condition, DialogueAction, Host, MethodAction, ObjectAction, QueryPlan, QueryValue, Requirement, SearchAction, Target
+from assistant.application.query.QueryPlan import Action, Condition, DialogueAction, Host, MethodAction, ObjectAction, QueryPlan, QueryValue, Requirement, SearchAction, Target
 from assistant.application.agent.QueryIntent import without_format_examples
 from assistant.application.agent.Validation import requires_exact_title
 

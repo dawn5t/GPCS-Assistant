@@ -1,5 +1,5 @@
 """Read explicitly requested public fields, preserving values and visible segments."""
-from assistant.application.Reply import text
+from assistant.application.conversation.Reply import text
 import json
 from hashlib import sha256
 import operator

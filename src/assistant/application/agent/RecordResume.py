@@ -6,8 +6,8 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
-from assistant.application.Conversation import PendingClarification
-from assistant.application.Query import ObjectAction, PlannedQuery, PlanUnverified, QueryPlan, QueryValue, Requirement, Target
+from assistant.application.conversation.Conversation import PendingClarification
+from assistant.application.query.QueryPlan import ObjectAction, PlannedQuery, PlanUnverified, QueryPlan, QueryValue, Requirement, Target
 from assistant.application.agent.ConditionFields import condition_mentions
 from assistant.application.agent.QueryIntent import (
     ID_WIDTH, QUOTED_NAME, excluded_object_mentions, explicit_context_scope, has_named_target, numbered_mentions,

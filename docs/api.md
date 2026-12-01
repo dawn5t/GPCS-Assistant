@@ -1,6 +1,6 @@
-# 首版接口及对话约定
+# 接口及对话约定
 
-本文件定义首版只读接口与会话行为，配合 [架构说明](architecture.md) 和 [运行部署](deployment.md) 使用。唯一数据源为 GPCS。这里定义网页与助手的交互；实际访问身份由目标部署的可信认证入口确定。
+本文件定义查询、会话与实验录入接口，配合 [架构说明](architecture.md) 和 [运行部署](deployment.md) 使用。网页与助手的访问身份由目标部署的可信认证入口确定。
 
 ## 1. 数据范围
 
@@ -21,7 +21,88 @@ GET /assistant/capabilities 的成功响应示例使用合成范围标识。
 
 scopeKey 为服务端给当前访问范围的非敏感标识，不能包含凭据。它用来检测客户端状态是否过期；每轮查询仍独立验证访问身份。accessMode 取 shared 或 authenticated。服务端尚未确定允许范围时 available 为 false，reasonCode 为 scope_unresolved；上游暂时不可达时为 gpcs_unavailable。此接口无需调用模型。
 
+实验录入权限通过单独的能力接口取得。下面的查询范围和聊天 Cookie 继续用于读取和会话。 [实验录入 v1](#实验录入-v1)
+
 authenticated 尚未接入可信身份适配，当前保持不可用；shared 模式的数据权限固定为获准共享的同一数据集，会话隔离另用服务端签发的随机浏览器 Cookie。Cookie 名为 gpcs_assistant_browser，capabilities 保留既有随机值并续期 Max-Age=31536000（一年），采用 HttpOnly、SameSite=Lax，正式 HTTPS 环境设置 Secure；它只隔离聊天状态。每个浏览器最多 5 个会话，不同浏览器不能凭 conversationId 读取对方对话。身份或授权版本变化时生成新的 scopeKey。共享模式下全服务最多 100 个活动会话，达到上限返回 429 service_busy，会话过期释放名额后可重试。100 为控制单进程总内存的初始上限，须测试到界限处和超限行为。
+
+## 实验录入 v1
+
+请求经本机同源认证代理发起。代理确认操作者后注入上传凭据。POST 另校验配置的 Origin。
+
+| 请求 | 输入与结果 |
+| --- | --- |
+| GET /assistant/experiment-uploads | 返回 `available`，可用时附 `targetLabel`，可用草稿通过 `draftsAvailable` 公布 |
+| POST /assistant/experiment-uploads/{request_id} | 客户端先保存 UUID，再发送 multipart 的单个 `file` 字段 |
+| GET /assistant/experiment-uploads/{request_id} | 读取原任务状态，待核对时查询 GPCS |
+| GET /assistant/experiment-uploads/{request_id}/report | 在同一操作者范围内返回可保存的 UTF-8 HTML |
+
+任务响应包含 `requestId`、`status`、`experimentId`（适用时）和同源 `reportUrl`。`verified` 表示本次取得登记编号且回读一致。`existing` 表示已有记录一致，若本次写入未证实，报告会说明。`processing` 代表预检或跟随同一实验，`awaiting_readback` 代表已有编号且详情暂不可用，`uncertain` 表示登记结果待核对。其余状态为 `blocked`、`reservation_conflict`、`rejected` 或 `mismatch`，各自在报告中给出原因。相同 UUID 收到不同输入返回 409。
+
+输入为 UTF-8 CSV 或一张 `Measurements` 工作表的 XLSX。第 1 行是字段。使用公式时须保存计算结果。必填列是 `ID`、`Sample`、`Context`、`SourceQC` 和配置指定的测量、Part、条件列。记录与样本使用以字母或下划线开头的稳定文本 ID，避开 Core 保留的 `None` 与 `none`。SourceQC 填 `include` 或 `exclude:原因`。测量使用保真的有限数值，可附配置中指定的单位。源称由固定配置解析为已审核的目标数字编号。 [配置示例](deployment.md#实验录入-v1-本机预览)
+
+### 实验草稿
+
+草稿路径以 `/assistant/experiment-uploads/drafts/{draftId}` 开头。客户端在创建前保存 UUID。请求沿用直接上传的操作者、目标库和 Origin 校验。
+
+| 请求 | 输入与效果 |
+| --- | --- |
+| POST 草稿路径 | multipart 单个 `file`。保存原件并预检，回传默认作者、日期和方法 |
+| GET 草稿路径 | 读取当前草稿。已确认时携带原请求和回执 |
+| POST 草稿路径 + `/edit` | JSON `{version, author?, date?, methodId?}`。日期为 YYYY-MM-DD，方法为目标库正整数编号 |
+| POST 草稿路径 + `/suggest` | JSON `{version, instruction}`。核对模型建议或返回澄清 |
+| POST 草稿路径 + `/confirm` | JSON `{version}`。明确确认这一版本，并保存固定提交编号 |
+| POST 草稿路径 + `/recheck` | JSON `{version}`。重核待处理的草稿或原提交 |
+
+响应包含 `draftId`、`version`、`status`、`targetLabel`、`experimentName`、`sourceName`、`fields`、`issues`、`changes`、`requestId`、`receipt`、`previousReceipts` 与 `clarification`。`fields` 包含 `author`、`date`、`methodId` 和 `methodName`。问题带位置、代码和说明。变更带字段、旧值、新值及手动或模型来源。当前任务状态和报告在 `receipt`，写前阻断后被新版本替代的报告链接保存在 `previousReceipts`。
+
+`needs_review` 表示有待处理的预检问题，`ready` 表示当前版本可以确认，`confirmed` 表示版本已绑定提交，登记和核对结果由回执给出。过期版本返回 409，浏览器读取当前草稿后再决定操作。已确认版本重试沿用原提交编号。未知写入结果继续按原任务回查。
+
+实验草稿同时返回 `missingReferences` 和 `linkedReferences`。缺项包含 `kind`、`alias`、`locations`。方法缺项的 `alias` 为空，元件与遗传背景的别名保留源表字面值。`POST /assistant/experiment-uploads/drafts/{draftId}/link` 接收 `{version, kind, alias, objectDraftId}`。对象草稿必须属于同一可信操作者及目标库，且有已核验的正编号回执。助手回查当前对象身份，再向实验草稿保存新版本和对象报告链接。回填只写草稿，实验登记仍走单独的确认。
+
+### 方法 INPUT 草稿
+
+经认证的录入能力 GET 可以返回 `entryTypes: ["method"]`。单独开启方法时返回 `experimentAvailable: false`。旧部署省略这些可选字段。方法草稿使用 `/assistant/experiment-uploads/methods/drafts/{draftId}`。所有 POST 校验配置的 Origin。
+
+| 请求 | 输入与效果 |
+| --- | --- |
+| POST 草稿路径 | JSON `{name, author, date, operations}`。每个步骤含 `name` 和 `description`，按输入顺序。返回规范化草稿及预检结果 |
+| GET 草稿路径 | 读取草稿与登记状态 |
+| POST 草稿路径 + `/edit` | 保存同一组完整字段及 `version` |
+| POST 草稿路径 + `/confirm` | JSON `{version}`。冻结当前版本、登记，并按实际编号回读 |
+| POST 草稿路径 + `/recheck` | JSON `{version}`。预检或核对当前任务 |
+| GET `/assistant/experiment-uploads/methods/receipts/{requestId}/report` | 同一操作者查看方法 QC |
+
+草稿响应包含 `draftId`、`version`、`status`、`targetLabel`、`fields`、`issues`、`receipt` 与 `previousReceipts`。回执包含 `requestId`、`status`、`objectId` 与 `reportUrl`。确认只作用于显示的版本。核验对照标题、日期、作者、步骤及其顺序和空引用。已进入可能写入状态的任务按原回执读取恢复。目标拒绝和名称占用冲突可以重新预检，旧报告连同确认内容继续可查。
+
+### 元件 GenBank 草稿
+
+能力返回 `entryTypes` 中的 `part` 时，使用 `/assistant/experiment-uploads/parts/drafts/{draftId}`。建立草稿用 multipart 的单个 `file` 和 `data`，后者为 JSON 文本 `{name, functionality, note}`。文件接受一个 `.gb` 或 `.gbk`。名称由用户给出，需匹配原件中一个明确的标签以及该名称、类型、原件对应的目标库审批。预检保留文件原始字节。QC 显示审批依据，原核非 CDS 的审批参照项目 V1.0。
+
+GET 恢复草稿，POST `/edit` 接收完整字段和 `version`，POST `/confirm` 或 `/recheck` 接收 `{version}`。报告位于 `/assistant/experiment-uploads/parts/receipts/{requestId}/report`。回执沿用方法的字段，`source` 额外提供文件名、大小、SHA-256 和已经匹配的标签。已取得编号的核验包括名称、类型、说明、原件归档记录和下载内容。
+
+### 遗传背景 GenBank 草稿
+
+能力返回 `entryTypes` 中的 `context` 时，使用 `/assistant/experiment-uploads/contexts/drafts/{draftId}`。multipart 接收单个 `.gb` 或 `.gbk` 文件及 `data`，后者为 JSON 文本 `{name, host, contextType}`。类型可选 `replication`、`transcription`、`translation` 或 `other`。其他字段沿用草稿的版本、确认和回执约定。报告路径为 `/assistant/experiment-uploads/contexts/receipts/{requestId}/report`。
+
+正编号回读核验名称、宿主、类型、引用与单元概要。原始文件由 Assistant 私有保存并记录 SHA-256。报告列出 GPCS 实际提供的回读范围。响应丢失且缺少正编号时，原请求保持待核对，不按同名记录确认。
+
+### 实验资料整批录入
+
+获授权的入口在 `GET /assistant/experiment-uploads` 返回 `batchAvailable`，以及 `batchLimits` 中的 `maxFiles`、`maxFileBytes` 和 `maxTotalBytes`。一场实验可以同时包含多份元件和背景图谱。Web 在同一批次逐件传输，Assistant 按源表位置和依赖关系统一整理及核对。原件、批次状态、预检和回执均归当前操作者及目标库。
+
+下表路径以 `/assistant/experiment-uploads/batches/{batchId}` 为起点，`batchId` 和 `fileId` 使用 UUID。写请求使用同源校验及可信代理授权。
+
+| 请求 | 操作 |
+| --- | --- |
+| `POST`、`GET` 批次路径 | 创建批次或读当前状态。重复创建返回已有批次。 |
+| `POST /files/{fileId}` | 暂存一份 multipart `file`。同一编号和原件重复发送返回原收件，同一编号换件返回 409。 |
+| `POST /files/{fileId}/remove` | 以 `{version}` 在首次确认前移除或取消该文件编号，释放对应的收件额度。 |
+| `POST /prepare` | 以 `{version, fileIds, note}` 整理指定原件。生成新的计划版本，以及拟登记、复用和待核对项。省略 `note` 或传 null 时沿用批次已保存的说明，空字符串明确清空。 |
+| `POST /confirm` | 以 `{version}` 确认已准备的版本并启动登记。重复确认查看原结果。 |
+| `POST /resume` | 以 `{version}` 恢复原已确认批次并核对待确认的登记结果。 |
+| `GET /report` | 读取受保护的预检或汇总 QC，包括逐条关联、原件摘要和各项回执。 |
+
+批次状态为 `collecting`、`needs_input`、`ready`、`running`、`complete` 或 `partial`。响应包含 `batchId`、`version`、`targetLabel`、`files`、`items` 和 `issues`。`appliedNote` 是当前批次已保存的说明。`preview` 提供实验元数据、测量数和部分记录供页面展示。`reviewUrl` 提供完整预检，登记过程及最终结果使用 `reportUrl`。单个登记项保留来源位置、证据、实际编号和可用回执。结果未知时保留原请求。`canAmend` 标记部分完成的批次可以修订未写操作，已完成对象保留原登记证据。
 
 ## 2. 会话与请求
 

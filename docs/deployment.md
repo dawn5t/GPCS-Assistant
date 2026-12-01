@@ -30,6 +30,58 @@ python -m venv .venv
 
 测试通过公开 HTTP 入口使用模拟 GPCS 和模型响应及临时 SQLite。目标环境联调还需核对实际数据范围、模型连接及响应耗时。Starlette TestClient 当前有 httpx 弃用提示，升级依赖时需复查。
 
+## 实验录入 v1 本机预览
+
+配置 `GPCS_ASSISTANT_UPLOAD_PROFILE` 启用录入。将 Web 构建结果、只读 API 和 Assistant 路由放在同一回环地址下。入口代理认证单一操作者，去除传入的 `X-GPCS-Upload-Token`，仅对获认证的上传路由注入服务端令牌。代理维持浏览器 Origin 和 multipart Content-Length，转发报告安全头。Assistant 与可写 GPCS API 各自绑定回环。浏览器访问的 GPCS API 使用只读路由，上游写凭据留在服务端并限于隔离库。
+
+| GPCS_ASSISTANT_ 配置后缀 | 用途 |
+| --- | --- |
+| UPLOAD_PROFILE | 私有 JSON 路径，每个配置绑定一个实验键和实验名 |
+| UPLOAD_URL、UPLOAD_AUTHORIZATION | 固定回环 API 地址（含 /api）及上游服务端授权头 |
+| UPLOAD_ORIGIN、UPLOAD_TOKEN | 浏览器同源入口及可信代理注入的随机令牌，至少 32 个字符 |
+| UPLOAD_TARGET_KEY、UPLOAD_OPERATOR_KEY | 库和操作者的稳定标识。同库轮换凭据时沿用库标识，更换库或操作者时更新相应标识 |
+| UPLOAD_DIRECTORY | 私有可写目录，存放 `receipts.sqlite3` 与 `drafts.sqlite3`。同库重启和重试沿用此目录 |
+| UPLOAD_MAX_BYTES、UPLOAD_UNPACKED_BYTES、UPLOAD_ROWS | 文件默认 1 MiB、XLSX 解包默认 16 MiB、默认最多 512 个数据行 |
+| UPLOAD_OBJECTS、UPLOAD_CATALOG_PAGES、UPLOAD_DEADLINE | 每类对象默认 32 个、查重最多 50 页、文件传输与各上游阶段各自默认 25 秒 |
+| UPLOAD_DRAFT_INSTRUCTION_CHARS | 草稿修订指令默认最多 2000 个字符，超出返回 422 |
+
+草稿路由沿用录入代理的令牌和 Origin。允许 `/assistant/experiment-uploads/drafts/{UUID}` 的 GET、POST，以及其 `/edit`、`/suggest`、`/confirm`、`/recheck`、`/link` POST。对象回填使用独立对象草稿的已核验回执，需要相应对象类型已启用。备份或迁移时一并保留实验与已启用对象的录入数据库。草稿原件和修订均为私有录入状态。未配置模型时可以直接编辑草稿。
+
+方法录入通过 `GPCS_ASSISTANT_UPLOAD_ENTRY_TYPES=["method"]` 单独开启，可与实验配置同时使用。使用相同的目标库、可信代理令牌、Origin、操作者标识与私有目录。可用 `GPCS_ASSISTANT_UPLOAD_TARGET_LABEL` 指定显示名称，缺省取实验配置的名称或目标标识。目标 GPCS 库需启用 Method INPUT 模板并授权方法登记。代理须放行[方法草稿及报告路由](api.md#方法-input-草稿)。备份包含方法草稿及回执存储文件。
+
+元件录入将 `part` 加到 `GPCS_ASSISTANT_UPLOAD_ENTRY_TYPES`。目标需启用单文件 GenBank，并放行[元件草稿及报告路由](api.md#元件-genbank-草稿)。`GPCS_ASSISTANT_UPLOAD_PART_NAME_APPROVALS` 指向部署侧的私有 JSON 数组，元素包含已批准的 `name`、`functionality`、原件 `sha256` 和审批 `reference`。应用启动时读取。元件预检和确认都要求三个字段精确匹配一条审批，审批依据随确认版本保留。配置缺省时仍能预检并查看具体待办原因。
+
+遗传背景录入将 `context` 加到 `GPCS_ASSISTANT_UPLOAD_ENTRY_TYPES`，目标需启用单文件背景 GenBank，并放行[遗传背景草稿及报告路由](api.md#遗传背景-genbank-草稿)。备份保留各已启用类型的私有存储及回执。
+
+以下配置使用合成名称与编号。启用前，在目标库核实对象详情、CSV 模板及元数据规格。`templateFile` 默认要求 `experiment-registration.csv`，可显式配置其他已获准模板。变更 API 地址前先归档待核对回执，并核实迁移后的库和实验身份。
+
+```json
+{
+  "key": "synthetic-experiment-01",
+  "targetLabel": "本地隔离库",
+  "name": "合成测量 01",
+  "date": "2026-11-30",
+  "author": "Preview",
+  "method": {"id": 301, "name": "Synthetic Preview Method"},
+  "contexts": {"TEST-CONTEXT": {"id": 201, "name": "Synthetic Preview Context"}},
+  "parts": {"TEST-PART": {"id": 101, "name": "Synthetic Preview Part"}},
+  "partColumns": ["Part"],
+  "measures": {"Signal": "AU"},
+  "recordConditions": {},
+  "globalConditions": {}
+}
+```
+
+示例表头为 `ID,Sample,Context,Part,Signal,SourceQC`。从面板发起后，按报告中的编号核对测量和关联。任务原件、正式 CSV 与回执存于同一个私有 SQLite，和数据集一起备份。停用时移除上传配置、重启 Assistant，并撤掉代理写凭据。恢复运行时按原请求 UUID 核对待处理状态。
+
+### 整批录入
+
+在已配置可写实验录入的隔离环境启用 `GPCS_ASSISTANT_UPLOAD_BATCH_ENABLED=true`，并在 `GPCS_ASSISTANT_UPLOAD_ENTRY_TYPES` 开启相应的对象登记入口。可信同源代理保留既有身份和请求体限制，另放行 [整批录入接口](api.md#实验资料整批录入)所列路径。浏览器一次选文件，先按单件分开传输，确认后服务端逐项核验并登记。
+
+`GPCS_ASSISTANT_UPLOAD_BATCH_FILES` 默认 64，`GPCS_ASSISTANT_UPLOAD_BATCH_BYTES` 默认 24 MiB，分别约束暂存文件数和合计大小。单件仍受 `GPCS_ASSISTANT_UPLOAD_MAX_BYTES` 和代理限制。`GPCS_ASSISTANT_UPLOAD_OBJECTS` 确定每类可核对的不同引用数，`GPCS_ASSISTANT_UPLOAD_BATCH_PARALLELISM` 控制批次内的上游并发，默认 4。`batches.sqlite3` 在既有写入目录保存批次计划、原件和进度。备份应包括该目录及子对象回执。常规录入和查询使用原来的配置。
+
+采用用户经授权的模型线路并希望使用可选辅助整理时，启用 `GPCS_ASSISTANT_UPLOAD_BATCH_MODEL=true`。合规范围内仅发送必要表头、校验代码和候选槽位，完整表格、图谱、方法原件和上游凭据留在服务器。关闭模型后仍可使用确定性整理和整批登记。
+
 ## 配置
 
 首次部署时，在新机的 `GPCS-Assistant` 根目录将 [`.env.example`](../.env.example) 复制为 `.env`，并从该目录启动 Assistant。模型提供方和密钥直接在 `.env` 中填写，见[配置示例](#模型提供方)。

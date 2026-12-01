@@ -1,7 +1,7 @@
 """Express existing scripted model decisions using the planner's requested wire format."""
 import json
 
-from assistant.application.Query import QueryPlan
+from assistant.application.query.QueryPlan import QueryPlan
 
 
 def model_content(request, scripted):

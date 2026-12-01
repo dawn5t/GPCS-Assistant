@@ -7,7 +7,7 @@ from time import perf_counter
 from uuid import uuid4
 
 from assistant.application.query.Retrieval import notice, verified_kinds
-from assistant.application.Reply import text
+from assistant.application.conversation.Reply import text
 from assistant.contracts.Failure import Failure
 from assistant.infrastructure.GPCSClient import GPCS
 

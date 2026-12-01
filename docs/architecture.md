@@ -2,14 +2,16 @@
 
 ## 系统边界
 
-GPCS Assistant 是独立运行的只读查询服务。GPCS-Web 通过同源代理访问 `/assistant`。助手从固定的 GPCS API 取证，按需要调用模型服务，并将会话历史保存在 SQLite。
+GPCS Assistant 独立运行。GPCS-Web 通过同源代理访问 `/assistant`。问答从固定的 GPCS API 取证，按需要调用模型服务，并将会话历史保存在 SQLite。实验录入由经过认证的操作者启用，使用专用的固定 GPCS 目标和私有状态。
 
 ```mermaid
 graph LR
     Web["GPCS-Web"] -->|同源 /assistant| Assistant["GPCS Assistant"]
     Assistant -->|只读 HTTP| API["GPCS API"]
+    Assistant -->|经确认的实验登记与回读| Target["配置的录入目标"]
     Assistant -->|计划与可选摘要| Model["模型服务"]
     Assistant -->|读写历史| History[(SQLite)]
+    Assistant -->|草稿、占用与回执| Intake[(录入 SQLite)]
 ```
 
 ## 模块职责
@@ -20,10 +22,22 @@ graph LR
 | --- | --- |
 | `App.py`、`Settings.py` | 读取配置并装配应用及其依赖。 |
 | `service/`、`contracts/` | 处理 HTTP 请求与响应，定义输入、输出和错误类型。 |
-| `application/agent/` | 编排一次查询，校验计划，组织回答与来源。 |
-| `application/query/` | 执行各类只读查询，整理记录及来源证据。 |
-| `application/Access.py`、`application/Conversation.py`、`application/SourceAccess.py` | 管理访问范围与会话，并复核已有回答的来源权限。 |
+| `application/access/` | 确定共享访问范围，复核历史回答与缓存结果的来源权限。 |
+| `application/agent/` | 模型规划与校验，调度查询并编排回答。 |
+| `application/conversation/` | 管理会话状态、请求去重、回复偏好与系统消息。 |
+| `application/query/` | 定义执行计划，执行只读查询并整理记录、分页和来源。 |
+| `application/upload/` | 将实验文件整理为正式输入，管理草稿版本，编排确认、登记、恢复与回读核对。 |
 | `infrastructure/` | 封装 GPCS 和模型的请求协议，以及 SQLite 历史读写。 |
+
+实验录入经可信入口访问 `service/UploadRoutes.py`。可以直接上传已整理的实验文件，也可以从服务端草稿修订作者、日期和已有方法。手动与模型修订都通过程序校验。模型只接收用户指令和三个可编辑字段。明确确认某个草稿版本后，沿用直接上传的登记与核对流程。实验客户端使用单独配置的固定 GPCS API。原件、冻结输入、变更、实验键占用与恢复回执保存在专用 SQLite 文件中。查询与录入分别装配客户端。报告由回执生成，在同源浏览器中打开。 [上传接口](api.md#实验录入-v1)
+
+方法录入沿用可信录入代理和固定目标。方法草稿定义有序步骤、可核对的元数据和独立回执。应用层负责版本、登记与回读，目标客户端按 GPCS Method INPUT 规格组装登记数据。存储以同一目标和方法名称协调登记。方法回执和验证报告保留目标、确认内容与详情。 [方法接口](api.md#方法-input-草稿)
+
+元件录入保存用户选择的原始文件和已核对名称。应用层将名称及类型交由既有 GPCS 登记接口处理，以实际编号、详情和原件归档生成核验结果。目录同名查重与已知编号的回读各自验证身份。 [元件接口](api.md#元件-genbank-草稿)
+
+遗传背景与元件共用 GenBank 原件请求解析。遗传背景草稿保留原件和其摘要，按实际编号回读当前 GPCS 提供的元数据和单元概要。上下游登记契约和报告由此类型的模块维护。 [遗传背景接口](api.md#遗传背景-genbank-草稿)
+
+实验预检保留未映射的源别名及位置。回填读取同一操作者、同一目标的对象确认回执，并回查编号及名称。新的引用保存在实验草稿版本内，参与正式转换、登记前复核与实验 QC。对象草稿与实验各自确认和登记。 [草稿接口](api.md#实验草稿)
 
 ## 一次查询的流程
 

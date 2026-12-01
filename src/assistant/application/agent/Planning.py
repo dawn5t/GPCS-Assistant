@@ -3,14 +3,14 @@ import re
 from dataclasses import replace
 from time import perf_counter
 from typing import Literal
-from assistant.application.Conversation import PendingClarification
-from assistant.application.Query import MAX_SEARCH_CONDITIONS
-from assistant.application.Reply import text
+from assistant.application.conversation.Conversation import PendingClarification
+from assistant.application.query.QueryPlan import MAX_SEARCH_CONDITIONS
+from assistant.application.conversation.Reply import text
 from assistant.contracts.Contracts import Query
 from assistant.application.agent.AssociationIntent import (
     association_intent, association_errors, confirmed_association_intent, quoted_relationship_kinds,
 )
-from assistant.application.Query import (
+from assistant.application.query.QueryPlan import (
     CatalogAction, DialogueAction, MethodAction, ObjectAction, PlannedQuery, PlanUnverified, QueryPlan, Requirement,
     SearchAction, Target, UnverifiedDraft,
 )

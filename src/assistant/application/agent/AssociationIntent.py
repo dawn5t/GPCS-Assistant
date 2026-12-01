@@ -3,7 +3,7 @@ from dataclasses import dataclass, replace
 import re
 from typing import Literal
 
-from assistant.application.Query import DialogueAction, ObjectAction, QueryPlan
+from assistant.application.query.QueryPlan import DialogueAction, ObjectAction, QueryPlan
 from assistant.application.agent.QueryIntent import MEASUREMENT_LOCATION, QUOTED_NAME, numbered_mentions, without_format_examples
 
 
