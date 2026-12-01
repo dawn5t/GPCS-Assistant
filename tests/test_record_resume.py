@@ -59,6 +59,43 @@ def test_record_evidence_repair_keeps_the_valid_identity_and_display(repair, exp
     assert [source['sourceId'] for source in answer['sources']] == ['experiment:742']
 
 
+@pytest.mark.parametrize('confirmation', ['same-record', 'different-record', 'missing-evidence', 'different-quote', 'set'])
+def test_evidence_only_reply_can_restate_the_record_without_replacing_it(confirmation):
+    quote = '实际要查的是 TX_5'
+    question = f'我正在看另一页。请查实验 742 的 TX_5。表格排版参考 TX_8，{quote}。'
+    target = {'type': 'experiment', 'mode': 'id', 'id': '742'}
+    proposal = {'action': {'tool': 'record_measurements', 'target': target, 'recordId': 'TX_5'},
+                'presentation': {'format': 'table', 'columns': ['value', 'source']},
+                'requirements': [{'role': 'target', 'path': 'action.recordId', 'quote': 'TX_5',
+                                  'source': 'current', 'start': question.index('742')}]}
+    evidence = {'role': 'target', 'path': 'action.recordId', 'quote': quote, 'source': 'current'}
+    change = {'operation': 'set' if confirmation == 'set' else 'confirm', 'field': 'action.recordId',
+              'value': 'TX_8' if confirmation == 'different-record' else 'TX_5',
+              'quote': 'TX_5' if confirmation == 'different-quote' else quote, 'source': 'current'}
+    repair = {'changes': [change], 'evidence': [] if confirmation == 'missing-evidence' else [evidence]}
+    reads = []
+
+    def catalog(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(request.url.path)
+        return httpx.Response(200, json={'ID': 742, 'name': 'Example', 'records': [
+            {'ID': 'TX_5', 'name': 'Reading', 'value': 0, 'unit': ''}]})
+
+    with scenario_client({question: [proposal, repair]}, catalog) as client:
+        client.get('/assistant/capabilities')
+        page = {'type': 'experiment', 'id': '743'}
+        if confirmation != 'same-record':
+            expect_plan_unverified(client, 'repeated-record-evidence', question, pageObject=page)
+            assert not reads
+            return
+        answer = ask(client, 'repeated-record-evidence', question, pageObject=page)
+    assert reads == ['/api/experiment/detail/742']
+    assert answer['display']['columns'] == ['value', 'source']
+    assert [(fact['recordId'], fact['value']) for fact in answer['facts']] == [('TX_5', 0)]
+    assert [source['sourceId'] for source in answer['sources']] == ['experiment:742']
+
+
 @pytest.mark.parametrize('instruction,replacement,expected,parent_phrase', [
     ('Use Y_9', 'Y_9', True, 'in the same experiment'),
     ('Use Y_9', 'Y_9', True, 'in that same experiment'),

@@ -71,9 +71,19 @@ def merge_correction(draft: QueryPlan, correction: Correction, allowed: set[str]
     used = set()
     for change in correction.changes:
         path = change.field
-        if path not in allowed or path in used:
+        if path in used:
             raise ValueError('The correction changed a locked or repeated field.')
         used.add(path)
+        if path not in allowed:
+            # A confirmation can repeat the locked record in both response fields.
+            # Only the matching evidence below is applied and validated.
+            if (path == 'action.recordId' and path in evidence_paths and change.operation == 'confirm'
+                    and isinstance(draft.action, ObjectAction) and change.value == draft.action.recordId
+                    and any(item.path == path and item.quote == change.quote and item.source == change.source
+                            and (item.start is None or change.start is None or item.start == change.start)
+                            for item in correction.evidence)):
+                continue
+            raise ValueError('The correction changed a locked or repeated field.')
         original = sources.get(change.source, '')
         evidence = original if path.startswith('presentation.') else without_format_examples(original)
         starts = [m.start() for m in re.finditer(re.escape(change.quote), evidence)]
