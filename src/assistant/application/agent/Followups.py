@@ -50,7 +50,8 @@ def _has_evidence(plan: QueryPlan, role: str, path: str) -> bool:
 
 
 def revise_query(previous: PlannedQuery, change: QueryPlan, message: str,
-                 requested_fields: tuple[str, ...], *, relationship_changed: bool = False) -> PlannedQuery:
+                 requested_fields: tuple[str, ...], *, relationship_changed: bool = False,
+                 value_only: bool = False) -> PlannedQuery:
     original = previous.plan.action
     update = change.action
     if type(original) is not type(update) or original.tool != update.tool:
@@ -121,7 +122,7 @@ def revise_query(previous: PlannedQuery, change: QueryPlan, message: str,
                 i = int(match[3])
                 index = merged_indexes[i] if match[2] == 'conditions' else action.hosts.index(update.hosts[i])
                 requirement.path = f'action.{match[2]}[{index}]{match[4]}'
-        if _has_evidence(change, 'range', 'action.resultRange'):
+        if not value_only and _has_evidence(change, 'range', 'action.resultRange'):
             action.resultRange = update.resultRange
         if not action.conditions and not action.hosts:
             raise ValueError('Choose at least one filter to keep.')
@@ -159,9 +160,10 @@ def revise_query(previous: PlannedQuery, change: QueryPlan, message: str,
         raise ValueError('A different catalog search is a new query.')
 
     display = previous.plan.presentation.model_copy(deep=True)
-    for name, value in change.presentation.model_dump(exclude_unset=True).items():
-        if (_has_evidence(change, 'presentation', f'presentation.{name}')
-                or _has_evidence(change, 'presentation', 'presentation')):
-            setattr(display, name, value)
+    if not value_only:
+        for name, value in change.presentation.model_dump(exclude_unset=True).items():
+            if (_has_evidence(change, 'presentation', f'presentation.{name}')
+                    or _has_evidence(change, 'presentation', 'presentation')):
+                setattr(display, name, value)
     plan = change.model_copy(update={'action': action, 'presentation': display})
     return PlannedQuery(plan, message, tuple(fields))

@@ -49,11 +49,17 @@ _DEFERRED_CLAUSE_END = re.compile(r'[，、。；？！,;?!\r\n]')
 _CLAUSE_END = re.compile(_DEFERRED_CLAUSE_END.pattern + r'|(?:并且|以及|并|且|或)|\b(?:and|or|but)\b', re.I)
 _COLUMN_LABEL = re.compile(r'(?:列名|表头|展示列|输出字段|\b(?:column|header)(?:\s+name)?)\s*[:：]?\s*$', re.I)
 _DISPLAY_SUFFIX = re.compile(r'\s*(?:这一列|这列|的列名|字段名|(?:column|header|values?)\b)', re.I)
-_SET_VALUE = re.compile(r'\s*(?:(?:改|换|替换|设置)(?:成|为|用)|(?:set|change|switch)(?:\s+it)?\s+to)\s*', re.I)
+_SET_VALUE = re.compile(r'\s*(?:(?:再\s*)?(?:改|换|替换|设置)(?:成|为|用)|(?:set|change|switch)(?:\s+it)?\s+to)\s*', re.I)
 KEEP_FILTERS = re.compile(
     r'(?:其余|其他|其它)(?:的?条件)?(?:都|均)?(?:照(?:旧|刚才|原来|之前|上次)|不变|保持(?:原样|不变))|'
+    r'保留\s*(?:原(?:来的?|有的?)?\s*)?宿主(?:标签)?(?:\s*(?:及|和|与)\s*原(?:有的?)?(?:输出|展示)?列)?|'
+    r'宿主(?:标签)?\s*(?:仍然?|还是)?\s*(?:不变|不动|照旧)|'
     r'\b(?:keep|leave)\s+(?:all\s+)?(?:the\s+)?(?:other\s+(?:filters|conditions)|rest|everything\s+else)'
     r'\s+(?:the\s+same|unchanged|as\s+is)\b', re.I,
+)
+_PRIOR_EMPTY_RESULT = re.compile(
+    r'^\s*(?:刚才|上次|上一轮)(?:那次|的(?:查询|结果))?\s*'
+    r'(?:为空|是空的|没有(?:匹配)?结果)\s*[。.!！]\s*',
 )
 _VALUE_EDIT_END = re.compile(r'\s*(?:(?:吧|即可|就行|please\b)\s*)?(?:[，,。.!！]+\s*)?', re.I)
 _VALUE_CHOICE = r'\s*(?:(?:use|try|just|make it)\s+|(?:那就|就|那)?\s*(?:换成|改成|用|选)?)?\s*'
@@ -417,13 +423,21 @@ def prepare_misplaced_condition_value(plan: QueryPlan, message: str, previous: S
     if not isinstance(action, SearchAction) or len(action.hosts) != 1 or action.removeConditions:
         return None
     wording = without_format_examples(message)
+    value = action.hosts[0].value
     prefix = re.match(_VALUE_CHOICE, wording, re.I)
     operand = _text_operand(wording, prefix.end())
-    if operand is None or action.hosts[0].value != operand[0]:
-        return None
-    tail = wording[operand[1]:]
-    candidates = [item for item in previous.conditions if re.fullmatch(
-        r'\s*[，,]\s*' + _named_value_edit(item.field) + r'[。.!！\s]*', tail, re.I)]
+    candidates = []
+    if operand is not None and value == operand[0]:
+        tail = wording[operand[1]:]
+        candidates = [item for item in previous.conditions if re.fullmatch(
+            r'\s*[，,]\s*' + _named_value_edit(item.field) + r'[。.!！\s]*', tail, re.I)]
+    if not candidates:
+        mentions = condition_mentions(wording, previous.conditions)
+        for item in previous.conditions:
+            replacement = item.model_copy(update={'value': value})
+            if any(mention.value_update and mention.field.casefold() == item.field.casefold()
+                   and _only_replaces_value(replacement, mention, wording) for mention in mentions):
+                candidates.append(item)
     if len(candidates) != 1:
         return None
     condition = candidates[0]
@@ -431,8 +445,8 @@ def prepare_misplaced_condition_value(plan: QueryPlan, message: str, previous: S
         return None
     action.hosts = []
     action.conditions = [condition.model_copy()]
-    plan.requirements = [item for item in plan.requirements
-                         if not re.match(r'(?:action\.)?(?:hosts|conditions)(?:$|\[)', item.path)]
+    action.resultRange = previous.resultRange
+    plan.requirements = []
     return condition.field
 
 
@@ -631,7 +645,7 @@ def _only_replaces_value(condition: Condition, mention: ConditionMention, messag
     if operand is None or operand[0] != condition.value:
         return False
     tail = message[_VALUE_EDIT_END.match(message, operand[1]).end():].strip(' \t\r\n。.!！')
-    prefix = message[:mention.value_start]
+    prefix = _PRIOR_EMPTY_RESULT.sub('', message[:mention.value_start], count=1)
     field = re.escape(mention.requested)
     if re.fullmatch(r'\s*(?:(?:只|仅)\s*)?(?:(?:把|将|please\s+)\s*)?' + field + _SET_VALUE.pattern, prefix, re.I):
         return not tail or KEEP_FILTERS.fullmatch(tail) is not None

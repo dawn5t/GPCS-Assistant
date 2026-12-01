@@ -131,6 +131,12 @@ def test_medium_revisions_accept_a_sentence_particle_and_keep_the_confirmed_host
     for message, value in updates.items():
         revised = search([('Medium', value)])
         revised['continuation'] = 'revision'
+        revised['action']['resultRange'] = 'all'
+        revised['presentation'] = {'columns': ['name']}
+        revised['requirements'].extend([
+            {'role': 'range', 'path': 'action.resultRange', 'quote': message},
+            {'role': 'presentation', 'path': 'presentation.columns', 'quote': message},
+        ])
         proposals[message] = [revised, {'changes': [
             {'operation': 'set', 'field': 'action.conditions[0].value', 'value': value, 'quote': value},
             {'operation': 'set', 'field': 'action.hosts', 'value': [{'value': 'Host-A'}], 'quote': value},
@@ -226,9 +232,13 @@ def test_value_before_a_named_field_cannot_include_a_second_value():
     ('action.conditions[0].value', 'Delta', False),
     ('action.hosts[0].value', 'Gamma', False),
 ])
-def test_named_filter_repair_can_move_a_value_from_host_to_its_actual_slot(field, value, valid):
+@pytest.mark.parametrize('change', [
+    '那就用 Gamma，依旧只换培养基。',
+    '只把培养基替换为 Gamma，保留宿主及原列。',
+    '刚才那次为空。培养基再改为 Gamma，宿主仍不动。',
+])
+def test_named_filter_repair_can_move_a_value_from_host_to_its_actual_slot(field, value, valid, change):
     initial = '查宿主标签精确为 Host-A、培养基为 Beta 的实验，给实验编号和来源。'
-    change = '那就用 Gamma，依旧只换培养基。'
     initial_plan = search([('Medium', 'Beta')])
     initial_plan['action']['hosts'] = [{'value': 'Host-A'}]
     initial_plan['requirements'].append({'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'Host-A'})
@@ -236,7 +246,13 @@ def test_named_filter_repair_can_move_a_value_from_host_to_its_actual_slot(field
     misplaced = search([('Medium', 'Beta')])
     misplaced['continuation'] = 'revision'
     misplaced['action']['hosts'] = [{'value': 'Gamma', 'match': 'exact'}]
-    misplaced['requirements'] = [{'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'Gamma'}]
+    misplaced['action']['resultRange'] = 'all'
+    misplaced['presentation'] = {'columns': ['name']}
+    misplaced['requirements'] = [
+        {'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'Gamma'},
+        {'role': 'presentation', 'path': 'presentation.columns', 'quote': change},
+        {'role': 'range', 'path': 'action.resultRange', 'quote': change},
+    ]
     model_calls = []
 
     def propose(payload):
@@ -260,6 +276,8 @@ def test_named_filter_repair_can_move_a_value_from_host_to_its_actual_slot(field
             expect_plan_unverified(client, 'revise', change, first)
     assert len(model_calls) == 2
     assert model_calls[1]['allowed'] == ['action.conditions[0].value']
+    assert model_calls[1]['previousPlan']['action']['resultRange'] == 'batch'
+    assert model_calls[1]['previousPlan']['presentation']['columns'] == ['experimentId', 'source']
     assert calls == [['Medium']] * (2 if valid else 1)
 
 

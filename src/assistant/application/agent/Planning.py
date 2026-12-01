@@ -553,6 +553,8 @@ async def _propose(model, message, current, previous=None, *, language=None,
             misplaced_field = None
             if proposal.continuation == 'revision' and base is last and isinstance(prior, SearchAction):
                 misplaced_field = prepare_misplaced_condition_value(proposal, message, prior)
+                if misplaced_field is not None:
+                    proposal.presentation = base.plan.presentation.model_copy(deep=True)
             mentions = condition_mentions(question, action.conditions if isinstance(action, SearchAction) else [])
             if filled_condition:
                 mentions = [mention for mention in mentions if mention.field.casefold() != filled_condition.field.casefold()]
@@ -615,7 +617,7 @@ async def _propose(model, message, current, previous=None, *, language=None,
                 return PlannedQuery(QueryPlan(action=request), question)
             errors.extend(checked.errors)
             if misplaced_field is not None:
-                allowed.discard('action.conditions[0]')
+                allowed.difference_update({path for path in allowed if path.startswith(('action.conditions[', 'action.hosts['))})
                 allowed.add('action.conditions[0].value')
                 errors.append(f'The new literal belongs to the verified {misplaced_field} condition. '
                               'Set action.conditions[0].value with that literal and its current quote. '
@@ -682,7 +684,8 @@ async def _propose(model, message, current, previous=None, *, language=None,
                     return PlannedQuery(proposal, question, requested_fields)
                 try:
                     changed = bool((intent and intent.explicit_scope) or quoted_scope)
-                    revised = revise_query(base, proposal, question, requested_fields, relationship_changed=changed)
+                    revised = revise_query(base, proposal, question, requested_fields, relationship_changed=changed,
+                                           value_only=checked.verified_value_change)
                     revised.plan.basis = proposal.basis
                     return revised
                 except ValueError as exc:
