@@ -1105,6 +1105,93 @@ def test_a_parent_reply_cannot_turn_an_echo_of_the_saved_record_into_a_change(wo
     assert [source['sourceId'] for source in answer['sources']] == ['experiment:742']
 
 
+@pytest.mark.parametrize('shape', [
+    'echoed-record', 'parent-only', 'replacement-without-quote',
+    'two-parent-fields', 'conflicting-selection', 'negated-parent', 'history-only',
+])
+def test_correct_label_can_complete_only_the_saved_record(shape):
+    record_id, other_record, parent = 'QB-8_6', 'QB-8_60', '638'
+    columns = ['measurementName', 'value', 'unit', 'source']
+    record_quote = f'记录 {record_id}'
+    question = f'请查{record_quote}的测量名称、数值和单位，附来源。我的手记上只记了行号。'
+    reply = f'补上所属实验号：{parent}。'
+    decision = {'decision': 'correct', 'experimentId': parent, 'quote': reply}
+    if shape == 'echoed-record':
+        decision.update(recordId=record_id, recordQuote=None)
+    elif shape == 'replacement-without-quote':
+        decision.update(recordId=other_record, recordQuote=None)
+    elif shape == 'two-parent-fields':
+        decision['experimentName'] = 'Another fixture experiment'
+    elif shape == 'conflicting-selection':
+        reply += '也可以用实验 639。'
+    elif shape == 'negated-parent':
+        reply = f'不是实验 {parent}。'
+        decision['quote'] = reply
+    elif shape == 'history-only':
+        reply = '我得再核对一下。'
+        decision['quote'] = question
+
+    draft = {
+        'action': {'tool': 'record_measurements', 'recordId': record_id,
+                   'target': {'type': 'experiment', 'mode': 'reference', 'reference': 'demonstrative'}},
+        'presentation': {'columns': columns, 'includeSources': True},
+        'requirements': [
+            {'role': 'target', 'path': 'action.recordId', 'quote': record_quote, 'source': 'current'},
+            {'role': 'presentation', 'path': 'presentation.columns', 'quote': '测量名称、数值和单位'},
+            {'role': 'presentation', 'path': 'presentation.includeSources', 'quote': '附来源'},
+        ],
+        'unresolvedRequirements': ['action.target: 所属实验未提供'],
+    }
+    reads = []
+    model_calls = []
+
+    def supply(payload):
+        pending = payload['missingExperiment']
+        assert pending['question'] == question and pending['tool'] == 'record_measurements'
+        assert pending['recordId'] == record_id and pending['presentation']['columns'] == columns
+        assert pending['presentation'].get('includeSources', True)
+        model_calls.append(payload.get('validationErrors'))
+        return decision
+
+    def catalog(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(request.url.path)
+        assert request.url.path == f'/api/experiment/detail/{parent}'
+        return httpx.Response(200, json={'ID': int(parent), 'name': 'Fixture experiment', 'records': [
+            {'ID': other_record, 'name': 'Neighbor', 'value': 8, 'unit': 'AU'},
+            {'ID': record_id, 'name': 'Saved reading', 'value': 0, 'unit': ''},
+        ]})
+
+    with scenario_client({question: draft, reply: supply}, catalog) as client:
+        client.get('/assistant/capabilities')
+        waiting = ask(client, 'record-needs-parent', question)
+        assert waiting['status'] == 'clarification' and not waiting['facts'] and not waiting['sources']
+        assert not reads
+        response = client.post('/assistant/query', json={
+            'requestId': 'correct-labelled-parent', 'scopeKey': 'fixture',
+            'conversationId': waiting['conversationId'], 'message': reply,
+        })
+
+    if shape not in ('echoed-record', 'parent-only'):
+        assert not reads and model_calls
+        if response.status_code == 200:
+            answer = response.json()
+            assert answer['status'] == 'clarification' and not answer['facts'] and not answer['sources']
+        else:
+            assert_plan_unverified(response, 'correct-labelled-parent', waiting['conversationId'])
+        return
+    assert response.status_code == 200 and model_calls == [None], (response.status_code, model_calls)
+    answer = response.json()
+    assert reads == [f'/api/experiment/detail/{parent}']
+    assert answer['status'] == 'answer' and answer['display']['columns'] == columns
+    source_id = f'experiment:{parent}'
+    assert [(row['recordId'], row['value'], row['unit'], row['sourceIds']) for row in answer['facts']] == [
+        (record_id, 0, '', [source_id]),
+    ]
+    assert [item['sourceId'] for item in answer['sources']] == [source_id]
+
+
 @pytest.mark.parametrize('reply,decision,experiment_quote,record_quote,resume', [
     ('实验 78，记录号我写错了，是 B-50。', 'supply', '实验 78', '记录号我写错了，是 B-50', True),
     ('更正一下，记录是 B-50，实验78。按更正后的查。', 'correct', '实验78', '记录是 B-50', True),

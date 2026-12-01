@@ -36,13 +36,16 @@ class ExperimentReply(QueryValue):
 
     @model_validator(mode='after')
     def check_evidence(self):
+        quoted_parent = (self.experimentId is None) != (self.experimentName is None) and bool(self.quote)
         if self.decision == 'supply':
-            if (self.experimentId is None) == (self.experimentName is None) or not self.quote:
+            if not quoted_parent:
                 raise ValueError('Supply one experiment ID or name and quote its evidence.')
             if bool(self.recordId) != bool(self.recordQuote):
                 raise ValueError('A record correction needs the new record and its quote.')
-        elif self.decision == 'correct' and not (self.recordId and self.recordQuote):
-            raise ValueError('A record-only correction needs its new record ID and verbatim evidence.')
+        elif self.decision == 'correct':
+            quoted_record = bool(self.recordId and self.recordQuote)
+            if not quoted_record and not (quoted_parent and not self.recordQuote):
+                raise ValueError('Quote the new record ID or one experiment identity.')
         return self
 
 
