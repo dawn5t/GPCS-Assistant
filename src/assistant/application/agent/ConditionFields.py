@@ -1,9 +1,9 @@
 """Verify the field, comparison and value of explicitly stated conditions."""
 import re
 from dataclasses import dataclass
-from decimal import Decimal
 
 from assistant.application.query.QueryPlan import MAX_SEARCH_CONDITIONS, Condition, DialogueAction, QueryPlan, Requirement, SearchAction
+from assistant.application.agent.ConditionOperands import predicate_ends_at, unit_matches, value_span
 from assistant.application.agent.QueryIntent import QUOTED_NAME, display_operand, without_format_examples
 
 
@@ -34,14 +34,6 @@ _COMPARISON = re.compile(
     r'\b(?:must|should)\s+be(?:\s+exactly)?\b|'
     r'\b(?:with\s+)?(?:a\s+)?value\s+of\b))\s*', re.I,
 )
-_NUMBER = re.compile(r'[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?')
-_PREDICATE_END = re.compile(
-    r'\s*(?:$|[，、。；？！,;?!）)\]]|\.(?![0-9A-Za-z])|'
-    r'(?:吧|即可|就行)\s*(?=$|[，、。；？！,;?!]|\.(?![0-9A-Za-z]))|'
-    r'的(?:同一|所有|全部|实验|记录|数据集)|(?:且|并且|和|及|或)|'
-    r'\b(?:and|or|on|in|for|with|please)\b)', re.I,
-)
-_UNIT_ALIASES = {'C': ('摄氏度', '°C'), 'h': ('小时',), 'min': ('分钟',)}
 _FIELD_FILTER_TAIL = r'(?:(?:equality\s+)?filter\s+(?:on|for)\s+)?$'
 _FIELD_SCOPES = {
     'experiment': re.compile(r'(?:整体|全局|实验级)\s*(?:的\s*)?(?:条件\s*)?$|'
@@ -391,7 +383,7 @@ def fill_search_value(saved: QueryPlan, proposal: QueryPlan, field: str,
                 not re.fullmatch(name + r'\s*(?:[,，]?\s*please|即可|就行)?[。.!！\s]*', tail, re.I)):
             return None
         operand = wording[:named_field.start()].rstrip()
-        span = _value_span(condition, operand, prefix.end())
+        span = value_span(condition, operand, prefix.end())
         if span is None:
             return None
         boundary = span[1] + int(QUOTED_NAME.match(operand, prefix.end()) is not None)
@@ -415,7 +407,7 @@ def fill_search_value(saved: QueryPlan, proposal: QueryPlan, field: str,
             value_position = stated[0]
         else:
             return None
-        span = _value_span(condition, wording, value_position)
+        span = value_span(condition, wording, value_position)
         if span is None:
             return None
         start, end = span
@@ -449,7 +441,7 @@ def _spoken_operand(message: str, unquoted: str, field_end: int) -> tuple[int, s
     if assignment and assignment.end() < clause_end:
         return assignment.end(), 'eq', ''
     token = _BARE_VALUE.match(message, field_end, clause_end)
-    if token and _PREDICATE_END.match(message, token.end()):
+    if token and predicate_ends_at(message, token.end()):
         if token[1].casefold() in ('field', 'filter', 'constraint', 'restriction'):
             return None
         value_start = token.start(1)
@@ -460,7 +452,7 @@ def _spoken_operand(message: str, unquoted: str, field_end: int) -> tuple[int, s
             # intervening free text does not use a known comparison phrase.
             literals = [token for token in re.finditer(r'(?<![A-Za-z0-9_.+-])[A-Z0-9][A-Za-z0-9_.+-]*(?![A-Za-z0-9_.+-])',
                                                        message[field_end:clause_end])
-                        if _PREDICATE_END.match(message, field_end + token.end())]
+                        if predicate_ends_at(message, field_end + token.end())]
             if len(literals) != 1:
                 return None
             value_start = field_end + literals[0].start()
@@ -548,44 +540,18 @@ def condition_mentions(message: str, planned: list[Condition]) -> list[Condition
     return mentions
 
 
-def _value_span(condition: Condition, message: str, start: int) -> tuple[int, int] | None:
-    if isinstance(condition.value, str):
-        quote = QUOTED_NAME.match(message, start)
-        if quote:
-            return (start + 1, quote.end() - 1) if quote[0][1:-1] == condition.value else None
-        end = start + len(condition.value)
-        if condition.value and message.startswith(condition.value, start) and _PREDICATE_END.match(message, end):
-            return start, end
-        return None
-    number = _NUMBER.match(message, start)
-    if not number or Decimal(number[0]) != Decimal(str(condition.value)):
-        return None
-    if condition.unit:
-        units = (condition.unit, *_UNIT_ALIASES.get(condition.unit, ()))
-        unit = re.compile(r'\s*(?:' + '|'.join(map(re.escape, units)) + ')').match(message, number.end())
-        if unit is None or _PREDICATE_END.match(message, unit.end()) is None:
-            return None
-    elif _PREDICATE_END.match(message, number.end()) is None:
-        return None
-    return number.span()
-
-
-def _unit_matches(unit: str | None, quote: str) -> bool:
-    return unit is not None and quote.strip() in (unit, *_UNIT_ALIASES.get(unit, ()))
-
-
 def condition_change_evidence(condition: Condition, attribute: str, quote: str, message: str) -> bool:
     if quote.strip() == str(condition.value):
         return False
     if attribute == 'scope':
         return any(mention.field.casefold() == condition.field.casefold() and mention.scope == condition.scope
                    and mention.scope_text and quote.strip() in mention.scope_text
-                   and _value_span(condition, message, mention.value_start) is not None
+                   and value_span(condition, message, mention.value_start) is not None
                    for mention in condition_mentions(message, [condition]))
     if attribute == 'op':
         comparison = _COMPARISON.fullmatch(quote)
         return comparison is not None and comparison.lastgroup == condition.op
-    return _unit_matches(condition.unit, quote)
+    return unit_matches(condition.unit, quote)
 
 
 def previous_condition(condition: Condition, previous: SearchAction | None) -> Condition | None:
@@ -847,11 +813,11 @@ def _matched_conditions(plan: QueryPlan, message: str, mentions: list[ConditionM
                 and mention.comparison_text in item.quote for item in plan.requirements
             ):
                 continue
-            span = _value_span(condition, message[:mention.operand_end], mention.value_start)
-            from_reply = span is None and unit_reply is not None and _unit_matches(condition.unit, unit_reply)
+            span = value_span(condition, message[:mention.operand_end], mention.value_start)
+            from_reply = span is None and unit_reply is not None and unit_matches(condition.unit, unit_reply)
             retained_unit = mention.value_update and prior is not None and condition.unit == prior.unit
             if from_reply or (span is None and retained_unit and condition.unit):
-                span = _value_span(condition.model_copy(update={'unit': None}), message, mention.value_start)
+                span = value_span(condition.model_copy(update={'unit': None}), message, mention.value_start)
             if span is not None and any(start <= span[0] and end >= span[1] for start, end in occurrences):
                 match = mention
                 available.remove(mention)
@@ -878,7 +844,7 @@ def _alternative_operands(message: str, mention: ConditionMention
     if alternative is None or (mention.operand_end is not None and alternative.end() >= mention.operand_end):
         return None
     second = _text_operand(message, alternative.end())
-    if second and (_PREDICATE_END.match(message, second[1]) or _ALTERNATIVE_END.match(message, second[1])):
+    if second and (predicate_ends_at(message, second[1]) or _ALTERNATIVE_END.match(message, second[1])):
         return (first[0], first_start, first[1]), (second[0], alternative.end(), second[1])
     return None
 
