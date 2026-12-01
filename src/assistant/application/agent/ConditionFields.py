@@ -45,7 +45,7 @@ _FIELD_SCOPES = {
     'effective': re.compile(r'有效(?:条件)?\s*$|\beffective(?:\s+condition)?\s*$', re.I),
 }
 _SAME_RECORD = re.compile(r'同一(?:条)?(?:测量)?记录|\bsame\s+(?:measurement\s+)?record\b', re.I)
-_CLAUSE_END = re.compile(r'[，、。；？！,;?!\r\n]|(?:并且|以及|并|且|或)|\b(?:and|or|but)\b', re.I)
+_CLAUSE_END = re.compile(r'[，、。；？！,;?!\r\n]|\.(?=\s|$)|(?:并且|以及|并|且|或)|\b(?:and|or|but)\b', re.I)
 _COLUMN_LABEL = re.compile(r'(?:列名|表头|展示列|输出字段|\b(?:column|header)(?:\s+name)?)\s*[:：]?\s*$', re.I)
 _DISPLAY_SUFFIX = re.compile(r'\s*(?:这一列|这列|的列名|字段名|(?:column|header|values?)\b)', re.I)
 _SET_VALUE = re.compile(r'\s*(?:(?:改|换|替换|设置)(?:成|为|用)|(?:set|change|switch)(?:\s+it)?\s+to)\s*', re.I)
@@ -55,7 +55,8 @@ KEEP_FILTERS = re.compile(
     r'\s+(?:the\s+same|unchanged|as\s+is)\b', re.I,
 )
 _VALUE_EDIT_END = re.compile(r'\s*(?:(?:吧|即可|就行|please\b)\s*)?(?:[，,。.!！]+\s*)?', re.I)
-_VALUE_CHOICE = r'\s*(?:(?:那就|就|那)?\s*(?:换成|改成|用|选)?|(?:use|try|just|make it)\s+)?\s*'
+_VALUE_CHOICE = r'\s*(?:(?:use|try|just|make it)\s+|(?:那就|就|那)?\s*(?:换成|改成|用|选)?)?\s*'
+_VALUE_FOR_FIELD = re.compile(r'\bfor\s+(?:the\s+)?|作为\s*', re.I)
 _BARE_VALUE = re.compile(r'\s*([A-Za-z0-9][A-Za-z0-9_.+-]*[A-Za-z0-9_+-]|[A-Za-z0-9])')
 _NEGATED = re.compile(r'不(?:是|为|等于|含)|排除|除外|\b(?:not|except|exclude)\b|[!≠]=?', re.I)
 _VALUE_TO_BE_GIVEN = re.compile(
@@ -152,7 +153,7 @@ def fill_search_value(saved: QueryPlan, proposal: QueryPlan, field: str,
     if not value.strip():
         return None
     wording = without_format_examples(reply)
-    unquoted = QUOTED_NAME.sub(' ', wording)
+    unquoted = QUOTED_NAME.sub(lambda quote: ' ' * len(quote[0]), wording)
     if (_NEGATED.search(unquoted) or _UNSUPPLIED_VALUE.search(unquoted)
             or _ALTERNATIVE_FILTER.search(unquoted) or _VALUE_TO_BE_GIVEN.search(unquoted)):
         return None
@@ -163,7 +164,23 @@ def fill_search_value(saved: QueryPlan, proposal: QueryPlan, field: str,
         r'(?:(?:exactly|precisely)\s+)?+'
         r'["“「『]?(?P<value>' + re.escape(value) + r')["”」』]?\s*(?:吧|即可|please)?[。.!！\s]*',
         wording, re.I)
-    if literal is not None and literal['value'] == value:
+    prefix = re.match(_VALUE_CHOICE, wording, re.I)
+    begins_with_field = re.match(r'\s*(?:the\s+)?' + name + r'(?![A-Za-z0-9_.-])', unquoted, re.I)
+    named_field = None if begins_with_field else _VALUE_FOR_FIELD.search(unquoted, prefix.end())
+    if named_field:
+        tail = wording[named_field.end():]
+        if (_CLAUSE_END.search(unquoted, prefix.end(), named_field.start()) or
+                not re.fullmatch(name + r'\s*(?:[,，]?\s*please|即可|就行)?[。.!！\s]*', tail, re.I)):
+            return None
+        operand = wording[:named_field.start()].rstrip()
+        span = _value_span(condition, operand, prefix.end())
+        if span is None:
+            return None
+        boundary = span[1] + int(QUOTED_NAME.match(operand, prefix.end()) is not None)
+        if boundary != len(operand):
+            return None
+        start, end = span
+    elif literal is not None and literal['value'] == value:
         start, end = literal.span('value')
     else:
         operands = condition_mentions(wording, [condition])

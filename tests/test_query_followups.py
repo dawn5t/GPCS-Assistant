@@ -683,6 +683,19 @@ def test_a_negated_registration_does_not_change_the_missing_object(question):
      "Filter Medium on that row, but I haven't given you the medium value yet.", 'Precisely Broth-A.', False),
     ("Find experiments with exact host label Host-X and Batch >= 4. "
      "Filter Medium on that row, but I haven't given you the medium value yet.", '"Exactly Broth-A".', False),
+    ("Find experiments with exact host label Host-X and Batch >= 4. "
+     "Filter Medium on that row, but I haven't given you the medium value yet.", 'Use Broth-A for Medium.', False),
+    ("Find experiments with exact host label Host-X and Batch >= 4. "
+     "Filter Medium on that row, but I haven't given you the medium value yet.", 'Use Broth-A(Lot1) for Medium.', False),
+    ("Find experiments with exact host label Host-X and Batch >= 4. "
+     "Filter Medium on that row, but I haven't given you the medium value yet.", 'Use Broth-A for Batch.', False),
+    ("Find experiments with exact host label Host-X and Batch >= 4. "
+     "Filter Medium on that row, but I haven't given you the medium value yet.", 'Use Broth-A(Lot1) for Batch.', False),
+    ("Find experiments with exact host label Host-X and Batch >= 4. "
+     "Filter Medium on that row, but I haven't given you the medium value yet.",
+     'Use Broth-A for Medium; remove the host.', False),
+    ('找精确宿主标签为 Host-X、Batch >= 4 的实验，列编号和来源。'
+     '我会补一项培养基的取值。', '用“Broth-A”作为培养基。', False),
     ('Find experiments with exact host label Host-X and Batch >= 4. '
      'Give experiment IDs and sources. I still have to say which Medium.',
      'The medium I meant for this search is Broth-A.', False),
@@ -699,9 +712,14 @@ def test_a_negated_registration_does_not_change_the_missing_object(question):
 ])
 def test_an_incomplete_search_waits_for_the_value_and_retains_verified_filters(first, reply, echoes):
     medium_value = 'Broth-A(Lot1)' if '(Lot1)' in reply else 'Broth-A'
-    unsupported_value = reply == 'Precisely Broth-A.'
-    if unsupported_value:
-        medium_value = 'Precisely Broth-A'
+    rejected_values = {
+        'Precisely Broth-A.': 'Precisely Broth-A',
+        'Use Broth-A for Batch.': 'Broth-A',
+        'Use Broth-A(Lot1) for Batch.': 'Broth-A(Lot1) for Batch',
+        'Use Broth-A for Medium; remove the host.': 'Broth-A for Medium; remove the host',
+    }
+    if reply in rejected_values:
+        medium_value = rejected_values[reply]
     elif reply == '"Exactly Broth-A".':
         medium_value = 'Exactly Broth-A'
     partial = dict(action=dict(tool='experiment_search', hosts=[dict(value='Host-X', match='exact')],
@@ -756,7 +774,7 @@ def test_an_incomplete_search_waits_for_the_value_and_retains_verified_filters(f
             waiting = ask(client, 'medium-alternatives', alternatives, waiting)
             assert waiting['status'] == 'clarification' and searches == []
         answer = ask(client, 'fill-medium', reply, waiting)
-    if unsupported_value:
+    if reply in rejected_values:
         assert answer['status'] == 'clarification' and searches == []
         return
     assert answer['status'] == 'answer'
@@ -1156,6 +1174,8 @@ def test_missing_experiment_name_and_candidate_keep_the_record_identity(switch_b
     ('我不知道名字，但实验编号是77。', '77', 'QA-2_5'),
     ('不是实验77，是实验78。', '78', 'QA-2_5'),
     ('Experiment 77.', '77', 'QA-2_5'),
+    ('所属实验编号 77。请按先前的记录号接着核对。', '77', 'QA-2_5'),
+    ('父实验是实验 77。请按上面的记录号继续查询。', '77', 'QA-2_5'),
     ('实验 77，刚才说错了，记录是 QA-2_6。', '77', 'QA-2_6'),
     ('实验 77，刚才的记录号写错了，应当是 QA-2_6。', '77', 'QA-2_6'),
     ('实验 77，刚才的记录号写错了，应当是 QA-2_50。', '77', 'QA-2_50'),
@@ -1167,6 +1187,8 @@ def test_verified_parent_reply_preserves_or_explicitly_corrects_the_record(messa
     proposal = {'decision':'supply','experimentId':identity,'quote':identity}
     if message == 'Experiment 77.':
         proposal = {'decision':'new'}
+    elif message.startswith('所属实验编号'):
+        proposal = {'decision': 'unclear'}
     if record != 'QA-2_5':
         if record == 'QA-2_50':
             proposal = {'decision':'correct', 'experimentId':'77', 'experimentName':None,

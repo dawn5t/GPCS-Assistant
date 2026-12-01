@@ -75,6 +75,8 @@ _VERIFICATION_ASIDE = re.compile(
 _CONTINUE_LOOKUP = re.compile(
     r'(?:请\s*)?(?:继续|接着)\s*(?:查(?:看|询)?|读(?:取)?)\s*'
     r'(?:上一(?:行|条(?:记录)?)|刚才(?:的)?那(?:一)?(?:行|条(?:记录)?))|'
+    r'(?:请\s*)?按(?:照)?\s*(?:上面|上文|先前|上一轮|刚才)(?:的)?\s*(?:测量)?记录(?:号|编号)?'
+    r'\s*(?:继续|接着)\s*(?:查(?:看|询)?|读(?:取)?|核(?:实|对))|'
     r'(?:please\s+)?(?:continue\s+(?:with|reading)|keep\s+reading)\s+'
     r'(?:the\s+)?(?:same|last|previous)\s+(?:record|row)', re.I)
 _CHANGE_TOPIC = re.compile(r'^\s*(?:算了|换(?:个|一个)问题|换个话题|先不查(?:这|那)|(?:请)?改查|'
@@ -200,8 +202,9 @@ async def resume_record(model, message: str, pending: PendingClarification) -> P
             identity = bare.lstrip('0') if re.fullmatch(r'[0-9]{1,20}', bare) else None
             if len(mentions) == 1 and mentions[0][0].type == 'experiment':
                 identity = mentions[0][0].id
-            if identity and standalone_target(message, Target(type='experiment', mode='id', id=identity)):
-                reply = ExperimentReply(decision='supply', experimentId=identity, quote=message)
+            explicit = ExperimentReply(decision='supply', experimentId=identity, quote=message) if identity else None
+            if explicit and _confirmed_target(explicit, message):
+                reply = explicit
             elif reply.decision == 'new':
                 if _UNCERTAIN.search(request) or _EXCLUDED.search(request):
                     return pending

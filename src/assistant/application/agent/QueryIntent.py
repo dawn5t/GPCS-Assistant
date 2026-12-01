@@ -323,7 +323,7 @@ def standalone_target(message: str, target: Target) -> bool:
         if digits.isascii() and digits.isdecimal() and digits.lstrip('0') == target.id:
             return True
         return any(item.type == target.type and item.id == target.id
-                   and re.fullmatch(r'(?:在|属于|in(?:\s+the)?)?', reply[:match.start()].strip(), re.I)
+                   and re.fullmatch(r'(?:在|属于|所属|父(?:级)?|in(?:\s+the)?)?', reply[:match.start()].strip(), re.I)
                    and reply[match.end():].strip() in ('', '里', '中', '里面')
                    for item, match in numbered_mentions(reply))
     if target.mode == 'name':
