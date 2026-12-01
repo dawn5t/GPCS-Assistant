@@ -5,7 +5,7 @@ from typing import Literal
 from assistant.application.Query import ObjectAction, SearchAction, MethodAction, CatalogAction, DialogueAction, QueryPlan
 from assistant.application.agent.QueryIntent import (
     ENTITY, QUOTED_NAME, explicit_context_scope, numbered_mentions, has_named_target, record_reference_matches, typed_reference,
-    excluded_object_mentions, postposed_target_names, requested_object_ids, without_format_examples,
+    excluded_object_mentions, literal_entity_name, postposed_target_names, requested_object_ids, without_format_examples,
 )
 from assistant.application.agent.ConditionFields import previous_condition, requested_removals
 from assistant.application.agent.AssociationIntent import requests_record_listing, requests_record_rows
@@ -52,24 +52,6 @@ def normalize_hosts(plan: QueryPlan, message: str) -> None:
                 break
 
 
-def literal_entity_name(message, name):
-    quoted=[match[0][1:-1] for match in QUOTED_NAME.finditer(message)]
-    if name in quoted:
-        return True
-    if any(name in value for value in quoted):
-        return False
-    query_words={'about','called','check','conditions','details','experiment','find','information',
-                 'measurements','named','overview','part','show','use','used','values','method','please'}
-    for match in re.finditer(re.escape(name),message):
-        if (match.start() and re.match(r'[A-Za-z0-9_+./-]',message[match.start()-1])) or (match.end()<len(message) and re.match(r'[A-Za-z0-9_+./-]',message[match.end()])):
-            continue
-        before=re.search(r'([A-Za-z0-9_+./-]+)[ \t]+$',message[:match.start()])
-        after=re.match(r'[ \t]+([A-Za-z0-9_+./-]+)',message[match.end():])
-        if all(not word or word[1].casefold() in query_words for word in (before,after)):
-            return True
-    return False
-
-
 def identifies_successful_task(question, previous, proposed) -> bool:
     """Require user evidence before switching a revision away from its failed task."""
     target = (previous.target if isinstance(previous, ObjectAction) and isinstance(proposed, ObjectAction)
@@ -90,7 +72,7 @@ def identifies_successful_task(question, previous, proposed) -> bool:
         if target and target.mode == 'id' and any(match.start() == 0 and ref.type == target.type and ref.id == target.id
                                                  for ref, match in numbered_mentions(operand)):
             return True
-        if target and target.mode == 'name' and literal_entity_name(operand, target.value) and re.match(
+        if target and target.mode == 'name' and literal_entity_name(operand, target.value, target.type) and re.match(
             rf'(?:(?:{ENTITY})\s*)?["“‘「『]?{re.escape(target.value)}', operand, re.I
         ):
             return True
@@ -219,7 +201,7 @@ def validate_plan(plan: QueryPlan, message: str, *, repair_fields: set[str],
                 errors.append('Explicit typed ID must be present in question; page references use reference mode.')
         elif target.mode=='name':
             named_targets = postposed_target_names(message)
-            if (not target.value or (not supplied_target and not literal_entity_name(message, target.value))
+            if (not target.value or (not supplied_target and not literal_entity_name(message, target.value, target.type))
                     or (named_targets and named_targets != {(target.type, target.value)})
                     or re.search(r'请列|附来源|列成表|please list', target.value, re.I)):
                 repair_fields.add('action.target')

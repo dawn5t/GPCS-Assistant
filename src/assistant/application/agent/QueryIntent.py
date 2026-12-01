@@ -329,6 +329,72 @@ _NON_LOOKUP_CLAUSE = re.compile(
     r"\b(?:do\s+not|don[’']t|skip|ignore|label\s+the\s+column)\b", re.I,
 )
 _POSTPOSED_KIND = re.compile(rf'\s*{_CHINESE_DEMONSTRATIVE}\s*(?P<kind>{ENTITY})', re.I)
+_NAME_LOOKUP_INTRO = re.compile(
+    r'(?:(?:(?:please|now)\s+)*(?:find|check|show|read|view|open|look\s+up)\s+)?'
+    r'(?:(?:the|an?)\s+)?|(?:(?:请|帮我)\s*)?(?:(?:查(?:找|询|看)?|核对|核实)\s*)?', re.I,
+)
+_CATALOGUE_TITLE_INTRO = re.compile(
+    rf'(?P<typed>{ENTITY})\s+(?:name|title)\s*(?:is\s*)?[:：]|'
+    rf'(?:in|from)\s+(?:the\s+)?(?P<catalogue_type>{ENTITY})\s+(?:catalogue|catalog)\s+'
+    r'(?:(?:I|we)\s+(?:have|found|copied)\s+)?(?:(?:a|the|this)\s+)?(?:(?:full|exact)\s+)?title'
+    r'(?:\s+but\s+it\s+belongs\s+to\s+(?:two|several|multiple|[0-9]+)\s+entries|\s+is)?\s*[:：]',
+    re.I,
+)
+_NAMED_RESULT_REQUEST = re.compile(
+    r'(?:(?:please|now|then)\s+)*(?:list|show|give|return|provide|offer)\s+'
+    r'(?:(?:me|the|its|these|those|both|all|matching)\s+)+'
+    r'(?:entries|candidates|choices|options|matches|results|details|IDs?|names?|sources?|links?|records?)'
+    r'(?:\s+(?:to\s+(?:choose|pick|select)\s+(?:between|from)|for\s+me\s+to\s+(?:choose|pick|select)))?', re.I,
+)
+_NAMED_RESULT_CHOICE = re.compile(
+    r"(?:(?:I|we)\s+(?:will|can)|(?:I|we)['’]ll)\s+(?:choose|pick|select)\s+(?:the\s+)?one"
+    r'(?:\s+whose\s+(?:(?:catalogue|catalog|method)\s+)?(?:ID|number)\s+matches?\s+'
+    r'(?:my|our)\s+(?:notes|list|records?))?', re.I,
+)
+
+
+def _name_ends_at_period(question: str, kind: TargetKind, start: int, end: int) -> bool:
+    # The complete introduction identifies one lookup target, including across line breaks.
+    leading = question[:start].strip()
+    declaration = _CATALOGUE_TITLE_INTRO.fullmatch(leading)
+    if declaration:
+        mentioned_kind = declaration['typed'] or declaration['catalogue_type']
+    else:
+        typed = _TARGET_NAME_PREFIX.search(leading)
+        if typed is None or not _NAME_LOOKUP_INTRO.fullmatch(leading[:typed.start()]):
+            return False
+        mentioned_kind = typed['kind']
+    if entity_kind(mentioned_kind) != kind:
+        return False
+    tail = question[end + 1:].strip()
+    if not tail:
+        return True
+    clauses = [clause.strip() for clause in _TARGET_CLAUSE_END.split(tail) if clause.strip()]
+    return (bool(clauses) and _NAMED_RESULT_REQUEST.fullmatch(clauses[0]) is not None
+            and all(_NAMED_RESULT_CHOICE.fullmatch(clause) for clause in clauses[1:]))
+
+
+def literal_entity_name(message: str, name: str, kind: TargetKind) -> bool:
+    """Verify the complete original name at a quoted or unquoted boundary."""
+    quoted = [match[0][1:-1] for match in QUOTED_NAME.finditer(message)]
+    if name in quoted:
+        return True
+    if any(name in value for value in quoted):
+        return False
+    query_words = {'about', 'called', 'check', 'conditions', 'details', 'experiment', 'find', 'information',
+                   'measurements', 'named', 'overview', 'part', 'show', 'use', 'used', 'values', 'method', 'please'}
+    for match in re.finditer(re.escape(name), message):
+        tail = message[match.end():]
+        if (match.start() and re.match(r'[A-Za-z0-9_+./-]', message[match.start() - 1])) or re.match(
+                r'[A-Za-z0-9_+/-]|\.(?!\s|$)', tail):
+            continue
+        if tail.startswith('.') and not _name_ends_at_period(message, kind, match.start(), match.end()):
+            continue
+        before = re.search(r'([A-Za-z0-9_+./-]+)[ \t]+$', message[:match.start()])
+        after = re.match(r'[ \t]+([A-Za-z0-9_+./-]+)', tail)
+        if all(not word or word[1].casefold() in query_words for word in (before, after)):
+            return True
+    return False
 
 
 def postposed_target_names(question: str) -> set[tuple[EntityKind, str]]:

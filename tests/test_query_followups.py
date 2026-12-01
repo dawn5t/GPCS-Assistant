@@ -1504,6 +1504,85 @@ def test_only_method_candidate_identity_is_rechecked_until_selection(event, expe
         assert response.json()['code'] == 'candidate_changed'
 
 
+@pytest.mark.parametrize('text,title,valid', [
+    ('Optical response in A. borealis. Give me the entries to choose between; I will pick the one whose catalogue number matches my notes.',
+     'Optical response in A. borealis', True),
+    ('Optical response in A. borealis.', 'Optical response in A. borealis', True),
+    ('Optical response in A. borealis. Give me the entries to choose between.', 'Optical response in A', False),
+    ('Optical response.v2. Give me the entries to choose between.', 'Optical response', False),
+    ('Optical response. Extended calibration. Give me the entries to choose between.', 'Optical response', False),
+    ('Optical response. How to verify calibration. Find that entire two-sentence title.', 'Optical response', False),
+    ('Optical response. Give me Revised response instead. Do not open the first method.', 'Optical response', False),
+    ('Optical response II. Give me the entries to choose between.', 'Optical response', False),
+], ids=['sentence-followed-by-request', 'final-stop', 'abbreviation', 'version', 'title-after-stop',
+        'title-that-looks-like-a-request', 'replaced-target', 'longer-title'])
+def test_unquoted_method_title_must_end_before_sentence_punctuation(text, title, valid):
+    question = 'In the methods catalogue I have a title but it belongs to two entries: ' + text
+    proposal = {'action': {'tool': 'object_details', 'fields': ['ID', 'name'],
+                           'target': {'type': 'method', 'mode': 'name', 'value': title, 'match': 'exact'}},
+                'requirements': [{'role': 'target', 'path': 'action.target.value', 'quote': title}]}
+    reads = []
+
+    def upstream(request):
+        path = request.url.path
+        if path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(path)
+        assert path == '/api/method/view' and request.url.params['filter'] == 'name#' + title
+        return httpx.Response(200, json={'items': [{'ID': 42, 'name': title}, {'ID': 43, 'name': title}]})
+
+    with scenario_client({question: [proposal, {'changes': []}]}, upstream) as client:
+        client.get('/assistant/capabilities')
+        if not valid:
+            expect_plan_unverified(client, 'truncated-title', question)
+            assert reads == []
+            return
+        answer = ask(client, 'complete-title', question)
+    assert answer['status'] == 'clarification'
+    assert [row['id'] for row in answer['candidates']] == ['42', '43']
+    assert reads == ['/api/method/view']
+
+
+@pytest.mark.parametrize('question,kind,valid', [
+    ('Find the method named Optical response.', 'method', True),
+    ('Do not open the method named Optical response.', 'method', False),
+    ('Find the method named Revised response, not the method named Optical response.', 'method', False),
+    ('The requested column heading is: Optical response.', 'method', False),
+    ('Do not read the following method:\nOptical response.', 'method', False),
+    ('Use the following only as a column heading:\nOptical response.', 'method', False),
+    ('Find the method named Optical response.', 'experiment', False),
+    ('Find both the method named Revised response and the method named Optical response.', 'method', False),
+    ('Find the method named Revised response. Then find the method named Optical response.', 'method', False),
+    ('Exclude the method with the following title: Optical response.', 'method', False),
+    ('Do not open the method. Give this column the title: Optical response.', 'method', False),
+    ('Find both methods, first title: Revised response; second title: Optical response.', 'method', False),
+])
+def test_full_stop_preserves_one_affirmative_typed_name(question, kind, valid):
+    proposal = {'action': {'tool': 'object_details', 'target': {
+        'type': kind, 'mode': 'name', 'value': 'Optical response', 'match': 'exact'}},
+        'requirements': [{'path': 'action.target.value', 'role': 'target', 'quote': 'Optical response'}]}
+    reads = []
+
+    def upstream(request):
+        path = request.url.path
+        if path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(path)
+        if path == f'/api/{kind}/view':
+            return httpx.Response(200, json={'items': [{'ID': 42, 'name': 'Optical response'}]})
+        return httpx.Response(200, json={'ID': 42, 'name': 'Optical response', 'operations': [], 'records': []})
+
+    with scenario_client({question: [proposal, {'changes': []}]}, upstream) as client:
+        client.get('/assistant/capabilities')
+        if not valid:
+            expect_plan_unverified(client, 'title-is-not-target', question)
+            assert reads == []
+            return
+        answer = ask(client, 'single-typed-title', question)
+    assert [row['sourceId'] for row in answer['sources']] == ['method:42']
+    assert reads == ['/api/method/view', '/api/method/detail/42']
+
+
 @pytest.mark.parametrize('switch_before_choice', [False, True])
 def test_missing_experiment_name_and_candidate_keep_the_record_identity(switch_before_choice):
     details = []
