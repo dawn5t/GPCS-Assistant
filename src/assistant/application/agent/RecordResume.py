@@ -352,10 +352,18 @@ async def resume_record(model, message: str, pending: PendingClarification) -> P
                 if len(parents) == 1:
                     ref, match = parents[0]
                     reply = reply.model_copy(update={'experimentId':ref.id, 'quote':message[match.start():match.end()]})
-            elif not reply.quote and reply.recordId == saved.action.recordId:
-                # An echoed record is unchanged. Check whether its misplaced
-                # quote actually supplies the pending experiment slot.
-                reply = reply.model_copy(update={'quote': reply.recordQuote})
+            elif (not reply.quote or reply.quote not in visible) and reply.recordId == saved.action.recordId:
+                # A repeated record leaves only the experiment to confirm.
+                # Use current text even when the model quotes the original question.
+                quote = reply.recordQuote
+                if not quote or quote not in visible:
+                    bare_id = visible.strip(' 。.!！')
+                    if bare_id.translate(ID_WIDTH).lstrip('0') != reply.experimentId:
+                        bare_id = reply.experimentId
+                    quote = reply.experimentName or next(
+                        (message[span.start():span.end()] for ref, span in numbered_mentions(visible)
+                         if ref.type == 'experiment' and ref.id == reply.experimentId), bare_id)
+                reply = reply.model_copy(update={'quote': quote})
             if bool(reply.experimentId) != bool(reply.experimentName) and reply.quote and _confirmed_target(reply, message):
                 reply = reply.model_copy(update={'decision':'supply'})
         updated_record = False
@@ -432,7 +440,7 @@ async def resume_record(model, message: str, pending: PendingClarification) -> P
                              if not item.path.startswith('action.target')]
         path = 'action.target.id' if target.mode == 'id' else 'action.target.value'
         plan.requirements.append(Requirement(role='target', path=path, quote=reply.quote, source='current',
-                                             start=message.index(reply.quote)))
+                                             start=visible.index(reply.quote)))
         errors = validate_plan(plan, question, repair_fields=set(), supplied_target=True)
         if not errors:
             return PlannedQuery(plan, question)

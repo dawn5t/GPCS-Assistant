@@ -378,6 +378,9 @@ def test_parent_assertion_completes_only_the_pending_record(wording, slot, liter
 
 @pytest.mark.parametrize('wording,allowed', [
     ('补上实验号：742。', True),
+    ('补充实验编号：７４２。', True),
+    ('742', True),
+    ('７４２', True),
     ('补上实验号：743。', False),
     ('补上样本号：742。', False),
     ('先别查实验号：742。', False),
@@ -386,14 +389,16 @@ def test_parent_assertion_completes_only_the_pending_record(wording, slot, liter
     ('补上实验号：742。但先不要查。', False),
     ('补上实验号：742，不是实验743。', True),
     ('补上实验号：742。但不是它而是实验 743。', False),
-], ids=['parent-id', 'wrong-parent', 'sample-id', 'negated', 'display', 'withdraw', 'do-not-read', 'exclude-other',
+], ids=['parent-id', 'full-width-id', 'bare-id', 'bare-full-width-id', 'wrong-parent', 'sample-id', 'negated', 'display', 'withdraw', 'do-not-read', 'exclude-other',
         'replace-parent'])
-def test_a_parent_reply_cannot_turn_an_echo_of_the_saved_record_into_a_change(wording, allowed):
+@pytest.mark.parametrize('evidence_turn', ['current', 'previous'])
+def test_a_parent_reply_cannot_turn_an_echo_of_the_saved_record_into_a_change(wording, allowed, evidence_turn):
     question = '请查记录 QA-2_5 的值和单位，带原记录链接。'
     initial = {'action': {'tool': 'record_measurements', 'recordId': 'QA-2_5',
                           'target': {'type': 'experiment', 'mode': 'reference', 'reference': 'demonstrative'}},
                'presentation': {'format': 'table', 'columns': ['value', 'unit', 'source']}}
-    reply = {'decision': 'correct', 'experimentId': '742', 'recordId': 'QA-2_5', 'recordQuote': wording}
+    reply = {'decision': 'correct', 'experimentId': '742', 'recordId': 'QA-2_5',
+             'recordQuote': wording if evidence_turn == 'current' else question}
     reads = []
 
     def catalog(request):
