@@ -76,8 +76,12 @@ def test_method_operation_evidence_is_bound_to_the_requested_read(path, question
         assert answer['experimentMethod']['registrationState'] == 'verified'
 
 
-def test_registered_method_for_an_explicit_experiment_overrides_the_page():
-    question = '帮我核实实验 77 实际登记的方法，给出实验和方法的入口。'
+@pytest.mark.parametrize('question', [
+    '帮我核实实验 77 实际登记的方法，给出实验和方法的入口。',
+    '用实验编号 77 查实际登记的方法并把方法名写在表头。',
+])
+@pytest.mark.parametrize('targets_page', [False, True])
+def test_registered_method_for_an_explicit_experiment_overrides_the_page(question, targets_page):
     reads = []
 
     def upstream(request):
@@ -86,14 +90,23 @@ def test_registered_method_for_an_explicit_experiment_overrides_the_page():
         reads.append(request.url.path)
         if request.url.path == '/api/experiment/detail/77':
             return httpx.Response(200, json={'ID': 77, 'name': 'Fixture A', 'records': [], 'methodID': 42})
+        if request.url.path == '/api/experiment/detail/78':
+            return httpx.Response(200, json={'ID': 78, 'name': 'Fixture B', 'records': [], 'methodID': 42})
         assert request.url.path == '/api/method/detail/42'
         return httpx.Response(200, json={'ID': 42, 'name': 'Fixture Method', 'operations': []})
 
     proposal = {'action': {'tool': 'experiment_method', 'content': 'registration',
                            'target': {'type': 'experiment', 'mode': 'id', 'id': '77'}},
                 'requirements': [{'path': 'action.content', 'role': 'target', 'quote': '实际登记的方法'}]}
+    if targets_page:
+        proposal['action']['target'] = {'type': 'experiment', 'mode': 'reference', 'reference': 'page'}
+    page = {'type': 'experiment', 'id': '78'}
     with planned_client([proposal, {'changes': []}], upstream) as client:
-        answer = send(client, question, pageObject={'type': 'experiment', 'id': '78'})
+        if targets_page:
+            expect_plan_unverified(client, 'registration-page', question, pageObject=page)
+            assert reads == []
+            return
+        answer = send(client, question, pageObject=page)
     assert answer['status'] == 'answer', answer
     assert reads == ['/api/experiment/detail/77', '/api/method/detail/42']
     assert {item['sourceId'] for item in answer['sources']} == {'experiment:77', 'method:42'}
@@ -396,6 +409,15 @@ def test_two_alternatives_for_one_condition_report_the_capability_limit(model_co
     pytest.param('那就先只取 Beta，仍按上次宿主给出编号和来源。', 'Beta', 'Beta', id='choose-value-retain-host'),
     pytest.param('先选第二项，按刚才的宿主列出实验编号和出处。', 'Beta', 'Beta', id='choose-order-retain-host'),
     pytest.param('先选 Beta 这一项，之前的宿主限制继续有效。', 'Beta', 'Beta', id='choose-and-retain-prior-host'),
+    pytest.param('Begin with Beta only.', 'Beta', 'Beta', id='choose-english-begin'),
+    pytest.param('Use Beta only. Retain the same host and give the IDs with links.', 'Beta', 'Beta',
+                 id='choose-english-retain-host-and-links'),
+    pytest.param('Begin with Beta only. Retain the same host and give the IDs with links.', 'Beta', 'Beta',
+                 id='choose-english-begin-with-retained-output'),
+    pytest.param('Begin with Beta-2 only.', 'Beta', None, id='choose-english-longer-literal'),
+    pytest.param("Don't begin with Beta.", 'Beta', None, id='choose-english-negation'),
+    pytest.param('Begin with Beta only. Cancel the search.', 'Beta', None, id='choose-english-withdrawal'),
+    pytest.param('Begin with Beta only. Switch host to Host-B.', 'Beta', None, id='choose-english-change-host'),
     ('先单独查 Beta。', 'Alpha', None),
     ('Alpha 或 Beta 都可以。', 'Alpha', None),
     ('Alpha 和 Beta 都查。', 'Alpha', None),
@@ -476,9 +498,12 @@ def test_selecting_one_unsupported_alternative_continues_with_the_original_host_
     assert len(reads) == 1 and reads[0].url.path == '/api/experiment/search'
     assert reads[0].url.params.get_list('host') == ['DemoHost']
     conditions = [json.loads(item) for item in reads[0].url.params.get_list('condition')]
-    assert [(condition['field'], condition['value'], condition['scope']) for condition in conditions] == [
-        ('Condition', 'Active', 'record'), ('Medium', expected, 'record'),
+    assert [(condition['field'], condition['op'], condition['value'], condition['scope'], condition['unit'])
+            for condition in conditions] == [
+        ('Condition', 'eq', 'Active', 'record', None), ('Medium', 'eq', expected, 'record', None),
     ]
+    assert response.json()['appliedQuery']['sameRecord'] is True
+    assert response.json()['appliedQuery']['resultKind'] == 'experiments'
     assert response.json()['display']['columns'] == ['experimentId', 'source']
     assert response.json()['sources'][0]['sourceId'] == ('experiment:77' if expected == 'Alpha' else 'experiment:78')
 

@@ -218,7 +218,8 @@ def _request_operand(text: str, match: re.Match[str], prefix: str, *, has_target
                      or _COLLECTION_REQUEST.match(text[match.end():boundary]))))
 
 
-def _display_operand(prefix: str, tail: str) -> bool:
+def display_operand(prefix: str, tail: str) -> bool:
+    """Check whether the operand between these fragments is a display label."""
     if _DISPLAY_ID_PREFIX.search(prefix):
         return True
     clause_tail = _TARGET_CLAUSE_END.split(tail, maxsplit=1)[0]
@@ -251,7 +252,7 @@ def numbered_mentions(question: str, *, target_evidence: tuple[str, ...] = (),
                 continue
             kind = entity_kind(match['kind'])
             tail = text[match.end():]
-            if _display_operand(prefix, tail) or _NAME_OPERAND.search(prefix):
+            if display_operand(prefix, tail) or _NAME_OPERAND.search(prefix):
                 continue
             known_mention = pattern is not FORWARD_ID or (
                 match['label'] or match['hash'] or ENGLISH_ID_TAIL.match(tail)
@@ -511,7 +512,7 @@ def standalone_target(message: str, target: Target) -> bool:
 
 def _requested_record_operand(masked: str, start: int, end: int, *, unlabelled: bool = False) -> bool:
     prefix = _TARGET_CLAUSE_END.split(masked[:start])[-1]
-    return not (_EXCLUDE_OBJECT.search(prefix) or _display_operand(prefix, masked[end:])
+    return not (_EXCLUDE_OBJECT.search(prefix) or display_operand(prefix, masked[end:])
                 or (unlabelled and _NON_RECORD_LABEL.search(prefix)))
 
 

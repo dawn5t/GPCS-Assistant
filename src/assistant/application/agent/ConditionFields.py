@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from assistant.application.query.QueryPlan import MAX_SEARCH_CONDITIONS, Condition, DialogueAction, QueryPlan, Requirement, SearchAction
-from assistant.application.agent.QueryIntent import QUOTED_NAME, without_format_examples
+from assistant.application.agent.QueryIntent import QUOTED_NAME, display_operand, without_format_examples
 
 
 FIELD_ALIASES: dict[str, str] = {'培养基': 'Medium'}
@@ -17,16 +17,18 @@ _LITERAL_FIELD = re.compile(
     r'(?:字面字段(?:名|名称)?|字段名(?:称)?|(?:literal|exact|actual)\s+field(?:\s+name)?)'
     r'\s*(?:(?:就是|是|叫|为|\bis\b|[:：])\s*)?$', re.I,
 )
+_EQUALITY_COPULA = r'(?:恰(?:好)?\s*)?(?:为|是)'
 _COMPARISON = re.compile(
     r'\s*(?:(?:[，,]\s*)?(?:且\s*)?(?:其|它的|该字段的?)?\s*(?:的值|值)\s*|'
     r'(?:with\s+)?(?:a\s+|its\s+)?value\s+)?'
     r'(?:(?:column|field)\s+)?(?P<modal>(?:must|should)\s+(?:be\s+)?)?'
-    r'(?:(?P<gte>>=|≥|大于(?:或)?等于|不(?:少|低|小)于|至少(?:\s*为)?|\bat\s+least\b|\bgreater\s+than\s+or\s+equal\s+to\b)|'
+    rf'(?:(?P<unsupported>不(?:{_EQUALITY_COPULA}|等于)|!=|<>|≠|\b(?:is\s+)?not\s+equal\s+to\b)|'
+    r'(?P<gte>>=|≥|大于(?:或)?等于|不(?:少|低|小)于|至少(?:\s*为)?|\bat\s+least\b|\bgreater\s+than\s+or\s+equal\s+to\b)|'
     r'(?P<lte><=|≤|小于(?:或)?等于|不(?:多|高|大)于|不超过|至多(?:\s*为)?|\bat\s+most\b|\bless\s+than\s+or\s+equal\s+to\b)|'
     r'(?P<gt>>|大于|高于|超过|\bgreater\s+than\b|\babove\b)|'
     r'(?P<lt><|小于|低于|\bless\s+than\b|\bbelow\b)|'
     r'(?P<contains>#|包含|含有|\bcontains?\b)|'
-    r'(?P<eq>==?|＝|(?:(?:精确|严格|恰好)\s*)?等于|精确\s*取|恰好是|为|是|'
+    rf'(?P<eq>==?|＝|(?:(?:精确|严格|恰好)\s*)?等于|精确\s*取|{_EQUALITY_COPULA}|'
     r'(?:名为|叫(?:作|做)?)(?=\s*["“「『])|'
     r'\bis(?:\s+(?:exactly\s+)?equal\s+to)?\b|\b(?:exactly\s+)?equals?(?:\s+to)?\b|'
     r'\b(?:must|should)\s+be(?:\s+exactly)?\b|'
@@ -53,6 +55,7 @@ _SAME_RECORD = re.compile(r'同一(?:条)?(?:测量)?记录|\bsame\s+(?:measurem
 _DEFERRED_CLAUSE_END = re.compile(r'[，、。；？！,;?!\r\n]')
 _CLAUSE_END = re.compile(_DEFERRED_CLAUSE_END.pattern + r'|(?:并且|以及|并|且|或)|\b(?:and|or|but)\b', re.I)
 _COLUMN_LABEL = re.compile(r'(?:列名|表头|展示列|输出字段|\b(?:column|header)(?:\s+name)?)\s*[:：]?\s*$', re.I)
+_WRITE_COLUMN_LABEL = re.compile(r'\s*写在\s*(?:表头|列名)\s*$')
 _DISPLAY_SUFFIX = re.compile(r'\s*(?:这一列|这列|的列名|字段名|(?:column|header|values?)\b)', re.I)
 _SET_VALUE = re.compile(
     r'\s*(?:(?:栏|字段)?(?:的?\s*值\s*)?(?:再\s*)?(?:改|换|替换|设置|订正|更正)(?:成|为|用)|'
@@ -89,7 +92,14 @@ _REFERENCED_VALUE_EDIT = re.compile(
 _VALUE_CLAUSE_END = re.compile(_CLAUSE_END.pattern + r'|\.(?=\s|$)', re.I)
 _CONDITION_PATH = re.compile(r'(?:action\.)?conditions\[([0-9]{1,3})\](.*)')
 _BARE_VALUE = re.compile(r'\s*((?:[A-Za-z0-9][A-Za-z0-9_.+-]*[A-Za-z0-9_+-]|[A-Za-z0-9])(?:\([A-Za-z0-9_.+-]+\))*)')
-_NEGATED = re.compile(r'不(?:是|为|等于|含)|排除|除外|\b(?:not|except|exclude)\b|[!≠]=?', re.I)
+_OMITTED_FILTER = re.compile(
+    r"(?:(?:不要|别|无需|不(?:用|必|要求|需要))\s*(?:再|继续)?\s*(?:把|将)?\s*"
+    r"(?:(?:筛选|过滤|限定|限制|添加|要求)\s*(?:条件\s*)?)?|"
+    r"\b(?:(?:do\s+not|don['’]t|never)\s+|no\s+need\s+to\s+)"
+    r"(?:require|filter|restrict|add\s+(?:the\s+|a\s+)?filter)(?:\s+(?:by|on|to|for))?)\s*[:：]?\s*$",
+    re.I,
+)
+_NEGATED = re.compile(rf'不(?:{_EQUALITY_COPULA}|等于|含)|排除|除外|\b(?:not|except|exclude)\b|[!≠]=?', re.I)
 _VALUE_TO_BE_GIVEN = re.compile(
     r'下一(?:条|轮)|(?:稍后|之后|回头)(?:再)?\s*(?:给|补|告诉|提供)|(?:还没|尚未|未)\s*(?:给|提供|指定|确定)|'
     r'(?:仍|还)(?:要|需要|得).{0,14}(?:给出|提供|说明|告诉)|'
@@ -130,11 +140,13 @@ _UNSUPPLIED_VALUE = re.compile(
     r'(?:give|provide|specify|supply|send|tell)\b', re.I)
 _ALTERNATIVE_FILTER = re.compile(r'或者?|\s+or\s+', re.I)
 _EITHER_VALUE = re.compile(r'either\s+', re.I)
-_VALUE_ALTERNATIVE = re.compile(r'\s*[,，]?\s*(?:或者?|或是|\bor\b)\s*(?:恰好是|等于|为|是|exactly\b|=)?\s*', re.I)
+_VALUE_ALTERNATIVE = re.compile(
+    rf'\s*[,，]?\s*(?:或者?|或是|\bor\b)\s*(?:{_EQUALITY_COPULA}|等于|exactly\b|=)?\s*', re.I,
+)
 _ALTERNATIVE_END = re.compile(r'\s*(?:都要|均可|任一即算)\s*(?=$|[，、。；？！,;?!])')
 _OPTION_START = re.compile(
     r'\s*(?:(?:那(?:就)?\s*)?(?:先\s*)?(?:单独|只|仅)?\s*(?:查询|选取|查|选|取|用|看)\s*'
-    r'|(?:(?:then|please|just)\s+)*(?:check|search|use|try|select|choose)\s+(?:only\s+)?)?', re.I,
+    r'|(?:(?:then|please|just)\s+)*(?:check|search|use|try|select|choose|(?:begin|start)\s+with)\s+(?:only\s+)?)?', re.I,
 )
 _OPTION_END = re.compile(
     r'\s*(?:这一(?:种|项)|这个|这项|\bonly\b|\bfirst\b)?(?:\s*for\s+(?:this|the\s+current)\s+(?:pass|search|query))?\s*[。.!！]*\s*'
@@ -145,8 +157,10 @@ _OPTION_END = re.compile(
     r'|(?:原)?宿主(?:和|及|与)(?:输出列|展示列|原列)\s*沿用(?:前面|上次|原样)'
     r'|(?:keep|retain)\s+(?:the\s+)?(?:same|original)\s+(?:host(?:\s+and\s+(?:return\s+)?(?:the\s+)?'
     r'(?:requested\s+)?(?:columns|output))?|columns)))?'
-    r'(?:\s*[,，]?\s*(?:给(?:出)?|列出|展示|返回|和|及|与)\s*'
-    r'(?P<columns>(?:实验)?编号\s*(?:和|及|与|、)?\s*(?:来源|出处)))?'
+    r'(?:\s*[,，。.]?\s*(?P<columns>'
+    r'(?:给(?:出)?|列出|展示|返回|和|及|与)\s*(?:实验)?编号\s*(?:和|及|与|、)?\s*(?:来源|出处)|'
+    r'(?:and\s+)?(?:give|show|return|list)\s+(?:me\s+)?(?:the\s+)?(?:experiment\s+)?'
+    r'IDs?\s+(?:with|and)\s+(?:source\s+)?links?))?'
     r'\s*[。.!！]*\s*', re.I,
 )
 _OPTION_ORDER = re.compile(r'(?:第\s*(?P<zh>[一二12])\s*(?:个|项|种)|(?:the\s+)?(?P<en>first|second)(?:\s+(?:one|option|value))?)', re.I)
@@ -176,12 +190,29 @@ class ConditionCheck:
     verified_value_change: bool = False
 
 
+def _filter_operand(prefix: str, tail: str, masked_tail: str) -> bool:
+    boundary = _CLAUSE_END.search(masked_tail)
+    end = boundary.start() if boundary else len(tail)
+    masked_clause = masked_tail[:end]
+    if _COLUMN_LABEL.search(prefix) or _OMITTED_FILTER.search(prefix) or display_operand(prefix, masked_clause):
+        return False
+    if not _WRITE_COLUMN_LABEL.search(masked_clause):
+        return True
+    clause_tail = tail[:end]
+    comparison = _COMPARISON.match(clause_tail)
+    if comparison is None:
+        return True
+    operand = _text_operand(clause_tail, comparison.end())
+    return operand is None or _WRITE_COLUMN_LABEL.fullmatch(masked_clause, operand[1]) is None
+
+
 def defer_search_value(plan: QueryPlan, message: str, mentions: list[ConditionMention]) -> str | None:
     """Validate a deferred equality operand and remove an empty draft slot for that field."""
     action = plan.action
     if not isinstance(action, SearchAction) or len(plan.unresolvedRequirements) != 1:
         return None
-    wording = QUOTED_NAME.sub(' ', without_format_examples(message))
+    original = without_format_examples(message)
+    wording = QUOTED_NAME.sub(lambda quote: ' ' * len(quote[0]), original)
     if _ALTERNATIVE_FILTER.search(wording):
         return None
     labels = {name: name for name in _CONDITION_NAMES}
@@ -202,9 +233,9 @@ def defer_search_value(plan: QueryPlan, message: str, mentions: list[ConditionMe
             prefix = wording[:occurrence.start()]
             if label == 'Condition' and occurrence[0] != label and not _FIELD_LABEL.search(prefix):
                 continue
-            if _COLUMN_LABEL.search(prefix):
-                continue
             clause_prefix = _VALUE_CLAUSE_END.split(prefix)[-1]
+            if not _filter_operand(clause_prefix, original[occurrence.end():], wording[occurrence.end():]):
+                continue
             scopes = {scope for scope, pattern in _FIELD_SCOPES.items() if pattern.search(clause_prefix)}
             if scopes and (scopes != {'record'} or _NEGATED.search(clause_prefix)):
                 return None
@@ -465,6 +496,9 @@ def condition_mentions(message: str, planned: list[Condition]) -> list[Condition
         if start < comparison_end:
             continue
         prefix = unquoted[:start]
+        clause_prefix = _CLAUSE_END.split(prefix)[-1]
+        if not _filter_operand(clause_prefix, message[end:], unquoted[end:]):
+            continue
         literal_name = _LITERAL_FIELD.search(prefix) is not None
         labeled = _FIELD_LABEL.search(prefix) is not None
         explicit = literal_name or labeled or name in FIELD_ALIASES or name.casefold() in ('medium', 'condition')
@@ -479,7 +513,7 @@ def condition_mentions(message: str, planned: list[Condition]) -> list[Condition
         if name.casefold() in ('host', 'label', 'field') and not literal_name:
             continue
         if comparison is None:
-            if not (explicit or value_update) or _COLUMN_LABEL.search(prefix):
+            if not (explicit or value_update):
                 continue
             operand = _spoken_operand(message, unquoted, end)
             if operand is None:
@@ -501,7 +535,7 @@ def condition_mentions(message: str, planned: list[Condition]) -> list[Condition
             comparison_text = ''
         if value_start == len(message):
             continue
-        if _NEGATED.search(_CLAUSE_END.split(prefix)[-1]):
+        if _NEGATED.search(clause_prefix):
             op = 'unsupported'
         field = name if literal_name else FIELD_ALIASES.get(name, _FIELD_DESCRIPTIONS.get(name, name))
         scope, scope_match = next(((key, match) for key, pattern in _FIELD_SCOPES.items()

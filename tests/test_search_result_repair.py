@@ -7,9 +7,16 @@ from QueryErrors import expect_plan_unverified
 from test_query_planning import planned_client, send
 
 
-def test_experiment_ids_and_matching_record_ids_keep_both_record_filters():
+@pytest.mark.parametrize('comparison,operator,value,result_kind', [
+    pytest.param('至少为', 'gte', 5, 'records', id='repair-result-grain'),
+    pytest.param('为', 'eq', 1, 'experiments', id='plain-equality-control'),
+    pytest.param('恰为', 'eq', 1, 'experiments', id='exact-equality-wording'),
+])
+def test_experiment_ids_and_matching_record_ids_keep_both_record_filters(comparison, operator, value, result_kind):
+    condition_quote = f'BiologicalReplicate {comparison} {value}'
     question = ('找同一条记录上满足两个筛选项的实验。Condition 精确取 ZX-Run_08x，'
-                'BiologicalReplicate 至少为 5；宿主限定为 Host-X。给实验编号、匹配的记录号和出处。')
+                f'{condition_quote}；宿主限定为 Host-X。给实验编号、匹配的记录号和出处。'
+                '格式示例：BiologicalReplicate 等于 9。')
     reads = []
 
     def upstream(request):
@@ -22,24 +29,112 @@ def test_experiment_ids_and_matching_record_ids_keep_both_record_filters():
             total=1, nextCursor=None, hasMore=False, generation='fixture'))
 
     conditions = [dict(field='Condition', op='eq', value='ZX-Run_08x'),
-                  dict(field='BiologicalReplicate', op='gte', value=5)]
+                  dict(field='BiologicalReplicate', op=operator, value=value)]
     first = dict(action=dict(tool='experiment_search', hosts=[dict(value='Host-X', match='exact')],
-                             conditions=conditions, resultKind='records'),
+                             conditions=conditions, resultKind=result_kind),
                  presentation=dict(columns=['experimentId', 'matchingRecords', 'source']),
                  requirements=[
                      dict(role='filter', path='action.hosts[0].value', quote='Host-X'),
                      dict(role='filter', path='action.conditions[0].value', quote='Condition 精确取 ZX-Run_08x'),
-                     dict(role='filter', path='action.conditions[1].value', quote='BiologicalReplicate 至少为 5'),
+                     dict(role='filter', path='action.conditions[1].value', quote=condition_quote),
                  ])
     repair = dict(changes=[dict(field='action.resultKind', operation='set', value='experiments',
-                                quote='给实验编号、匹配的记录号和出处')])
+                                quote='给实验编号、匹配的记录号和出处')]) if result_kind == 'records' else {'changes': []}
     with planned_client([first, repair], upstream) as client:
         answer = send(client, question)
     assert answer.get('status') == 'answer', answer
     assert reads == [(['Host-X'], [dict(condition, scope='record', unit=None) for condition in conditions])]
+    assert answer['appliedQuery']['sameRecord'] is True
+    assert answer['appliedQuery']['combination'] == 'and'
+    assert answer['appliedQuery']['resultKind'] == 'experiments'
     assert answer['display']['columns'] == ['experimentId', 'matchingRecords', 'source']
     assert answer['experimentSearch']['items'][0]['recordIds'] == ['R-A']
     assert [source['sourceId'] for source in answer['sources']] == ['experiment:77']
+
+
+@pytest.mark.parametrize('role,field,value,uses_as_filter', [
+    ('不要筛选 {}', 'BiologicalReplicate', 1, True),
+    ('不要求 {}', 'BiologicalReplicate', 1, True),
+    ('列名写作 {}', 'BiologicalReplicate', 1, True),
+    ('不要筛选 {}', 'BiologicalReplicate', 1, False),
+    ('不要求 {}', 'BiologicalReplicate', 1, False),
+    ('列名写作 {}', 'BiologicalReplicate', 1, False),
+    ('不要把 {} 当成筛选条件', 'BiologicalReplicate', 1, True),
+    ('不要把 {} 当成筛选条件', 'BiologicalReplicate', 1, False),
+    ('把 {} 写在表头', 'BiologicalReplicate', 1, True),
+    ('把 {} 写在表头', 'BiologicalReplicate', 1, False),
+    ('把 {} 写在表头', 'BatchCode', 'Alpha', True),
+    ('把 {} 写在表头', 'BatchCode', 'Alpha', False),
+    ('把 {} 写在表头', 'Medium', 'Alpha and Beta; Mix', True),
+    ('把 {} 写在表头', 'Medium', 'Alpha and Beta; Mix', False),
+])
+def test_condition_equality_instructions_respect_the_enclosing_role(role, field, value, uses_as_filter):
+    literal = f'“{value}”' if isinstance(value, str) else str(value)
+    condition_text = f'{field} 恰为 {literal}'
+    question = (f'查同一条记录上 Condition 为 Active 的实验。{role.format(condition_text)}。'
+                '请给实验编号和来源。')
+    first = dict(action=dict(tool='experiment_search', resultKind='experiments',
+                             conditions=[dict(field='Condition', op='eq', value='Active')]),
+                 presentation=dict(columns=['experimentId', 'source']),
+                 requirements=[dict(role='filter', path='action.conditions[0].value', quote='Condition 为 Active')])
+    if uses_as_filter:
+        first['action']['conditions'].append(dict(field=field, op='eq', value=value))
+        first['requirements'].append(dict(role='filter', path='action.conditions[1].value', quote=condition_text))
+    reads = []
+
+    def upstream(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        assert request.url.path == '/api/experiment/search'
+        reads.append([json.loads(value) for value in request.url.params.get_list('condition')])
+        return httpx.Response(200, json=dict(items=[dict(experimentId=77, name='Run 77',
+            methodId=None, contextIds=[], recordIds=['R-A'], conditions=[])],
+            total=1, nextCursor=None, hasMore=False, generation='fixture'))
+
+    with planned_client([first, {'changes': []}], upstream) as client:
+        if uses_as_filter:
+            expect_plan_unverified(client, 'condition-role', question)
+        else:
+            answer = send(client, question)
+            assert answer['status'] == 'answer'
+    assert reads == ([] if uses_as_filter else [[dict(field='Condition', op='eq', value='Active',
+                                                     scope='record', unit=None)]])
+
+
+@pytest.mark.parametrize('instruction,keeps_second,expected', [
+    ('Use BiologicalReplicate = 1 and experiment ID as the column title.', True, True),
+    ('Use BiologicalReplicate = 1 and experiment ID as the column title.', False, False),
+    ('BiologicalReplicate 不恰为 1。', False, False),
+    ('BiologicalReplicate 不等于 1。', False, False),
+])
+def test_display_and_unsupported_comparisons_do_not_hide_an_actual_filter(instruction, keeps_second, expected):
+    question = f'查同一条记录上 Condition 为 Active 的实验。{instruction}请给实验编号和来源。'
+    first = dict(action=dict(tool='experiment_search', resultKind='experiments',
+                             conditions=[dict(field='Condition', op='eq', value='Active')]),
+                 presentation=dict(columns=['experimentId', 'source']),
+                 requirements=[dict(role='filter', path='action.conditions[0].value', quote='Condition 为 Active')])
+    if keeps_second:
+        first['action']['conditions'].append(dict(field='BiologicalReplicate', op='eq', value=1))
+        first['requirements'].append(dict(role='filter', path='action.conditions[1].value',
+                                          quote='BiologicalReplicate = 1'))
+    reads = []
+
+    def upstream(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        assert request.url.path == '/api/experiment/search'
+        reads.append([json.loads(value) for value in request.url.params.get_list('condition')])
+        return httpx.Response(200, json=dict(items=[dict(experimentId=77, name='Run 77',
+            methodId=None, contextIds=[], recordIds=['R-A'], conditions=[])],
+            total=1, nextCursor=None, hasMore=False, generation='fixture'))
+
+    with planned_client([first, {'changes': []}], upstream) as client:
+        if expected:
+            assert send(client, question)['status'] == 'answer'
+        else:
+            expect_plan_unverified(client, 'condition-clause', question)
+    assert reads == ([[dict(field='Condition', op='eq', value='Active', scope='record', unit=None),
+                       dict(field='BiologicalReplicate', op='eq', value=1, scope='record', unit=None)]] if expected else [])
 
 
 @pytest.mark.parametrize('question, quote, allowed', [
