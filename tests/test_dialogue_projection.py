@@ -15,6 +15,15 @@ from test_query_planning import planned_client, send
      'genetic context', 'one experiment by ID'),
     ('Use genetic context for part #9901 to select experiments. For each selected experiment, return every measurement, including rows unrelated to that part.',
      'genetic context', 'one experiment by ID'),
+    ('Use part 9901 to select experiments that directly mention it. '
+     'Return every record inside the selected experiments, including unrelated records.',
+     'directly mention', 'one experiment by ID'),
+    ('Use part 9901 to select the experiments it directly references. '
+     'Return every record within the selected experiments.',
+     'directly references', 'one experiment by ID'),
+    ('Use part 9901 to select the experiments it directly references. '
+     'Return every record within the selected experiments that directly references part 9902. Exclude unrelated records.',
+     'directly references', 'one experiment by ID'),
 ])
 def test_whole_experiment_measurements_do_not_become_part_associated_record_reads(question, quote, option):
     reads = []
@@ -65,9 +74,14 @@ def test_whole_experiment_measurements_do_not_become_part_associated_record_read
      'clarification', True, False),
     ('Use the experiment list with direct measurement links to the chosen part. Give experiment IDs and sources.',
      'clarification', True, True),
+    ('Stop at the directly linked experiment list, with experiment IDs and links.',
+     'clarification', True, False),
 ])
 def test_choosing_a_supported_association_list_replaces_the_unavailable_scope(choice, continuation, will_read, old_quote):
     question = '先按元件 ID 84 的背景关联找到实验，再列出这些实验内的全部测量记录。'
+    if choice.startswith('Stop at'):
+        question = ('Use part 84 to select experiments that directly mention it, then show every record '
+                    'inside the selected experiments, including unrelated records.')
     if old_quote:
         question += ' Use the chosen part.'
     first = dict(action=dict(tool='clarification', missingSlot='relationship', reason='association_context_measurements'))
@@ -79,6 +93,11 @@ def test_choosing_a_supported_association_list_replaces_the_unavailable_scope(ch
         confirmed['requirements'] = [
             dict(role='target', path='action.target.id', quote='the chosen part', source='context'),
             dict(role='filter', path='action.relationshipKinds', quote='direct measurement links', source='current'),
+        ]
+    elif choice.startswith('Stop at'):
+        confirmed['requirements'] = [
+            dict(role='target', path='action.target.id', quote='part 84', source='context'),
+            dict(role='filter', path='action.relationshipKinds', quote='directly linked', source='current'),
         ]
     reads = []
 

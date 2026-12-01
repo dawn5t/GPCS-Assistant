@@ -68,7 +68,8 @@ _ASSOCIATION_KIND = r'(?:direct|(?:(?:genetic|biological)[-\s]+)?context(?:ual)?
 _PART_ASSOCIATION_ID_TAIL = re.compile(
     rf'\s+(?:with\s+(?:both\s+)?{_ASSOCIATION_KIND}(?:\s+and\s+{_ASSOCIATION_KIND})?'
     r'[-\s]+(?:associations?|relationships?)|(?:via|through)\s+(?:(?:the|its)\s+)?'
-    rf'(?:(?:genetic|biological)\s+)?(?:contexts?|backgrounds?)|{MEASUREMENT_LOCATION})\b', re.I,
+    rf'(?:(?:genetic|biological)\s+)?(?:contexts?|backgrounds?)|{MEASUREMENT_LOCATION}|'
+    r'to\s+(?:select|identify|find|filter|locate)\s+(?:the\s+)?experiments?)\b', re.I,
 )
 
 ID_WIDTH = str.maketrans('０１２３４５６７８９＃：＝', '0123456789#:=')

@@ -122,6 +122,20 @@ _ALL_EXPERIMENT_RECORDS = re.compile(
     rf'\b{_EVERY_MEASUREMENT}\s+(?:from|in|of|for)\s+{_EXPERIMENT_GROUP}|'
     rf'\b{_EXPERIMENT_GROUP}\s*,?\s*(?:(?:return|list|show|give|include)\s+)?{_EVERY_MEASUREMENT}', re.I,
 )
+_RECORDS_INSIDE_SELECTION = re.compile(
+    rf'\b{_EVERY_MEASUREMENT}\s+(?:inside|within)\s+{_EXPERIMENT_GROUP}', re.I,
+)
+_DIRECT_RECORD_VERB = r'(?:reference|mention|cite|use)s?'
+_DIRECT_EXPERIMENT_SELECTION = re.compile(
+    r'\s*(?:please\s+)?(?:use|using)\s+part\s*#?\s*(?P<id>[0-9]{1,20})'
+    r'\s+to\s+(?:select|identify|find|filter|locate)\s+(?:the\s+)?experiments?\s+'
+    rf'(?:it\s+directly\s+{_DIRECT_RECORD_VERB}|(?:that|which)\s+directly\s+{_DIRECT_RECORD_VERB}\s+it)'
+    r'\s*[,.;]\s*(?:then\s+)?(?:show|return|list)\s+', re.I,
+)
+_DIRECT_RECORD_RESTRICTION = re.compile(
+    rf'\s+(?:that|which)\s+directly\s+{_DIRECT_RECORD_VERB}\s+part\s*#?\s*(?P<id>[0-9]{{1,20}})'
+    r'\s*[,.;]\s*(?:exclude|omit)\s+unrelated\s+(?:measurements?|records?|rows?)\s*[.!?]?\s*', re.I,
+)
 _ONLY = re.compile(r'(?:只|仅|唯)\s*$|\b(?:only|solely)\s*$', re.I)
 _EXCLUDE = re.compile(r'(?:不要|排除|不包括|不看|(?<!有)没有|未曾|未)\s*(?:看|列出|查找|查询)?\s*$|'
                       r"\b(?:exclude|excluding|without|not|(?:don|doesn|didn)['’]t)\s*$", re.I)
@@ -169,6 +183,17 @@ def requests_record_listing(wording: str) -> bool:
     return bool(_RECORD_LIST_REQUEST.search(wording))
 
 
+def _requests_whole_experiment_records(question: str) -> bool:
+    if _ALL_EXPERIMENT_RECORDS.search(question):
+        return True
+    for request in _RECORDS_INSIDE_SELECTION.finditer(question):
+        selection = _DIRECT_EXPERIMENT_SELECTION.fullmatch(question, 0, request.start())
+        restriction = _DIRECT_RECORD_RESTRICTION.fullmatch(question, request.end())
+        if not (selection and restriction and selection['id'].lstrip('0') == restriction['id'].lstrip('0')):
+            return True
+    return False
+
+
 def association_intent(message: str, *, assumed_part: bool = False) -> AssociationIntent | None:
     question = _association_text(message)
     question = _DISAVOWED_LOOKUP.sub('', question)
@@ -176,7 +201,7 @@ def association_intent(message: str, *, assumed_part: bool = False) -> Associati
     scope_text = _SHARED_RELATION.sub(lambda match: ' ' * len(match[0]), question)
     direct = list(_DIRECT.finditer(scope_text))
     context = list(_CONTEXT.finditer(scope_text))
-    all_experiment_records = bool(_ALL_EXPERIMENT_RECORDS.search(question))
+    all_experiment_records = _requests_whole_experiment_records(question)
     records = all_experiment_records or requests_record_rows(question)
     relation_words = direct or context or shared_relations
     experiment_list = (_EXPERIMENT_LIST_FOR_PART.search(question)

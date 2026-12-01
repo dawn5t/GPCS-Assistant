@@ -104,7 +104,12 @@ def test_only_context_experiment_measurements_require_clarifying_the_result_scop
 
 @pytest.mark.parametrize('repair',[False,True])
 @pytest.mark.parametrize('partial',[False,True])
-def test_part_association_with_measurement_columns_reads_facts_on_first_question(repair,partial):
+@pytest.mark.parametrize('question,kinds', [
+    ('Which experiments used part 12? Include measurement names, values and units with sources.', None),
+    ('Use part 12 to select the experiments it directly references. Return every record within the selected '
+     'experiments that directly references part 12. Exclude unrelated records.', ['direct-records']),
+])
+def test_part_association_with_measurement_columns_reads_facts_on_first_question(repair, partial, question, kinds):
     calls=[]
     plans=[]
     columns=['experimentId','name','measurementName','value','unit','source']
@@ -126,11 +131,13 @@ def test_part_association_with_measurement_columns_reads_facts_on_first_question
         else:
             plans.append(payload)
             content={'action':{'tool':'part_experiments' if repair and len(plans)==1 else 'measurements','target':{'mode':'id','type':'part','id':'12'}},'presentation':{'columns':columns}}
+            if kinds is not None:
+                content['action']['relationshipKinds'] = kinds
         return httpx.Response(200,json={'choices':[{'message':{'content':model_content(req, content)},'finish_reason':'stop'}]})
     config=Settings(_env_file=None,access_mode='shared',scope_confirmed=True,scope_key='fixture',gpcs_url='http://fixture',model_url='http://model/v1',model_name='fixture')
     with TestClient(create_app(config,gpcs_transport=httpx.MockTransport(upstream),model_transport=httpx.MockTransport(model))) as client:
         client.get('/assistant/capabilities')
-        response=client.post('/assistant/query',json={'requestId':'compound','scopeKey':'fixture','message':'Which experiments used part 12? Include measurement names, values and units with sources.'})
+        response=client.post('/assistant/query',json={'requestId':'compound','scopeKey':'fixture','message':question})
     assert response.status_code==200,response.text
     answer=response.json()
     assert len(plans)==(2 if repair else 1)
