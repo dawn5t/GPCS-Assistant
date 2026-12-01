@@ -295,15 +295,31 @@ class BatchPlanning:
                        contexts: dict[str, ContextHint], note: BatchNote, declared: dict[tuple[str, str], int],
                        prior_contexts: dict[tuple[str, str], TargetObject], model: Model | None
                        ) -> tuple[list[BatchReference], list[UploadIssue]]:
+        if len(aliases) > self.upload.max_objects * 8:
+            return [], [_issue('References', 'alias_limit', 'Too many distinct aliases for one verification pass.')]
         base = self.upload.profile
         approvals = self._approved_parts(diagrams)
         part_files: dict[str, set[str]] = defaultdict(set)
         for hint in note.parts:
             part_files[hint.alias].add(hint.file_name)
-        part_names = {entry.fields.name for entry in approvals} | {alias.name for alias in aliases if alias.kind == 'part'
-                      and alias.name not in base.parts and not target_number(alias.name)}
-        context_names = {alias.name for alias in aliases if alias.kind == 'context'
-                         and (alias.name in contexts or alias.name not in base.contexts) and not target_number(alias.name)}
+        explicit_ids = {(alias.kind, alias.name): declared.get((alias.kind, alias.name)) or target_number(alias.name)
+                        for alias in aliases}
+        part_sources: dict[str, list[PartMaterial]] = {}
+        part_names: set[str] = set()
+        context_names: set[str] = set()
+        for alias in aliases:
+            explicit = explicit_ids[alias.kind, alias.name]
+            if alias.kind == 'part':
+                requested = part_files.get(alias.name)
+                matches = [entry for entry in approvals if (
+                    entry.source.info.name in requested if requested else entry.fields.name == alias.name)]
+                part_sources[alias.name] = matches
+                if explicit is None:
+                    part_names.update(entry.fields.name for entry in matches)
+                    if not matches and alias.name not in base.parts:
+                        part_names.add(alias.name)
+            elif explicit is None and (alias.name in contexts or alias.name not in base.contexts):
+                context_names.add(alias.name)
         drafts = self.objects.drafts
         parts, backgrounds = {}, {}
         try:
@@ -317,11 +333,9 @@ class BatchPlanning:
 
         async def resolve(alias: BatchAlias):
             try:
-                explicit = declared.get((alias.kind, alias.name)) or target_number(alias.name)
+                explicit = explicit_ids[alias.kind, alias.name]
                 if alias.kind == 'part':
-                    requested = part_files.get(alias.name)
-                    matches = [entry for entry in approvals if (
-                        entry.source.info.name in requested if requested else entry.fields.name == alias.name)]
+                    matches = part_sources[alias.name]
                     unique = {(entry.fields.name, entry.fields.functionality, entry.source.info.sha256): entry for entry in matches}
                     if len(unique) == 1:
                         candidate = next(iter(unique.values()))
@@ -330,7 +344,7 @@ class BatchPlanning:
                                                        [explicit] if explicit is not None else parts.get(candidate.fields.name, []))
                     if len(unique) > 1:
                         return None, [alias.issue('multiple_part_sources', 'More than one approved diagram matches this reference.')]
-                    attached = requested or any(diagram_name(file.info.name) == alias.name for file in diagrams)
+                    attached = alias.name in part_files or any(diagram_name(file.info.name) == alias.name for file in diagrams)
                     if explicit is not None and not attached:
                         return await self.objects.existing(alias, identity=explicit), []
                     if alias.name in base.parts and not attached:
@@ -371,8 +385,6 @@ class BatchPlanning:
             except TARGET_ERRORS as error:
                 return None, [alias.issue('reference_lookup', str(error) or 'The target lookup timed out.')]
 
-        if len(aliases) > self.upload.max_objects * 8:
-            return [], [_issue('References', 'alias_limit', 'Too many distinct aliases for one verification pass.')]
         outcomes = await parallel([lambda alias=alias: resolve(alias) for alias in aliases], self.parallelism)
         issues = [issue for _, problems in outcomes for issue in problems]
         if model is not None:

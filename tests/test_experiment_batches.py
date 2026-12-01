@@ -1,6 +1,7 @@
 from time import monotonic, sleep
 from uuid import uuid4
 
+import httpx
 import pytest
 import test_context_drafts as contexts
 from test_experiment_reference_links import rig as object_rig
@@ -49,6 +50,55 @@ def test_one_confirmation_preserves_existing_objects_and_experiment_receipt(rig)
     with open_client(config, target) as client:
         assert client.get(batch, headers=AUTH).raise_for_status().json() == result
     assert target.posts == 1
+
+
+def test_explicit_target_ids_do_not_require_part_or_context_catalogs(object_rig):
+    config, target = object_rig
+    config = config.model_copy(update={'upload_batch_enabled': True})
+    target.method_status = None
+    target.object_names['method/detail/2'] = (2, 'Method')
+    target.object_responses = {path: [httpx.Response(503)] for path in ('part/view', 'context/view')}
+    batch = f'{ROOT}/batches/{uuid4()}'
+    file_id = str(uuid4())
+    source = b'Experiment,Test run\n' + source_bytes([
+        [*row[:2], 'Source background', 'Source part', *row[4:]] for row in ROWS
+    ])
+    with open_client(config, target) as client:
+        client.post(batch, headers=AUTH).raise_for_status()
+        item = client.post(f'{batch}/files/{file_id}', headers=AUTH,
+                           files={'file': ('readings.csv', source)}).raise_for_status().json()
+        prepared = client.post(f'{batch}/prepare', headers=AUTH, json={
+            'version': item['version'], 'fileIds': [file_id],
+            'note': 'Please reuse existing part 4 for Source part and use existing context 3 for Source background.',
+        }).raise_for_status().json()
+        assert prepared['status'] == 'ready', prepared['issues']
+        assert {entry['objectId'] for entry in prepared['items'] if entry['status'] == 'reuse'} == {2, 3, 4}
+        assert {'part/detail/4', 'context/detail/3'} <= set(target.read_paths)
+        assert all(len(responses) == 1 for responses in target.object_responses.values())
+        assert target.posts == 0
+
+
+@pytest.mark.parametrize('note', ['', 'References: 10.0000/example', '参考文献: 10.0000/example'])
+def test_batch_flags_citation_fields_before_registration(rig, note):
+    config, target = rig
+    config = config.model_copy(update={'upload_batch_enabled': True})
+    batch = f'{ROOT}/batches/{uuid4()}'
+    file_id = str(uuid4())
+    citation_row = b'' if note else b'Reference ID,10.0000/example\n'
+    source = b'Experiment,Test run\n' + citation_row + source_bytes(ROWS)
+    with open_client(config, target) as client:
+        client.post(batch, headers=AUTH).raise_for_status()
+        item = client.post(f'{batch}/files/{file_id}', headers=AUTH,
+                           files={'file': ('readings.csv', source)}).raise_for_status().json()
+        prepared = client.post(f'{batch}/prepare', headers=AUTH, json={
+            'version': item['version'], 'fileIds': [file_id],
+            'note': note,
+        }).raise_for_status().json()
+        assert prepared['status'] == 'needs_input'
+        issue, = prepared['issues']
+        assert issue['code'] == 'experiment_citation_unsupported'
+        assert issue['location'] == ('Note:1' if note else 'CSV!2:2')
+        assert target.posts == 0
 
 
 def test_recovers_unknown_experiment_before_reading_write_specs(rig):

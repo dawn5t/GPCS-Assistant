@@ -22,6 +22,8 @@ METADATA_KEYS = {
     'author': 'author', '作者': 'author', 'date': 'date', '日期': 'date', '实验日期': 'date',
     'method id': 'method_id', 'methodid': 'method_id', '方法编号': 'method_id',
     'experiment id': 'source_id', 'experimentid': 'source_id', '实验编号': 'source_id',
+    'reference': 'citation', 'references': 'citation', 'reference id': 'citation', 'referenceid': 'citation',
+    'citation': 'citation', 'citations': 'citation', '引用': 'citation', '文献引用': 'citation', '参考文献': 'citation',
 }
 METHOD_NOTE_KEYS = {
     'method': 'name', 'method name': 'name', '方法': 'name', '方法名称': 'name',
@@ -222,6 +224,11 @@ def _read_preamble(sheet: str, row: int, cells: list[str], metadata: BatchMetada
 
 def _set_metadata(metadata: BatchMetadata, key: str, value: str, location: str,
                   issues: list[UploadIssue], *, date_cell: bool = False) -> None:
+    if key == 'citation':
+        if value:
+            issues.append(UploadIssue(location=location, code='experiment_citation_unsupported',
+                                      detail='Use the Web experiment upload page to register a dataset with a citation.'))
+        return
     if not value:
         issues.append(UploadIssue(location=location, code='missing_metadata', detail=f'Enter a value for {key}.'))
         return
