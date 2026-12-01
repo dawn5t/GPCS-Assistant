@@ -8,6 +8,7 @@ from pydantic import Field, model_validator
 
 from assistant.application.Conversation import PendingClarification
 from assistant.application.Query import ObjectAction, PlannedQuery, PlanUnverified, QueryPlan, QueryValue, Requirement, Target
+from assistant.application.agent.ConditionFields import condition_mentions
 from assistant.application.agent.QueryIntent import (
     ID_WIDTH, QUOTED_NAME, numbered_mentions, record_reference_matches, single_record_reference, standalone_target,
     without_format_examples,
@@ -62,10 +63,11 @@ _EXCLUDED = re.compile(r'不是|不对|排除|(?:先)?(?:别|不要|不用|暂�
 _CLAUSE_END = re.compile(r'[,，;；。!?！？\n]|\.(?=\s|$)')
 _CONFIRM_ID = re.compile(
     r"\s*(?:(?:我)?(?:确认|确定)(?:是|为)|(?:I\s+)?(?:confirmed|verified)\s+(?:that\s+)?it(?:['’]s|\s+is)"
-    r"|I\s+(?:checked|confirmed|verified)\s*:\s*)\s*",
+    r"|I\s+(?:checked|confirmed|verified)(?:\s+(?:my|the)\s+(?:notes|notebook|records))?\s*:\s*)\s*",
     re.I,
 )
 _CONFIRM_CONCLUSION = re.compile(r'\s+is\s+(?:the\s+)?(?:right|correct)\s+(?:one|experiment)\s*$', re.I)
+_PARENT_SELECTION = re.compile(r'^\s*(?:use|select|choose)\s+', re.I)
 _AFFIRMATION = re.compile(r"\s*(?:(?:它|这个|那个|编号|名称|名字|(?:父|所属)?实验)?(?:就是|是|叫|叫做|名为)|"
                           r"(?:it(?:'s| is)|that(?:'s| is)|(?:the )?(?:name|ID) is|(?:the )?experiment (?:named|called)))", re.I)
 _EXPERIMENT_NAME = re.compile(
@@ -97,6 +99,81 @@ _CHANGE_TOPIC = re.compile(r'^\s*(?:算了|换(?:个|一个)问题|换个话题|
 _QUESTION = re.compile(r'(?:^|[,，。;；!?！？]\s*|\.\s+)(?:请(?:帮我)?(?:查|找|列)|(?:列出|查询|查一下)|'
                        r'(?:what|which|how|where|who)\b)|\b(?:show|find|list|look up)\s+|'
                        r'(?:是什么|有哪些|怎么做|用在哪些)', re.I)
+_ORIGINAL_RECORD_RESTRICTION = re.compile(
+    r'仅当|只在|前提|筛选|宿主(?:是|为)|'
+    r'\b(?:only\s+if|provided\s+that|subject\s+to|criterion|filter(?:s|ed)?|host\s+(?:is|must|label))\b', re.I,
+)
+_KEEP_RECORD_COLUMNS = re.compile(
+    r'(?:please\s+)?(?:keep|retain|leave)\s+(?:the\s+)?(?:same|original|previous)\s+(?:columns|fields)', re.I,
+)
+
+
+_RECORD_EDIT = re.compile(
+    r'\s*(?:(?:please|now|instead)\s+)*(?:use|read|switch\s+to|change\s+to|i\s+meant|'
+    r'replace\s+(?:the\s+)?record\s+with)\s+(?:(?:the\s+)?record\s*(?:ID\s*)?)?|'
+    r'\s*(?:but\s+)?(?:the\s+)?(?:measurement\s+)?record\s+(?:number|ID)\s+should\s+be(?P<assignment>\s*)|'
+    r'\s*(?:(?:但是|不过|但)\s*)?(?:请\s*)?(?:(?:把|将)?(?:测量)?记录(?:号|编号)?\s*'
+    r'(?:改为|改成|更正为|纠正为|换成|(?:应(?:该)?|该)(?:使用|用)|是)|'
+    r'(?:改用|换成|更正为|纠正为|用|查阅|读取)\s*(?:记录(?:号|编号)?)?)\s*', re.I,
+)
+_SAME_RECORD_PARENT = re.compile(
+    r'\s*(?:在(?:同一|同个|刚才的)实验(?:里|中)?|'
+    r'(?:in|from|of)\s+(?:(?:the|that|this)\s+)?same\s+experiment(?:\s+instead)?)\s*', re.I,
+)
+_CONFIRMED_RECORD_PARENT = re.compile(
+    r'(?:it|that|this)\s+(?:was|is)\s+the\s+(?:correct|right)\s+experiment|'
+    r'the\s+experiment\s+(?:was|is)\s+(?:correct|right)', re.I,
+)
+_ADDITIONAL_RECORD = re.compile(
+    r'(?:(?:and|plus|along\s+with)\s+|(?:及|以及|还有|和)\s*)?'
+    r'(?:[A-Za-z0-9]+(?:[_|.-][A-Za-z0-9_-]+)+\b|(?:记录|records?\s+)\s*\S+)', re.I,
+)
+_RECORD_ADDITIONAL_LOOKUP = re.compile(
+    r'登记(?:的)?方法|方法(?:的)?(?:步骤|名称|编号|详情)|实验详情|记录总数|'
+    r'\b(?:registered\s+method|method\s+(?:name|ID|steps)|experiment\s+details?|record\s+count)\b', re.I,
+)
+_CANCEL_RECORD_EDIT = re.compile(
+    r'(?:(?:actually|please)\s+)?(?:never\s+mind|cancel\b|(?:do\s+not|don[’\x27]t)\s+(?:use|read)\b)|'
+    r'(?:其实|那就)?(?:算了|取消|不要查|别查|不用查)', re.I,
+)
+
+
+def record_replacement_matches(question: str, identity: str, experiment_id: str | None,
+                               evidence: tuple[str, ...], *, require_same_parent: bool = False) -> bool:
+    """Verify an affirmative replacement of the record in a successful lookup."""
+    question = without_format_examples(question)
+    masked = QUOTED_NAME.sub(lambda match: ' ' * len(match[0]), question)
+    if re.search(r'或者?|可能|也许|\b(?:or|maybe|perhaps)\b', masked, re.I):
+        return False
+    bounds = [0, *(match.end() for match in _CLAUSE_END.finditer(masked)), len(question)]
+    clauses = [question[start:end].strip(' ，,。；;！？!?\n.') for start, end in zip(bounds, bounds[1:])]
+    edits = [(index, match) for index, clause in enumerate(clauses) if (match := _RECORD_EDIT.match(clause))]
+    if len(edits) != 1:
+        return False
+    index, edit = edits[0]
+    confirmed_parent = any(_CONFIRMED_RECORD_PARENT.fullmatch(previous) for previous in clauses[:index])
+    if edit['assignment'] is not None and (
+        '?' in masked or '？' in masked
+        or any(previous and not _CONFIRMED_RECORD_PARENT.fullmatch(previous) for previous in clauses[:index])
+        or any(not (_KEEP_RECORD_COLUMNS.fullmatch(following) or only_record_projection(following))
+               for following in clauses[index + 1:])
+    ):
+        return False
+    if any(_ADDITIONAL_RECORD.match(clause) or _CANCEL_RECORD_EDIT.match(clause)
+           or _RECORD_ADDITIONAL_LOOKUP.search(QUOTED_NAME.sub(' ', clause)) for clause in clauses[index + 1:]):
+        return False
+    clause = clauses[index]
+    quoted = QUOTED_NAME.match(clause, edit.end())
+    if quoted:
+        matches = quoted[0][1:-1] == identity
+        tail = clause[quoted.end():]
+    else:
+        matches = clause.startswith(identity, edit.end())
+        tail = clause[edit.end() + len(identity):]
+    valid_parent = (_SAME_RECORD_PARENT.fullmatch(tail)
+                    or ((not require_same_parent or confirmed_parent) and not tail.strip()))
+    return bool(matches and valid_parent
+                and record_reference_matches(question, identity, experiment_id, evidence))
 
 
 def confirmed_record_parent(plan: QueryPlan, pending: PendingClarification, message: str) -> bool | None:
@@ -109,15 +186,26 @@ def confirmed_record_parent(plan: QueryPlan, pending: PendingClarification, mess
     wording = without_format_examples(message).strip()
     affirmation = _CONFIRM_ID.match(wording)
     if affirmation is None:
-        return None
-    reply = wording[affirmation.end():]
-    boundary = _CLAUSE_END.search(reply)
-    identity = reply[:boundary.start()] if boundary else reply
-    identity = _CONFIRM_CONCLUSION.sub('', identity)
-    if not standalone_target(identity, action.target):
-        return False
-    if boundary and (boundary[0] in '？?' or not only_record_projection(reply[boundary.end():])):
-        return False
+        identity = action.target.id or ''
+        if standalone_target(wording, action.target) or not message.strip() or not re.fullmatch(r'[1-9][0-9]{0,19}', identity):
+            return None
+        reply = ExperimentReply(decision='supply', experimentId=identity, quote=message.strip())
+        if _confirmed_target(reply, message) is None:
+            return None
+    else:
+        reply = wording[affirmation.end():]
+        boundary = _CLAUSE_END.search(reply)
+        target_phrase = reply[:boundary.start()] if boundary else reply
+        target_phrase = _PARENT_SELECTION.sub('', _CONFIRM_CONCLUSION.sub('', target_phrase))
+        if not standalone_target(target_phrase, action.target):
+            return False
+        if boundary and (boundary[0] in '？?' or not only_record_projection(reply[boundary.end():])):
+            return False
+    if pending.plan is None:
+        original = QUOTED_NAME.sub(' ', without_format_examples(pending.question))
+        if (_ORIGINAL_RECORD_RESTRICTION.search(original) or _RECORD_ADDITIONAL_LOOKUP.search(original)
+                or condition_mentions(pending.question, [])):
+            return False
     # Only the saved question can establish the original record. A new model
     # citation could otherwise turn a quoted column label into a record ID.
     return single_record_reference(pending.question, action.recordId, action.target.id)
@@ -168,7 +256,7 @@ def _confirmed_target(reply: ExperimentReply, message: str) -> Target | None:
             prefix = _CONFIRM_ID.match(assertion) or _AFFIRMATION.match(assertion)
             if prefix:
                 assertion = assertion[prefix.end():]
-            if standalone_target(assertion, target):
+            if standalone_target(_PARENT_SELECTION.sub('', assertion), target):
                 confirmed = True
             else:
                 return None

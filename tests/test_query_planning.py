@@ -314,6 +314,7 @@ def test_two_alternatives_for_one_condition_report_the_capability_limit(model_co
     ('Check only the first option. Keep the same host and columns.', 'Alpha', 'Alpha'),
     pytest.param('那就先只取 Beta，仍按上次宿主给出编号和来源。', 'Beta', 'Beta', id='choose-value-retain-host'),
     pytest.param('先选第二项，按刚才的宿主列出实验编号和出处。', 'Beta', 'Beta', id='choose-order-retain-host'),
+    pytest.param('先选 Beta 这一项，之前的宿主限制继续有效。', 'Beta', 'Beta', id='choose-and-retain-prior-host'),
     ('先单独查 Beta。', 'Alpha', None),
     ('Alpha 或 Beta 都可以。', 'Alpha', None),
     ('Alpha 和 Beta 都查。', 'Alpha', None),
@@ -370,6 +371,8 @@ def test_selecting_one_unsupported_alternative_continues_with_the_original_host_
                    'conditions': [{'field': 'Medium', 'op': 'eq', 'value': proposed}]},
         'presentation': {'columns': ['name']},
     } if proposed else {'action': {'tool': 'unsupported', 'reason': 'readonly'}}
+    if '继续有效' in reply:
+        selected['action']['combination'] = 'or'
     with planned_client([initial_plan, selected, {'changes': []}], catalog) as client:
         client.get('/assistant/capabilities')
         response = client.post('/assistant/query', json={

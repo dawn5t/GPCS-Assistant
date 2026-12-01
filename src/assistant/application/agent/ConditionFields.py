@@ -53,9 +53,13 @@ _DEFERRED_CLAUSE_END = re.compile(r'[，、。；？！,;?!\r\n]')
 _CLAUSE_END = re.compile(_DEFERRED_CLAUSE_END.pattern + r'|(?:并且|以及|并|且|或)|\b(?:and|or|but)\b', re.I)
 _COLUMN_LABEL = re.compile(r'(?:列名|表头|展示列|输出字段|\b(?:column|header)(?:\s+name)?)\s*[:：]?\s*$', re.I)
 _DISPLAY_SUFFIX = re.compile(r'\s*(?:这一列|这列|的列名|字段名|(?:column|header|values?)\b)', re.I)
-_SET_VALUE = re.compile(r'\s*(?:(?:再\s*)?(?:改|换|替换|设置)(?:成|为|用)|(?:set|change|switch)(?:\s+it)?\s+to)\s*', re.I)
+_SET_VALUE = re.compile(
+    r'\s*(?:(?:的?\s*值\s*)?(?:再\s*)?(?:改|换|替换|设置)(?:成|为|用)|(?:set|change|switch)(?:\s+it)?\s+to)\s*',
+    re.I,
+)
 KEEP_FILTERS = re.compile(
-    r'(?:其余|其他|其它)(?:的?条件)?(?:都|均)?(?:照(?:旧|刚才|原来|之前|上次)|不变|保持(?:原样|不变))|'
+    r'(?:其余|其他|其它)(?:的?条件)?(?:(?:及|和|与)原?(?:输出|展示)?列)?'
+    r'(?:都|均)?(?:照(?:旧|刚才|原来|之前|上次)|保留|不变|保持(?:原样|不变))|'
     r'保留\s*(?:原(?:来的?|有的?)?\s*)?宿主(?:标签)?(?:\s*(?:及|和|与)\s*原(?:有的?)?(?:输出|展示)?列)?|'
     r'宿主(?:标签)?\s*(?:仍然?|还是)?\s*(?:不变|不动|照旧)|'
     r'\b(?:keep|leave)\s+(?:all\s+)?(?:the\s+)?(?:other\s+(?:filters|conditions)|rest|everything\s+else)'
@@ -102,10 +106,11 @@ _OPTION_START = re.compile(
     r'|(?:(?:then|please|just)\s+)*(?:check|search|use|try|select)\s+(?:only\s+)?)?', re.I,
 )
 _OPTION_END = re.compile(
-    r'\s*(?:这一种|这个|这项|\bonly\b|\bfirst\b)?\s*[。.!！]*\s*'
+    r'\s*(?:这一(?:种|项)|这个|这项|\bonly\b|\bfirst\b)?\s*[。.!！]*\s*'
     r'(?:(?:[,，。.]\s*)?(?:(?:仍用|沿用|保留)\s*(?:原(?:来的?)?)?'
     r'(?:宿主(?:标签)?(?:(?:和|及|与)原(?:有)?(?:输出|展示)列)?|原列|输出列)'
     r'|(?:仍|还)?(?:按|依照)\s*(?:上次|上一轮|刚才的?|原(?:来的?)?)\s*宿主(?:标签)?'
+    r'|(?:上次|上一轮|之前|先前|原先)的?宿主(?:标签|限制)?\s*(?:继续有效|照旧|保持不变)'
     r'|(?:原)?宿主(?:和|及|与)(?:输出列|展示列|原列)\s*沿用(?:前面|上次|原样)'
     r'|(?:keep|retain)\s+(?:the\s+)?(?:same|original)\s+(?:host(?:\s+and\s+(?:the\s+)?(?:columns|output))?|columns)))?'
     r'(?:\s*[,，]?\s*(?:给(?:出)?|列出|展示|返回|和|及|与)\s*'

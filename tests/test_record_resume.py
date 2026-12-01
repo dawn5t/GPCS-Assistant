@@ -111,6 +111,13 @@ def test_evidence_only_reply_can_restate_the_record_without_replacing_it(confirm
     ('Use sample Y_9', 'Y_9', False, 'in the same experiment'),
     ('Use Y_9 as the column header', 'Y_9', False, 'in the same experiment'),
     ('实验没抄错，但是记录该用 Y_9。请按刚才的列重查。', 'Y_9', True, None),
+    ('That was the correct experiment, but the record number should be Y_9. Keep the same columns.', 'Y_9', True, None),
+    ('That was the correct experiment, but the record number should be Y_9 or W_7.', 'Y_9', False, None),
+    ('That was the correct experiment? But the record number should be Y_9.', 'Y_9', False, None),
+    ('That was the correct experiment. The record number should be Y_9?', 'Y_9', False, None),
+    ('That was the correct experiment, but the record number should be Y_9. Only if the host is Host-B.', 'Y_9', False, None),
+    ('That was the correct experiment. Also show its registered method. But the record number should be Y_9.',
+     'Y_9', False, None),
     ('实验没抄错，但是记录该用 Y_9。等等，别查。', 'Y_9', False, None),
     ('实验没抄错，但是记录该用 Y_9。还需要同实验的登记方法。', 'Y_9', False, None),
 ])
@@ -123,7 +130,7 @@ def test_record_revision_reuses_the_confirmed_experiment_and_display(instruction
     change = {'continuation': 'revision',
               'action': {'tool': 'record_measurements', 'recordId': replacement, 'target': source},
               'requirements': [{'role': 'target', 'path': 'action.recordId',
-                                'quote': '记录该用 Y_9' if parent_phrase is None else 'Y_9'}]}
+                                'quote': 'Y_9' if '记录该用' not in instruction else '记录该用 Y_9'}]}
     reads = []
 
     def catalog(request):

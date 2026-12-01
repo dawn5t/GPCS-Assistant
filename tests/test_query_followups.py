@@ -105,6 +105,58 @@ def test_record_parent_reply_completes_the_original_measurement(known_record):
     assert [s['sourceId'] for s in answer['sources']] == ['experiment:77']
 
 
+@pytest.mark.parametrize('parents,reply,record_id,expected_columns', [
+    ('', '我查过了，父实验是 77。', 'QA-2_5', ['value', 'unit', 'source']),
+    ('中文原问', '我查过了，父实验是 77。', 'QA-2_5', ['measurementName', 'value', 'unit', 'source']),
+    (' I am unsure whether record QA-2_5 belongs to experiment 77 or experiment 78.',
+     'I checked my notebook: use experiment 77.', 'QA-2_5', ['value', 'unit', 'source']),
+    ('', '确定是 77。现在只给我测量名称和记录号。', 'QA-2_5', ['measurementName', 'recordId']),
+    ('', 'I checked: use experiment 77. Show only the measurement name and record ID.',
+     'QA-2_5', ['measurementName', 'recordId']),
+    ('', '我查过了，父实验是 77？', 'QA-2_5', None),
+    ('', 'I checked my notebook: do not use experiment 77.', 'QA-2_5', None),
+    ('', 'I checked my notebook: use experiment 77.', 'QA-2_50', None),
+    (' Only if the host is Host-B.', '我查过了，父实验是 77。', 'QA-2_5', None),
+    (' Only if the record passes the Batch = B criterion.', '我查过了，父实验是 77。', 'QA-2_5', None),
+])
+def test_verified_parent_reply_reconstructs_the_record_from_clarification_only(parents, reply, record_id, expected_columns):
+    first = 'Read the value, unit and source for record QA-2_5 once you know its experiment.' + parents
+    quote = 'for record QA-2_5'
+    if parents == '中文原问':
+        first = '我缺记录 QA-2_5 的测量项、数值、单位和链接。能帮我从登记的原记录里找出来吗？'
+        quote = '记录 QA-2_5'
+    target = {'type': 'experiment', 'mode': 'id', 'id': '77'}
+    waiting_plan = {'action': {'tool': 'clarification', 'missingSlot': 'target', 'missingTarget': 'experiment'}}
+    read_plan = {'continuation': 'clarification',
+                 'action': {'tool': 'record_measurements', 'target': target, 'recordId': record_id},
+                 'presentation': {'columns': ['name']},
+                 'requirements': [{'role': 'target', 'path': 'action.recordId', 'source': 'context',
+                                   'quote': quote}]}
+    reads = []
+
+    def catalog(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(request.url.path)
+        return httpx.Response(200, json={'ID': 77, 'name': 'Fixture', 'records': [
+            {'ID': 'QA-2_5', 'name': 'Readout', 'value': 0, 'unit': ''},
+            {'ID': 'QA-2_50', 'name': 'Other', 'value': 11, 'unit': 'AU'}]})
+
+    with scenario_client({first: waiting_plan, reply: [read_plan, {'changes': []}]}, catalog) as client:
+        client.get('/assistant/capabilities')
+        pending = ask(client, 'pending-record-identity', first)
+        assert pending['status'] == 'clarification' and not reads
+        if expected_columns is None:
+            expect_plan_unverified(client, 'record-parent-confirmation', reply, pending)
+            assert not reads
+            return
+        answer = ask(client, 'record-parent-confirmation', reply, pending)
+    assert reads == ['/api/experiment/detail/77']
+    assert answer['display']['columns'] == expected_columns
+    assert [(f['recordId'], f['value'], f['unit']) for f in answer['facts']] == [('QA-2_5', 0, '')]
+    assert [source['sourceId'] for source in answer['sources']] == ['experiment:77']
+
+
 @pytest.mark.parametrize('selection', ['previous-text', 'button', 'out-of-range', 'new-topic', 'other-session',
                                       'revoked', 'cached', 'after-greeting'])
 def test_page_or_previous_choice_uses_only_its_offered_target(selection):

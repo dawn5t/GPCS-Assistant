@@ -268,7 +268,8 @@ def test_single_value_revision_does_not_skip_another_clause(suffix, includes_suf
     assert calls == [['Medium']]
 
 
-@pytest.mark.parametrize('edit', ['named', 'host-change', 'referenced', 'referenced-with-host-evidence', 'referenced-now'])
+@pytest.mark.parametrize('edit', ['named', 'host-change', 'referenced', 'referenced-with-host-evidence', 'referenced-now',
+                                  'value-and-columns'])
 def test_repeated_confirmed_host_does_not_need_new_literal_evidence_for_a_value_change(edit):
     initial = '查宿主标签精确为 Host-A、培养基为 Alpha 的实验，给实验编号和来源。'
     request_different_host = edit == 'host-change'
@@ -276,6 +277,10 @@ def test_repeated_confirmed_host_does_not_need_new_literal_evidence_for_a_value_
     change = ('培养基改为 Beta，只查宿主为 Host-B 的实验。' if request_different_host
               else '只把培养基替换为 Beta，保留宿主及原列。')
     columns_quote = host_quote if request_different_host else '及原列'
+    if edit == 'value-and-columns':
+        columns_quote = '其他条件及列都保留'
+        change = f'培养基值换成 Beta，{columns_quote}。'
+        host_quote = None
     if edit.startswith('referenced'):
         columns_quote = 'leave the host and columns as they are'
         change = f'Use Beta instead for that field. Please {columns_quote}.'

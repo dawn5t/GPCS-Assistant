@@ -8,7 +8,7 @@ from assistant.application.agent.ConditionFields import (
     bound_ops, condition_change_evidence, condition_mentions, referenced_value_mention, requested_removals,
     verified_value_change,
 )
-from assistant.application.agent.QueryIntent import record_replacement_matches
+from assistant.application.agent.RecordResume import record_replacement_matches
 from assistant.application.agent.Validation import SPECIES_ALIASES, host_change_operands, host_label_in
 
 

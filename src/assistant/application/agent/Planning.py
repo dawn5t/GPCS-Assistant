@@ -19,11 +19,11 @@ from assistant.application.agent.ConditionFields import (
     defer_condition_choice, defer_search_value, fill_search_value, prepare_misplaced_condition_value, requested_removals, standalone_bound,
 )
 from assistant.application.agent.Followups import remove_search_echoes, revise_query
-from assistant.application.agent.RecordResume import confirmed_record_parent, resume_record
+from assistant.application.agent.RecordResume import confirmed_record_parent, record_replacement_matches, resume_record
 from assistant.application.agent.RecordProjection import record_projection
 from assistant.application.agent.QueryIntent import (
     QUOTED_NAME, standalone_target, explicit_context_scope, excluded_object_mentions, has_named_target, numbered_mentions,
-    failed_request_target, pauses_lookup, record_replacement_matches, short_context_scope, typed_reference, without_format_examples,
+    failed_request_target, pauses_lookup, short_context_scope, typed_reference, without_format_examples,
 )
 from assistant.application.agent.Validation import (
     host_change_operands, identifies_successful_task, normalize_hosts, requires_exact_title, resolve_reference, validate_plan,
@@ -551,6 +551,11 @@ async def _propose(model, message, current, previous=None, *, language=None,
                                   and action.recordId and action.recordId in item.quote
                                   for item in proposal.requirements))):
                             errors.append('Keep the original pending tool and full record identifier, or ground a new record in this reply.')
+                    elif parent_confirmation:
+                        proposal.presentation.columns = []
+                        record_projection(proposal, message)
+                        if not proposal.presentation.columns:
+                            record_projection(proposal, pending.question)
                     elif supplied_target and not parent_confirmation and not any(item.quote in pending.question and item.role != 'presentation'
                             and not item.path.startswith('action.target') for item in proposal.requirements):
                         allowed.add('action')

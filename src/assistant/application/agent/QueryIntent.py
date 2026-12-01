@@ -83,7 +83,8 @@ OVERALL = re.compile(r'整体|全局|\b(?:overall|global)\b', re.I)
 NON_ENTITY_NUMBER = re.compile(r'(?:样本|记录|测量|\bsample\b|\brecord\b)\s*(?:的\s*)?$', re.I)
 
 _RECORD_LABEL = re.compile(
-    rf'(?:{_RECORD_NOUN})\s*(?:(?:编号|号|(?:ID|number)\b|no\.)\s*(?:为|是|is)?\s*)?(?:[:：=#＃＝]\s*)?',
+    rf'(?:{_RECORD_NOUN})\s*(?:(?:编号|号|(?:ID|number)\b|no\.)\s*(?:为|是|(?:is|should\s+be)\b)?\s*)?'
+    r'(?:[:：=#＃＝]\s*)?',
     re.I,
 )
 _RECORD_END = re.compile(r'(?=$|\s|[\u3400-\u9fff，、。？！；：）】)]|[,.?!;:](?=\s|$))')
@@ -443,60 +444,6 @@ def record_reference_matches(question: str, identity: str, experiment_id: str | 
                     or (end <= mention.start() and _PARENT_AFTER_RECORD.fullmatch(question, end, mention.start()))):
                 parents.add(ref.id)
     return not parents or parents == {experiment_id}
-
-
-_RECORD_EDIT = re.compile(
-    r'\s*(?:(?:please|now|instead)\s+)*(?:use|read|switch\s+to|change\s+to|i\s+meant|'
-    r'replace\s+(?:the\s+)?record\s+with)\s+(?:(?:the\s+)?record\s*(?:ID\s*)?)?|'
-    r'\s*(?:(?:但是|不过|但)\s*)?(?:请\s*)?(?:(?:把|将)?(?:测量)?记录(?:号|编号)?\s*'
-    r'(?:改为|改成|更正为|纠正为|换成|(?:应(?:该)?|该)(?:使用|用)|是)|'
-    r'(?:改用|换成|更正为|纠正为|用|查阅|读取)\s*(?:记录(?:号|编号)?)?)\s*', re.I,
-)
-_SAME_RECORD_PARENT = re.compile(
-    r'\s*(?:在(?:同一|同个|刚才的)实验(?:里|中)?|'
-    r'(?:in|from|of)\s+(?:(?:the|that|this)\s+)?same\s+experiment(?:\s+instead)?)\s*', re.I,
-)
-_ADDITIONAL_RECORD = re.compile(
-    r'(?:(?:and|plus|along\s+with)\s+|(?:及|以及|还有|和)\s*)?'
-    r'(?:[A-Za-z0-9]+(?:[_|.-][A-Za-z0-9_-]+)+\b|(?:记录|records?\s+)\s*\S+)', re.I,
-)
-_RECORD_ADDITIONAL_LOOKUP = re.compile(
-    r'登记(?:的)?方法|方法(?:的)?(?:步骤|名称|编号|详情)|实验详情|记录总数|'
-    r'\b(?:registered\s+method|method\s+(?:name|ID|steps)|experiment\s+details?|record\s+count)\b', re.I,
-)
-_CANCEL_RECORD_EDIT = re.compile(
-    r'(?:(?:actually|please)\s+)?(?:never\s+mind|cancel\b|(?:do\s+not|don[’\x27]t)\s+(?:use|read)\b)|'
-    r'(?:其实|那就)?(?:算了|取消|不要查|别查|不用查)', re.I,
-)
-
-
-def record_replacement_matches(question: str, identity: str, experiment_id: str | None,
-                               evidence: tuple[str, ...], *, require_same_parent: bool = False) -> bool:
-    """Verify an affirmative replacement of the record in a successful lookup."""
-    question = without_format_examples(question)
-    masked = QUOTED_NAME.sub(lambda match: ' ' * len(match[0]), question)
-    if re.search(r'或者?|可能|也许|\b(?:or|maybe|perhaps)\b', masked, re.I):
-        return False
-    bounds = [0, *(match.end() for match in _TARGET_CLAUSE_END.finditer(masked)), len(question)]
-    clauses = [question[start:end].strip(' ，,。；;！？!?\n.') for start, end in zip(bounds, bounds[1:])]
-    edits = [(index, match) for index, clause in enumerate(clauses) if (match := _RECORD_EDIT.match(clause))]
-    if len(edits) != 1:
-        return False
-    index, edit = edits[0]
-    if any(_ADDITIONAL_RECORD.match(clause) or _CANCEL_RECORD_EDIT.match(clause)
-           or _RECORD_ADDITIONAL_LOOKUP.search(QUOTED_NAME.sub(' ', clause)) for clause in clauses[index + 1:]):
-        return False
-    clause = clauses[index]
-    quoted = QUOTED_NAME.match(clause, edit.end())
-    if quoted:
-        matches = quoted[0][1:-1] == identity
-        tail = clause[quoted.end():]
-    else:
-        matches = clause.startswith(identity, edit.end())
-        tail = clause[edit.end() + len(identity):]
-    valid_parent = _SAME_RECORD_PARENT.fullmatch(tail) or (not require_same_parent and not tail.strip())
-    return bool(matches and valid_parent
-                and record_reference_matches(question, identity, experiment_id, evidence))
 
 
 def typed_reference(question: str) -> Target | None:
