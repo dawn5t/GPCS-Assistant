@@ -13,7 +13,7 @@ from assistant.contracts.Contracts import ObjectRef
 from assistant.application.Conversation import PendingChoice, PendingClarification, QueryState, SessionObject
 from assistant.infrastructure.GPCSClient import CatalogMatch, GPCS
 from assistant.infrastructure.ModelClient import Model
-from assistant.application.agent.Planning import plan
+from assistant.application.agent.Planning import method_selection, plan
 from assistant.application.agent.RecordResume import retain_record_correction
 from assistant.application.agent.RecordProjection import RECORD_COLUMNS
 from assistant.application.agent.AssociationIntent import association_intent
@@ -50,8 +50,8 @@ DIALOGUE = {
 
 
 def _offer(result, session: QueryState, question: str, intent: DataIntent, objects: list[SessionObject],
-           *, page_or_previous: bool = False) -> None:
-    pending = PendingChoice(question, intent, {str(uuid4()): obj for obj in objects})
+           *, page_or_previous: bool = False, method_directory: bool = False) -> None:
+    pending = PendingChoice(question, intent, {str(uuid4()): obj for obj in objects}, method_directory=method_directory)
     pending.reply = ReplyOptions(language=result['answerLanguage'], style=result['responseStyle'],
                                  methodContent=reply_options(question).methodContent)
     session.pending = pending
@@ -66,7 +66,8 @@ def _show_candidates(result, pending: PendingChoice) -> None:
         result['candidates'].append(dict(candidateId=key, type=obj['type'], id=obj['id'],
                                          name=obj.get('name', obj['id']),
                                          experimentId=obj.get('experimentId'),
-                                         sampleId=obj.get('sampleId'), referenceScope=pending.scopes.get(key)))
+                                         sampleId=obj.get('sampleId'), referenceScope=pending.scopes.get(key),
+                                         verification='method-directory' if pending.method_directory else None))
 
 
 def _catalog_object(match: CatalogMatch) -> SessionObject:
@@ -494,7 +495,8 @@ class Assistant:
             matches = exact
         elif exact and complete and intent != 'find':
             matches = exact
-        if len(matches) == 1 and complete and intent != 'find':
+        requires_selection = kind == 'method' and method_selection(question) == 'required'
+        if len(matches) == 1 and complete and intent != 'find' and not requires_selection:
             return _catalog_object(matches[0])
 
         limit = self.config.name_candidate_limit
@@ -518,10 +520,11 @@ class Assistant:
             if any(names.get(candidate['id']) != candidate['name'].strip().casefold() for candidate in objects):
                 result.update(status='clarification', summary=text(result['answerLanguage'], 'record_experiment_id'))
                 return None
-        else:
+        elif kind != 'method':
             for candidate in objects:
                 await _checked_detail(gpcs, candidate)
-        _offer(result, session, question, 'overview' if intent == 'find' else intent, objects)
+        _offer(result, session, question, 'overview' if intent == 'find' else intent, objects,
+               method_directory=kind == 'method')
         return None
 
     async def _offer_related(self, gpcs, result, session, question, choice_type, obj):

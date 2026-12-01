@@ -77,6 +77,7 @@ Use experiment_search for host/condition discovery. Filter the records, then ret
 All constraints must appear in the plan. Host and conditions must match the same record. Explicit record conditions use scope record.
 All/全部 requests use resultRange all. Do not reduce filters or silently change OR to AND.
 For method titles copy complete quoted title; use method_search searchIn title, match exact when requested, resultRange all for all matching titles. Bind exact matching to action.match as a filter requirement. Multiple identical titles remain separate records. The tool returns all verified matches within its budget and honestly marks incomplete coverage; all is not an unresolved requirement.
+When the user asks to see matching method identities first so they can choose one before opening details, use object_details with a name target of type method. Keep the literal title and requested match mode. Matching candidates can then be offered for selection.
 For methods steps/text containing a term use searchIn body. For a method ID's steps use object_details.
 Presentation columns for experiments: experimentId,name,relationshipKinds,matchingRecords,matchingConditions,methodId,source.
 Keep every requested output column in presentation.columns, including unavailable columns such as DOI. The renderer explicitly explains unsupported columns; unsupported output columns alone do not block the supported query or belong in unresolvedRequirements. Unsupported filters still require clarification.
@@ -130,19 +131,55 @@ _METHOD_DISPLAY = re.compile(
     r'^\s*(?:请\s*)?(?:表头|列名|(?:把|将).{0,30}(?:叫做|标作|作为)(?:表头|列名)|'
     r'(?:(?:please\s+)?(?:name|label|call)\s+)?(?:the\s+)?(?:column|header|heading)\b)', re.I)
 _STEP_EXCLUSION = re.compile(r'\b(?:no|without|omit)\b', re.I)
-_DUPLICATE_NAMES = re.compile(
-    r'同名|重名|多个(?:同标题|同一标题|匹配)|'
-    r'\b(?:duplicate[sd]?|same\s+(?:title|name)|more\s+than\s+one\s+match(?:es)?|'
-    r'(?:multiple|several)\s+(?:matches|matching))\b', re.I)
+_CHOICE_SENTENCE_END = re.compile(r'[。；;？！!?\r\n]|\.(?=\s|$)')
+_DUPLICATE_CONDITION = re.compile(
+    r'(?:如果|若|假如|如有|仅当|只有)[^，,。；;？！!?\n]{0,24}(?:同名|重名|多[个条项]|不止一[个条项])|'
+    r'\b(?:if|when|in\s+case)\s+(?:(?:there\s+(?:are|is)|you\s+(?:find|see|get))\s+)?'
+    r'(?:duplicates?|more\s+than\s+one|(?:multiple|several)\s+(?:exact\s+)?(?:matches|matching|methods))\b', re.I)
+_NAME_CHOICE_VERB_ZH = r'(?:选(?:择)?(?!择)|挑(?:选)?(?!选)|确认)(?!\s*(?:表头|列名|列格式|布局|格式))'
 _CHOOSE_NAME = re.compile(
-    r'(?:让我|请我|等我|由我)\s*(?:先)?(?:选|确认)|(?:先问我|问我选)|'
+    rf'(?:让我|请我|等我|由我)\s*(?:先)?{_NAME_CHOICE_VERB_ZH}|(?:先问我|问我选)|'
+    rf'我(?:有(?:目录)?编号(?:可以|可)|(?:会|再|可以)?(?:按|用)(?:目录)?编号)\s*{_NAME_CHOICE_VERB_ZH}|'
+    r'(?:先|只)(?:列出?|展示|显示|给我?)\s*(?:同名)?候选(?:项|方法)?|'
     r"\b(?:(?:let|have)\s+me|(?:ask|wait\s+for)\s+me\s+to|i(?:['’]ll|\s+will))"
-    r"\s+(?:choose|pick|select|confirm)\b|\bwait\s+for\s+my\s+(?:choice|selection|confirmation)\b|"
+    r"\s+(?:choose|pick|select|confirm)\b(?!\s+(?:(?:a|the|my)\s+)?(?:columns?|headers?|format|layout)\b)|"
+    r'\bi\s+can\s+(?:choose|pick|select)\s+(?:one\b|by\s+(?:method\s+)?(?:ID|number)\b)|'
+    r"\bwait\s+for\s+my\s+(?:choice|selection|confirmation)\b|"
+    r'\b(?:show|list|give)\s+(?:(?:me|the)\s+)*(?:candidates|choices|options)\b|'
     r"\bask\s+me\s+(?:which|what)\s+(?:one|id|method|match)\b", re.I,
 )
 _SKIP_NAME_CHOICE = re.compile(
     r"(?:不(?:要|用|必|需要)|别|无需|\b(?:do\s+not|don['’]t|never|no\s+need\s+to))\s*$", re.I,
 )
+_DECLINED_NAME_CHOICE = re.compile(
+    rf'(?:不(?:要|用|必|需要)|别|无需)\s*(?:(?:由我|让我|等我|我|先)\s*)?{_NAME_CHOICE_VERB_ZH}|'
+    r"\b(?:skip\s+(?:the\s+)?(?:selection|confirmation)|"
+    r"(?:do\s+not|don['’]t|no\s+need\s+to)\s+(?:(?:ask|wait\s+for)\s+me\s+to\s+(?:choose|pick|select|confirm)|"
+    r"wait\s+for\s+my\s+(?:choice|selection|confirmation)))\b",
+    re.I,
+)
+_SINGLE_OPTION = re.compile(
+    r'(?:即使|就算)\s*(?:只|仅)\s*有\s*(?:一|1)\s*(?:个|项|条)|'
+    r'\beven\s+if\s+(?:there\s+is|there[\x27’]s|you\s+find|it\s+has)\s+'
+    r'(?:(?:only|just)\s+one|a\s+single)\s+(?:match|result|option)\b', re.I,
+)
+
+
+def method_selection(question: str) -> Literal['required', 'on_duplicate'] | None:
+    """Read a method choice request and its stated confirmation condition."""
+    wording = QUOTED_NAME.sub(' ', without_format_examples(question))
+    choices = [choice for choice in _CHOOSE_NAME.finditer(wording)
+               if not _SKIP_NAME_CHOICE.search(wording[:choice.start()])]
+    if not choices:
+        return None
+    choice = choices[-1]
+    if _DECLINED_NAME_CHOICE.search(wording, choice.end()):
+        return None
+    before = _CHOICE_SENTENCE_END.split(wording[:choice.start()])[-1]
+    after = _CHOICE_SENTENCE_END.split(wording[choice.end():], maxsplit=1)[0]
+    if not _SINGLE_OPTION.search(wording) and (_DUPLICATE_CONDITION.search(before) or _DUPLICATE_CONDITION.search(after)):
+        return 'on_duplicate'
+    return 'required'
 
 
 def _method_evidence_content(question: str) -> Literal['registration', 'steps'] | None:
@@ -186,6 +223,13 @@ def _require_method_selection(proposal: QueryPlan, question: str) -> None:
     """Keep exact title lookup on the same candidate path across model tools."""
     action = proposal.action
     query = without_format_examples(question)
+    exact = requires_exact_title(query)
+    if isinstance(action, ObjectAction) and action.target.type == 'method' and action.target.mode == 'name':
+        if exact:
+            action.target.match = 'exact'
+        return
+    if not method_selection(query):
+        return
     if isinstance(action, MethodAction) and action.searchIn == 'title':
         title = action.term
         match = action.match
@@ -196,15 +240,10 @@ def _require_method_selection(proposal: QueryPlan, question: str) -> None:
         match = 'exact' if action.operator == '=' else 'contains'
     else:
         return
-    wording = QUOTED_NAME.sub(' ', query)
-    if _DUPLICATE_NAMES.search(wording) and any(
-            not _SKIP_NAME_CHOICE.search(wording[:choice.start()]) for choice in _CHOOSE_NAME.finditer(wording)):
-        if requires_exact_title(query):
-            match = 'exact'
-        proposal.action = ObjectAction(tool='object_details',
-                                       target=Target(type='method', mode='name', value=title, match=match))
-        proposal.requirements = [item for item in proposal.requirements if item.role == 'presentation']
-        proposal.requirements.append(Requirement(path='action.target.value', role='target', quote=title))
+    proposal.action = ObjectAction(tool='object_details',
+                                   target=Target(type='method', mode='name', value=title, match='exact' if exact else match))
+    proposal.requirements = [item for item in proposal.requirements if item.role == 'presentation']
+    proposal.requirements.append(Requirement(path='action.target.value', role='target', quote=title))
 
 
 async def plan(model, message, current, previous=None, *, language=None,

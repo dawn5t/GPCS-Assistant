@@ -8,6 +8,7 @@ async def verify_answers(gpcs, answers, page_objects, *, recheck_candidate_names
     # check experimental page objects through the same current-access batch API.
     pure_summaries = bool(answers) and all(answer.sourceEvidence is not None for answer in answers)
     strict = {entity for entity in entities if entity[0] != 'experiment' or not pure_summaries}
+    method_candidates: set[tuple[str, str]] = set()
     summaries = {}
     names = {}
     for answer in answers:
@@ -26,7 +27,10 @@ async def verify_answers(gpcs, answers, page_objects, *, recheck_candidate_names
             if key[1] is None:
                 raise Failure(502,'upstream_invalid','候选实验身份缺失。')
             entities.add(key)
-            strict.add(key)
+            if candidate.verification == 'method-directory':
+                method_candidates.add(('method', candidate.id))
+            else:
+                strict.add(key)
             if recheck_candidate_names and candidate.type != 'sample' and (
                     candidate.referenceScope is None or candidate.name != candidate.id):
                 names[key] = candidate.name
@@ -52,6 +56,12 @@ async def verify_answers(gpcs, answers, page_objects, *, recheck_candidate_names
         generation = data.generation
         if recheck_candidate_names and any(summaries[('experiment',identity)] != {generation} for identity in batch):
             raise Failure(409,'source_changed','来源版本已有变化，请用新请求重新查询。')
+    for kind, identity in sorted(method_candidates - strict):
+        rows = await gpcs.catalog_page('method', 1, 'ID=' + identity, page_size=1)
+        expected_name = names.get((kind, identity))
+        if (len(rows) != 1 or str(rows[0].ID) != identity
+                or (expected_name is not None and rows[0].name.strip().casefold() != expected_name.strip().casefold())):
+            raise Failure(409, 'candidate_changed', '匹配对象已有变化，请重新查询。')
     for kind,identity in sorted(strict):
         try:
             await gpcs.detail(kind,identity,expected_name=names.get((kind,identity)),target_detail=(kind,identity) in names)

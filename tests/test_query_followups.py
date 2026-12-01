@@ -1334,10 +1334,18 @@ def test_experiment_citation_wording_keeps_the_explicit_method_target(message, l
     ('If there are multiple matches, let me choose before showing details.', True),
     ('If there are multiple matches, ask me to pick one before returning details.', True),
     ('If more than one matches, ask me which one.', True),
+    ('同名的先列出来，我有目录编号可以选。', True),
+    ('先把同名方法列给我，我会按编号选择。', True),
+    ('If several matches have this title, put the options in front of me and I can pick by ID.', True),
     ('If there are multiple matches, select all matching titles.', False),
     ('If there are multiple matches, do not ask me to choose.', False),
     ('If there are multiple matches, no need to ask me to choose. Show all matches.', False),
     ('若有同名方法，别让我选，全部列出来。', False),
+    ('同名的全部列出来，不用由我选择。', False),
+    ('同名的我有目录编号可以选，不过这次不用选，请直接显示全部。', False),
+    ('I can pick a column format later. For multiple matches, show all matching methods.', False),
+    ('If there are multiple matches, let me choose. Do not wait for my selection. Show all matches.', False),
+    ('如果有多个匹配，让我先选择表头，所有匹配方法都要。', False),
 ])
 @pytest.mark.parametrize('tool,exact', [('method_search', True), ('catalog_search', True), ('catalog_search', False)])
 def test_duplicate_method_titles_wait_for_selection_before_returning_sources(instruction, requires_choice, tool, exact):
@@ -1373,11 +1381,127 @@ def test_duplicate_method_titles_wait_for_selection_before_returning_sources(ins
             return
         assert waiting['status'] == 'clarification' and waiting['sources'] == []
         assert {row['id'] for row in waiting['candidates']} == {'42', '43'}
+        assert reads == ['/api/method/view']
         choice = next(row for row in waiting['candidates'] if row['id'] == '43')
         reads.clear()
         answer = ask(client, 'chosen-method', 'Fixture Method', waiting, selection={'candidateId': choice['candidateId']})
     assert reads == ['/api/method/detail/43']
     assert [source['sourceId'] for source in answer['sources']] == ['method:43']
+
+
+@pytest.mark.parametrize('instruction,ids,status', [
+    ('Wait for my selection before opening any details, even if there is only one match.', [42], 'clarification'),
+    ('List the methods with the same title. Wait for my selection before opening any details.', [42], 'clarification'),
+    ('请先列出同名的方法，等我选了再读详情。', [42], 'clarification'),
+    ('If there are multiple exact matches, let me choose.', [42], 'answer'),
+    ('If there are multiple exact matches, show the choices.', [42, 43], 'clarification'),
+])
+@pytest.mark.parametrize('proposed_tool', ['object_details', 'method_search'])
+def test_named_method_exact_match_and_unconditional_confirmation(instruction, ids, status, proposed_tool):
+    question = 'Find the exact method title "Fixture Method". ' + instruction
+    proposal = {'action': {'tool': 'object_details',
+                           'target': {'type': 'method', 'mode': 'name', 'value': 'Fixture Method', 'match': 'contains'}}}
+    if proposed_tool == 'method_search':
+        proposal = {'action': {'tool': 'method_search', 'term': 'Fixture Method', 'searchIn': 'title', 'match': 'exact'}}
+    reads = []
+
+    def upstream(request):
+        path = request.url.path
+        if path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(path)
+        if path == '/api/method/view':
+            rows = [{'ID': identity, 'name': 'Fixture Method'} for identity in ids]
+            rows.append({'ID': 44, 'name': 'Fixture Method Annex'})
+            return httpx.Response(200, json={'items': rows})
+        identity = int(path.rsplit('/', 1)[-1])
+        assert identity in ids
+        return httpx.Response(200, json={'ID': identity, 'name': 'Fixture Method', 'operations': []})
+
+    with scenario_client({question: proposal}, upstream) as client:
+        client.get('/assistant/capabilities')
+        result = ask(client, 'exact-method', question)
+        assert result['status'] == status
+        if status == 'answer':
+            assert reads == ['/api/method/view', '/api/method/detail/42']
+            assert [item['sourceId'] for item in result['sources']] == ['method:42']
+            return
+        assert reads == ['/api/method/view'] and not result['sources']
+        assert [int(row['id']) for row in result['candidates']] == ids
+        selection = {'candidateId': result['candidates'][-1]['candidateId']}
+        answer = ask(client, 'selected-exact-method', '选择', result, selection=selection)
+    assert reads == ['/api/method/view', f'/api/method/detail/{ids[-1]}']
+    assert [item['sourceId'] for item in answer['sources']] == [f'method:{ids[-1]}']
+
+
+@pytest.mark.parametrize('event,expected_status', [
+    ('retry', 200), ('history', 200), ('rename-on-retry', 409), ('missing-on-retry', 409),
+    ('directory-denied', 403), ('selected-detail-denied', 403), ('history-with-details-denied', 403),
+])
+def test_only_method_candidate_identity_is_rechecked_until_selection(event, expected_status):
+    question = 'Find methods whose titles contain "Fixture Method". Let me pick one before showing details.'
+    plan = {'action': {'tool': 'object_details',
+                       'target': {'type': 'method', 'mode': 'name', 'value': 'Fixture Method', 'match': 'contains'}}}
+    names = {'42': 'Fixture Method, development', '43': 'Fixture Method #final'}
+    reads = []
+    changed = False
+
+    def upstream(request):
+        path = request.url.path
+        if path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(path)
+        if path == '/api/method/view':
+            filter_text = request.url.params['filter']
+            if filter_text == 'name#Fixture Method':
+                return httpx.Response(200, json={'items': [{'ID': i, 'name': name} for i, name in names.items()]})
+            prefix, identity = filter_text.split('=')
+            assert prefix == 'ID' and identity in names and request.url.params['pageSize'] == '1'
+            if changed and event == 'directory-denied':
+                return httpx.Response(403)
+            name = 'Renamed method' if changed and event == 'rename-on-retry' and identity == '43' else names[identity]
+            rows = [] if changed and event == 'missing-on-retry' and identity == '43' else [{'ID': identity, 'name': name}]
+            return httpx.Response(200, json={'items': rows})
+        assert path in ('/api/method/detail/42', '/api/method/detail/43')
+        identity = path.rsplit('/', 1)[-1]
+        if changed and identity == '43':
+            return httpx.Response(403)
+        return httpx.Response(200, json={'ID': identity, 'name': names[identity], 'operations': []})
+
+    with scenario_client({question: plan}, upstream) as client:
+        client.get('/assistant/capabilities')
+        waiting = ask(client, 'method-name-choice', question)
+        assert reads == ['/api/method/view']
+        assert not waiting['sources'] and {row['id'] for row in waiting['candidates']} == {'42', '43'}
+        candidate_id = next(row['candidateId'] for row in waiting['candidates'] if row['id'] == '43')
+        chosen = dict(requestId='pick-method', scopeKey='fixture', conversationId=waiting['conversationId'],
+                      message='选择', selection={'candidateId': candidate_id})
+        if event == 'history-with-details-denied':
+            response = client.post('/assistant/query', json=chosen)
+            assert response.status_code == 200 and response.json()['sources'][0]['sourceId'] == 'method:43'
+            assert reads[-1] == '/api/method/detail/43'
+        reads.clear()
+        changed = True
+        if event.startswith('history'):
+            response = client.get('/assistant/conversations/' + waiting['conversationId'], params={'scopeKey': 'fixture'})
+        elif event == 'selected-detail-denied':
+            response = client.post('/assistant/query', json=chosen)
+        else:
+            response = client.post('/assistant/query', json=dict(scopeKey='fixture', locale='zh',
+                                   requestId='method-name-choice', message=question))
+
+    assert response.status_code == expected_status, response.text
+    if event in ('selected-detail-denied', 'history-with-details-denied'):
+        assert [path for path in reads if '/detail/' in path] == ['/api/method/detail/43']
+        assert not response.json().get('sources') and not response.json().get('turns')
+    else:
+        assert reads and set(reads) == {'/api/method/view'}
+    if event == 'retry':
+        assert response.json() == waiting
+    elif event == 'history':
+        assert response.json()['turns'][0]['answer'] == waiting
+    elif event in ('rename-on-retry', 'missing-on-retry'):
+        assert response.json()['code'] == 'candidate_changed'
 
 
 @pytest.mark.parametrize('switch_before_choice', [False, True])

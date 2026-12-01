@@ -53,6 +53,7 @@ class Source(BaseModel):
 
 class Candidate(BaseModel):
     referenceScope: Literal['page', 'previous'] | None = None
+    verification: Literal['method-directory'] | None = None
     candidateId: str
     type: Literal['part','experiment','method','context','calibration','sample']
     id: str
@@ -60,6 +61,14 @@ class Candidate(BaseModel):
     experimentId: str | None = None
     recordId: str | None = None
     sampleId: str | None = None
+
+    @model_validator(mode='after')
+    def verify_method_directory(self):
+        if self.verification == 'method-directory' and (
+                self.type != 'method' or self.referenceScope is not None or not self.id.isascii()
+                or not self.id.isdecimal() or self.id.startswith('0') or len(self.id) > 20):
+            raise ValueError('Method directory evidence requires a named method candidate with a positive ID.')
+        return self
 
 class Fact(BaseModel):
     sourceIds: list[str]

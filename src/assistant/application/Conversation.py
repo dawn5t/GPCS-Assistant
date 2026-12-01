@@ -24,6 +24,7 @@ class PendingChoice:
     reply: ReplyOptions = field(default_factory=ReplyOptions)
     plan: QueryPlan | None = None
     scopes: dict[str, Literal['page', 'previous']] = field(default_factory=dict)
+    method_directory: bool = False
 
 @dataclass
 class PendingPage:
