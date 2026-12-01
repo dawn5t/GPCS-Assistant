@@ -22,7 +22,7 @@ from assistant.application.agent.Followups import remove_search_echoes, revise_q
 from assistant.application.agent.RecordResume import confirmed_record_parent, resume_record
 from assistant.application.agent.RecordProjection import record_projection
 from assistant.application.agent.QueryIntent import (
-    QUOTED_NAME, standalone_target, explicit_context_scope, has_named_target, numbered_mentions,
+    QUOTED_NAME, standalone_target, explicit_context_scope, excluded_object_mentions, has_named_target, numbered_mentions,
     failed_request_target, record_replacement_matches, short_context_scope, typed_reference, without_format_examples,
 )
 from assistant.application.agent.Validation import (
@@ -265,6 +265,10 @@ async def plan(model, message, current, previous=None, *, language=None,
     if missing_target:
         return PendingClarification(prepared.question, 'target', kind, page, proposal if target else None)
     obj = resolve_reference(target, page, previous)
+    if (obj and target.mode == 'reference'
+            and any(ref.type == obj['type'] and ref.id == obj['id']
+                    for ref in excluded_object_mentions(numbered_mentions(deciding)))):
+        return PendingClarification(deciding, 'target', kind, page)
     if target.mode != 'name' and obj is None:
         return PendingClarification(prepared.question, 'target', kind, page, proposal)
     return replace(prepared, page=page, bound_target=obj)
@@ -582,6 +586,15 @@ async def _propose(model, message, current, previous=None, *, language=None,
             method_content = (_method_evidence_content(question)
                               if isinstance(action, ObjectAction) and action.tool == 'experiment_method' else None)
             for requirement in proposal.requirements:
+                if (pending and pending.missing == 'result_kind' and proposal.continuation == 'clarification'
+                        and isinstance(action, ObjectAction) and action.tool in ('part_experiments', 'measurements')
+                        and requirement.path == 'action.resultKind' and requirement.role == 'range'
+                        and requirement.source in (None, 'current') and requirement.quote in message):
+                    choice = confirmed_association_intent('', message)
+                    cited_choice = confirmed_association_intent('', requirement.quote)
+                    if choice and cited_choice and choice.tool == cited_choice.tool == action.tool:
+                        # Association tools encode the result grain in the tool name.
+                        requirement.path, requirement.role = 'action.tool', 'target'
                 if (method_content is not None and method_content == action.content and requirement.role == 'presentation'
                         and requirement.path in ('action.tool', 'action.content')):
                     requirement.role = 'target'

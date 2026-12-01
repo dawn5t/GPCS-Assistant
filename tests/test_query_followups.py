@@ -1,4 +1,4 @@
-from QueryErrors import expect_plan_unverified
+from QueryErrors import assert_plan_unverified, expect_plan_unverified
 from ModelReplies import model_content
 import json
 
@@ -331,11 +331,14 @@ def test_record_identifier_needs_fresh_evidence_when_experiment_changes():
         assert [(f['experimentId'],f['recordId']) for f in done['facts']] == [('12','2_8')]
 
 
-@pytest.mark.parametrize('misread', ['revision', 'new'])
+@pytest.mark.parametrize('misread', ['revision', 'new', 'granularity_evidence', 'negated_grain', 'display_label'])
 def test_short_clarification_continues_the_pending_part_and_not_the_previous_one(misread):
     queries = []
+    reads = []
 
     def upstream(request):
+        if request.url.path != '/api/part/view':
+            reads.append(request.url.path)
         if request.url.path.endswith('/experiments'):
             queries.append(request.url.path)
         return part_and_experiment(request)
@@ -351,12 +354,28 @@ def test_short_clarification_continues_the_pending_part_and_not_the_previous_one
         {'operation': 'set', 'field': 'action.target', 'value': {'type': 'part', 'mode': 'id', 'id': '84'},
          'quote': '元件 84', 'source': 'context'},
     ]}
-    proposals = {first: part_plan('58'), ambiguous: clarification, '实验清单': [wrong, repair]}
+    if misread in ('granularity_evidence', 'negated_grain', 'display_label'):
+        wrong = {**part_plan('84'), 'continuation': 'clarification', 'requirements': [
+            {'role': 'target', 'path': 'action.target.id', 'quote': '元件 84', 'source': 'context'},
+            {'role': 'range', 'path': 'action.resultKind', 'quote': '实验清单', 'source': 'current'},
+        ]}
+        repair = {'changes': [], 'evidence': []}
+    reply = {'negated_grain': '不要实验清单。',
+             'display_label': '先别查，把表头叫做“实验清单”。'}.get(misread, '实验清单')
+    proposals = {first: part_plan('58'), ambiguous: clarification, reply: [wrong, repair]}
     with scenario_client(proposals, upstream) as client:
         client.get('/assistant/capabilities')
         a = ask(client, 'first', first)
         b = ask(client, 'pending', ambiguous, a)
-        resolved = ask(client, 'follow-up', '实验清单', b)
+        if misread in ('negated_grain', 'display_label'):
+            prior_reads = reads[:]
+            response = client.post('/assistant/query', json={
+                'scopeKey': 'fixture', 'requestId': 'follow-up', 'message': reply, 'conversationId': b['conversationId'],
+            })
+            assert_plan_unverified(response, 'follow-up', b['conversationId'])
+            assert reads == prior_reads
+            return
+        resolved = ask(client, 'follow-up', reply, b)
     assert a['status'] == 'answer'
     assert b['status'] == 'clarification'
     assert '实验清单' in b['summary']
@@ -1081,6 +1100,78 @@ def test_failed_named_experiment_and_page_are_both_possible_referents(first, pro
         answer = ask(client, 'confirm-object', choice, waiting, pageObject=page)
     assert reads == expected
     assert answer['experimentMethod']['registrationState'] == 'unregistered'
+
+
+@pytest.mark.parametrize('bridge', ['even though', 'although', 'while'])
+@pytest.mark.parametrize('first_plan_fails', [False, True])
+def test_conflicting_page_keeps_the_experiment_identity_before_an_aside(bridge, first_plan_fails):
+    first = (f'For this first lookup, use experiment 88 {bridge} another experiment is open: '
+             'what registered method does 88 cite?')
+    referent = 'Could you check the method on this one as well?'
+    explicit = {'action': {'tool': 'experiment_method', 'target': {'type': 'experiment', 'mode': 'id', 'id': '88'}}}
+    if first_plan_fails:
+        explicit['requirements'] = [{'role': 'target', 'path': 'action.tool', 'quote': 'invented evidence'}]
+    guessed_page = {'action': {'tool': 'experiment_method',
+                               'target': {'type': 'experiment', 'mode': 'reference', 'reference': 'page'}}}
+    reads = []
+
+    def upstream(request):
+        path = request.url.path
+        if path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(path)
+        identity = int(path.rsplit('/', 1)[-1])
+        return httpx.Response(200, json={'ID': identity, 'name': f'Experiment {identity}', 'records': [],
+                                         'methodID': None})
+
+    with scenario_client({first: [explicit, {'changes': []}], referent: guessed_page}, upstream) as client:
+        client.get('/assistant/capabilities')
+        page = {'type': 'experiment', 'id': '77'}
+        if not first_plan_fails:
+            answer = ask(client, 'explicit-first', first, pageObject=page)
+            assert answer['experimentMethod']['experimentId'] == '88'
+            assert reads == ['/api/experiment/detail/88']
+            return
+        failed = client.post('/assistant/query', json={
+            'requestId': 'failed-first', 'scopeKey': 'fixture', 'message': first, 'pageObject': page,
+        })
+        assert failed.status_code == 500 and not reads
+        waiting = ask(client, 'unresolved-reference', referent, failed.json(), pageObject=page)
+        assert waiting['status'] == 'clarification' and not waiting['sources'] and not reads
+        selected = ask(client, 'select-failed-experiment', '刚才那个', waiting, pageObject=page)
+        assert selected['experimentMethod']['experimentId'] == '88'
+        assert reads == ['/api/experiment/detail/88']
+
+
+@pytest.mark.parametrize('choose_page,page_id', [(False, '77'), (True, '77'), (True, '88')])
+def test_named_exclusion_does_not_authorize_an_experiment_before_an_aside(choose_page, page_id):
+    message = 'Use the current page for its registered method, not experiment 88 even though I mentioned it earlier.'
+    reads = []
+
+    def upstream(request):
+        path = request.url.path
+        if path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(path)
+        identity = int(path.rsplit('/', 1)[-1])
+        return httpx.Response(200, json={'ID': identity, 'name': f'Experiment {identity}', 'records': [],
+                                         'methodID': None})
+
+    scope = ({'mode': 'reference', 'reference': 'page'} if choose_page else {'mode': 'id', 'id': '88'})
+    proposed = {'action': {'tool': 'experiment_method', 'target': {'type': 'experiment', **scope}}}
+    page = {'type': 'experiment', 'id': page_id}
+    with scenario_client({message: [proposed, {'changes': []}]}, upstream) as client:
+        client.get('/assistant/capabilities')
+        if not choose_page:
+            expect_plan_unverified(client, 'exclude-other', message, pageObject=page)
+            assert not reads
+            return
+        answer = ask(client, 'select-page', message, pageObject=page)
+    if page_id == '88':
+        assert answer['status'] == 'clarification' and not reads
+        return
+    assert answer['experimentMethod']['experimentId'] == '77'
+    assert reads == ['/api/experiment/detail/77']
 
 
 @pytest.mark.parametrize('instruction,requires_choice', [

@@ -59,7 +59,7 @@ ENGLISH_ID_TAIL = re.compile(
     r'\s*(?:[?!.,:;，。？！：；、）)*`]|$|'
     r'(?:please|overview|information|details?|measurements?|values?|readings?|used|associated|related|'
     r'experiments?|steps?|note|author|date|references|operations|sequence|features|where|which|in\s+which|with|without|'
-    r'global|overall|conditions?|and|or|was|is|typically)\b|'
+    r'global|overall|conditions?|and|or|was|is|typically|even\s+(?:though|if)|although|though|while|despite|because)\b|'
     rf'{_RECORD_AFTER_EXPERIMENT}|(?:只|仅)?(?:直接(?:测量|关联|涉及)|经(?:遗传|生物)?背景关联)|'
     r'主要|具体|通常|能否|怎么|属于|(?:实际\s*)?登记|(?:actually\s+)?registered\b|'
     r'[里中的号在哪有用使参与是测整全条信相和及或序标备属引作日结宿原])', re.I,
@@ -220,8 +220,10 @@ def numbered_mentions(question: str) -> list[tuple[ObjectRef, re.Match[str]]]:
 
 
 _QUERY_VERB = r'(?:查(?:看|询)?|看|(?:look\s+up|check|query)\s+)'
-_EXCLUDE_OBJECT = re.compile(r'(?:不要|别|不用|无需|\bdo\s+not\s+|\bdon[’\x27]t\s+)\s*' + _QUERY_VERB +
-                             r'\s*$', re.I)
+_EXCLUDE_OBJECT = re.compile(
+    r'(?:(?:不要|别|不用|无需|\bdo\s+not\s+|\bdon[’\x27]t\s+)\s*' + _QUERY_VERB
+    + r'|(?:而)?不是|\b(?:not|skip|exclude))\s*$', re.I,
+)
 _SELECT_OBJECT = re.compile(r'\s*(?:请|please\s+)?(?:改(?:为)?|只|instead\s+)?' + _QUERY_VERB + r'\s*$', re.I)
 _TARGET_CLAUSE_END = re.compile(r'[，,。；;！？!?\n]|\.(?=\s|$)')
 _TARGET_NAME_PREFIX = re.compile(
@@ -318,6 +320,11 @@ def requested_object_ids(mentions: list[tuple[ObjectRef, re.Match[str]]], kind: 
     if not excluded:
         return ids
     return selected - excluded if ids <= selected | excluded else set()
+
+
+def excluded_object_mentions(mentions: list[tuple[ObjectRef, re.Match[str]]]) -> list[ObjectRef]:
+    return [ref for ref, match in mentions
+            if _EXCLUDE_OBJECT.search(_TARGET_CLAUSE_END.split(match.string[:match.start()])[-1])]
 
 
 def standalone_target(message: str, target: Target) -> bool:
@@ -506,6 +513,7 @@ def explicit_context_scope(question: str) -> str | None:
     if short:
         return short
     if re.search(rf'(?:当前页(?:面)?|本页)(?:中|上)?的\s*(?:{ENTITY})|'
-                 rf'(?:{ENTITY})\s+on\s+(?:this|the\s+current)\s+page\b', first_clause, re.I):
+                 rf'(?:{ENTITY})\s+on\s+(?:this|the\s+current)\s+page\b|'
+                 r'^\s*(?:please\s+)?(?:use|check|read|look\s+up)\s+(?:the\s+)?current\s+page\b', first_clause, re.I):
         return 'page'
     return None

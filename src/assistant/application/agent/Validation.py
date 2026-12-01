@@ -4,7 +4,7 @@ from decimal import Decimal, InvalidOperation
 from assistant.application.Query import ObjectAction, SearchAction, MethodAction, CatalogAction, DialogueAction, QueryPlan
 from assistant.application.agent.QueryIntent import (
     ENTITY, QUOTED_NAME, explicit_context_scope, numbered_mentions, has_named_target, record_reference_matches, typed_reference,
-    postposed_target_names, requested_object_ids, without_format_examples,
+    excluded_object_mentions, postposed_target_names, requested_object_ids, without_format_examples,
 )
 from assistant.application.agent.ConditionFields import previous_condition, requested_removals
 from assistant.application.agent.AssociationIntent import requests_record_listing, requests_record_rows
@@ -197,6 +197,9 @@ def validate_plan(plan: QueryPlan, message: str, *, repair_fields: set[str],
     if isinstance(action,ObjectAction):
         target=action.target
         mentions=numbered_mentions(message)
+        scope = explicit_context_scope(message)
+        if scope and len(mentions) == len(excluded_object_mentions(mentions)):
+            mentions = []
         previous_object = previous_action if isinstance(previous_action, ObjectAction) else None
         retained_target = bool(previous_object and target == previous_object.target and not mentions
                                and not has_named_target(message) and not explicit_context_scope(message))
@@ -243,7 +246,6 @@ def validate_plan(plan: QueryPlan, message: str, *, repair_fields: set[str],
             repair_fields.add('action.target')
             errors.append('The question explicitly names an object. Use that literal name with target mode=name, not the page or previous object.')
         reference = typed_reference(message)
-        scope = explicit_context_scope(message)
         if (reference or scope) and not mentions and not has_named_target(message) and (
             target.mode != 'reference' or (reference and target.type != reference.type) or
             (scope and target.reference != scope)
