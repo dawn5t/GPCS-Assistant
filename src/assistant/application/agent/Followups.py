@@ -5,7 +5,8 @@ from typing import TypeVar
 from assistant.application.Query import Condition, Host
 from assistant.application.Query import CatalogAction, MethodAction, ObjectAction, PlannedQuery, QueryPlan, SearchAction
 from assistant.application.agent.ConditionFields import (
-    bound_ops, condition_change_evidence, condition_mentions, requested_removals, verified_value_change,
+    bound_ops, condition_change_evidence, condition_mentions, referenced_value_mention, requested_removals,
+    verified_value_change,
 )
 from assistant.application.agent.QueryIntent import record_replacement_matches
 from assistant.application.agent.Validation import SPECIES_ALIASES, host_change_operands, host_label_in
@@ -47,8 +48,9 @@ def remove_search_echoes(plan: QueryPlan, previous: SearchAction, message: str) 
         # A separate host request must still provide current host evidence.
         inherit_hosts = bool(action.hosts and action.hosts == previous.hosts
                              and len(action.conditions) == 1 and not action.removeConditions
-                             and any(verified_value_change(action.conditions[0], mention, previous, message)
-                                     for mention in condition_mentions(message, action.conditions)))
+                             and (referenced_value_mention(action.conditions[0], previous, message)
+                                  or any(verified_value_change(action.conditions[0], mention, previous, message)
+                                         for mention in condition_mentions(message, action.conditions))))
         action.hosts = _remove_echoes(plan, 'hosts', action.hosts, previous.hosts, message, inherit=inherit_hosts)
 
 

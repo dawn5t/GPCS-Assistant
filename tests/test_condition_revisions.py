@@ -1,4 +1,4 @@
-from QueryErrors import expect_plan_unverified
+from QueryErrors import assert_plan_unverified, expect_plan_unverified
 import json
 
 import httpx
@@ -89,6 +89,52 @@ def test_deferred_value_does_not_submit_an_empty_model_placeholder(placeholder, 
     assert answer['appliedQuery']['hosts'] == [{'value': 'Host-X', 'match': 'exact'}]
     assert answer['display']['columns'] == ['experimentId', 'source']
     assert calls == [['Batch', 'Medium'] if keep_batch else ['Medium']]
+
+
+@pytest.mark.parametrize('extra_constraint', [None, 'bookmarked', 'batch'])
+def test_describing_a_record_level_filter_keeps_the_host_while_waiting_for_the_value(extra_constraint):
+    first = ('The exact host is Catalog Host For Fixture. '
+             'I want the experiment IDs with sources after a record-level Medium filter. '
+             'I will give you the Medium value next.')
+    if extra_constraint == 'bookmarked':
+        first += ' Only show my bookmarked experiments.'
+    elif extra_constraint == 'batch':
+        first += ' I will also supply Batch later.'
+    reply = 'Use Broth-A for Medium.'
+    partial = {
+        'action': {'tool': 'experiment_search', 'hosts': [{'value': 'Catalog Host For Fixture'}]},
+        'presentation': {'columns': ['experimentId', 'source'], 'sourcePlacement': 'afterTable'},
+        'requirements': [
+            {'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'Catalog Host For Fixture'},
+            {'role': 'filter', 'path': 'action.conditions[0].field', 'quote': 'after a record-level Medium filter'},
+        ],
+        'unresolvedRequirements': ['Medium value not provided'],
+    }
+    if extra_constraint == 'bookmarked':
+        partial['unresolvedRequirements'][0] += '; Only show my bookmarked experiments'
+    selected = search([('Medium', 'Broth-A')])
+    selected['continuation'] = 'clarification'
+    calls = []
+    with scenario_client({first: [partial, {'changes': []}], reply: selected}, catalog(calls)) as client:
+        client.get('/assistant/capabilities')
+        if extra_constraint:
+            blocked = client.post('/assistant/query', json={
+                'scopeKey': 'fixture', 'requestId': 'defer', 'message': first,
+            })
+            assert_plan_unverified(blocked, 'defer')
+            expect_plan_unverified(client, 'supply', reply, blocked.json())
+            assert not calls
+            return
+        waiting = ask(client, 'defer', first)
+        assert waiting['status'] == 'clarification' and not calls
+        result = ask(client, 'supply', reply, waiting)
+    assert result['status'] == 'empty' and calls == [['Medium']]
+    assert result['appliedQuery']['hosts'] == [{'value': 'Catalog Host For Fixture', 'match': 'exact'}]
+    assert result['appliedQuery']['conditions'] == [
+        {'field': 'Medium', 'op': 'eq', 'scope': 'record', 'value': 'Broth-A', 'unit': None},
+    ]
+    assert result['display']['columns'] == ['experimentId', 'source']
+    assert result['display']['sourcePlacement'] == 'afterTable'
 
 
 @pytest.mark.parametrize('ending', [
@@ -192,12 +238,18 @@ def test_single_value_revision_does_not_skip_another_clause(suffix, includes_suf
     assert calls == [['Medium']]
 
 
-@pytest.mark.parametrize('request_different_host', [False, True])
-def test_repeated_confirmed_host_does_not_need_new_literal_evidence_for_a_value_change(request_different_host):
+@pytest.mark.parametrize('edit', ['named', 'host-change', 'referenced', 'referenced-with-host-evidence'])
+def test_repeated_confirmed_host_does_not_need_new_literal_evidence_for_a_value_change(edit):
     initial = '查宿主标签精确为 Host-A、培养基为 Alpha 的实验，给实验编号和来源。'
+    request_different_host = edit == 'host-change'
     host_quote = '只查宿主' if request_different_host else '保留宿主'
     change = ('培养基改为 Beta，只查宿主为 Host-B 的实验。' if request_different_host
               else '只把培养基替换为 Beta，保留宿主及原列。')
+    columns_quote = host_quote if request_different_host else '及原列'
+    if edit.startswith('referenced'):
+        columns_quote = 'leave the host and columns as they are'
+        change = f'Use Beta instead for that field. Please {columns_quote}.'
+        host_quote = columns_quote if edit == 'referenced-with-host-evidence' else None
     change_again = '刚才那次为空。培养基再改为 Gamma，宿主仍不动。'
     proposals = {}
     model_calls = []
@@ -207,10 +259,11 @@ def test_repeated_confirmed_host_does_not_need_new_literal_evidence_for_a_value_
         plan = search([('Medium', value)])
         plan['action']['hosts'] = [{'value': 'Host-A', 'match': 'exact'}]
         plan['presentation'] = {'columns': ['experimentId', 'source']}
-        plan['requirements'].extend([
-            {'role': 'filter', 'path': 'action.hosts[0].value', 'source': 'current', 'quote': host_quote},
-            {'role': 'presentation', 'path': 'presentation.columns', 'source': 'current', 'quote': columns_quote},
-        ])
+        if host_quote:
+            plan['requirements'].append(
+                {'role': 'filter', 'path': 'action.hosts[0].value', 'source': 'current', 'quote': host_quote})
+        plan['requirements'].append(
+            {'role': 'presentation', 'path': 'presentation.columns', 'source': 'current', 'quote': columns_quote})
         if revision:
             plan.update(continuation='revision', basis='last')
         return plan
@@ -232,8 +285,9 @@ def test_repeated_confirmed_host_does_not_need_new_literal_evidence_for_a_value_
         })
 
     proposals[initial] = first_plan('Alpha')
-    proposals[change] = first_plan('Beta', revision=True, host_quote=host_quote,
-                                 columns_quote=host_quote if request_different_host else '及原列')
+    proposals[change] = first_plan('Beta', revision=True, host_quote=host_quote, columns_quote=columns_quote)
+    if edit.startswith('referenced'):
+        proposals[change]['requirements'][0]['quote'] = 'Use Beta instead for that field'
     proposals[change_again] = first_plan('Gamma', revision=True, host_quote='宿主仍不动', columns_quote='宿主仍不动')
     with scenario_client({wording: propose for wording in proposals}, lookup) as client:
         client.get('/assistant/capabilities')

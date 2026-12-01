@@ -73,16 +73,20 @@ def test_record_evidence_repair_keeps_the_valid_identity_and_display(repair, exp
     ("Use Y_9, actually don't use it", 'Y_9', False, 'in the same experiment'),
     ('Use sample Y_9', 'Y_9', False, 'in the same experiment'),
     ('Use Y_9 as the column header', 'Y_9', False, 'in the same experiment'),
+    ('实验没抄错，但是记录该用 Y_9。请按刚才的列重查。', 'Y_9', True, None),
+    ('实验没抄错，但是记录该用 Y_9。等等，别查。', 'Y_9', False, None),
+    ('实验没抄错，但是记录该用 Y_9。还需要同实验的登记方法。', 'Y_9', False, None),
 ])
 def test_record_revision_reuses_the_confirmed_experiment_and_display(instruction, replacement, expected, parent_phrase):
     question = 'Read record X_1 in experiment 742 and show the value, unit and source.'
-    reply = f'{instruction} {parent_phrase}, and keep those fields.'
+    reply = instruction if parent_phrase is None else f'{instruction} {parent_phrase}, and keep those fields.'
     source = {'type': 'experiment', 'mode': 'id', 'id': '742'}
     original = {'action': {'tool': 'record_measurements', 'recordId': 'X_1', 'target': source},
                 'presentation': {'format': 'table', 'columns': ['value', 'unit', 'source']}}
     change = {'continuation': 'revision',
               'action': {'tool': 'record_measurements', 'recordId': replacement, 'target': source},
-              'requirements': [{'role': 'target', 'path': 'action.recordId', 'quote': 'Y_9'}]}
+              'requirements': [{'role': 'target', 'path': 'action.recordId',
+                                'quote': '记录该用 Y_9' if parent_phrase is None else 'Y_9'}]}
     reads = []
 
     def catalog(request):
@@ -103,7 +107,10 @@ def test_record_revision_reuses_the_confirmed_experiment_and_display(instruction
         if not expected:
             result = client.post('/assistant/query', json=dict(requestId='record-revision',
                 scopeKey='fixture', message=reply, conversationId=initial['conversationId'], pageObject=page))
-            assert_plan_unverified(result, 'record-revision', initial['conversationId'])
+            if reply.endswith('别查。'):
+                assert result.status_code == 200 and '暂停' in result.json()['summary']
+            else:
+                assert_plan_unverified(result, 'record-revision', initial['conversationId'])
             assert not reads
             return
         answer = ask(client, 'record-revision', reply, initial, pageObject=page)
@@ -143,6 +150,8 @@ def test_typed_experiment_number_selects_the_exact_record(message):
 @pytest.mark.parametrize('reply,proposed_id,record_id,use_quote,can_read', [
     ('确定是 77。现在可以给我测量名称、值、单位和记录出处了。', '77', 'QA-2_5', False, True),
     ("I confirmed it's 77. Give the measurement name, value, unit, and source.", '77', 'QA-2_5', True, True),
+    ('I checked: experiment 77 is the right one.', '77', 'QA-2_5', True, True),
+    ('I checked: experiment 77 is not the right one.', '77', 'QA-2_5', True, False),
     ('确定是 77。现在可以给我测量名称、值、单位和记录出处了。', '78', 'QA-2_5', True, False),
     ('确定是 77。现在可以给我测量名称、值、单位和记录出处了。', '77', 'QA-2_50', False, False),
     ('确定是 77。现在可以给我测量名称、值、单位和记录出处了。', '77', 'ALT_6', True, False),
@@ -161,7 +170,7 @@ def test_typed_experiment_number_selects_the_exact_record(message):
 ])
 def test_confirmation_resolves_the_original_record_parent(
         reply, proposed_id, record_id, use_quote, can_read, record_wording, record_chosen):
-    first = record_wording + '，父实验号可能是 77，也可能是 78。请让我先确认是哪一个，再查原记录。表头名称是“ALT_6”。'
+    first = record_wording + '，父实验可能是实验 77，也可能是实验 78。请让我先确认是哪一个，再查原记录。表头名称是“ALT_6”。'
     reads = []
 
     def catalog(request):
@@ -259,6 +268,7 @@ def test_answering_the_parent_question_executes_the_saved_record_query():
     ('实验是 742 号，请继续查上一行。', 'experimentId', '742', True),
     ('实验是 742 号，请继续查刚才的那行。', 'experimentId', '742', True),
     ('属于实验 742，接着查即可。', 'experimentId', '742', True),
+    ('I checked: experiment 742 is the right one.', 'experimentId', '742', True),
     ('Its parent experiment is named “demo-catalog-title”.', 'experimentName', 'demo-catalog-title', True),
     ('The full experiment title is “demo-catalog-title”.', 'experimentName', 'demo-catalog-title', True),
     ('实验是 742 号，可能是 743 号。', 'experimentId', '742', False),

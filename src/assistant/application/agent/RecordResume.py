@@ -61,9 +61,11 @@ _UNCERTAIN = re.compile(
 _EXCLUDED = re.compile(r'不是|不对|排除|(?:先)?(?:别|不要|不用|暂缓|暂停)查|\b(?:not|never|exclude\w*)\b', re.I)
 _CLAUSE_END = re.compile(r'[,，;；。!?！？\n]|\.(?=\s|$)')
 _CONFIRM_ID = re.compile(
-    r"\s*(?:(?:我)?(?:确认|确定)(?:是|为)|(?:I\s+)?(?:confirmed|verified)\s+(?:that\s+)?it(?:['’]s|\s+is))\s*",
+    r"\s*(?:(?:我)?(?:确认|确定)(?:是|为)|(?:I\s+)?(?:confirmed|verified)\s+(?:that\s+)?it(?:['’]s|\s+is)"
+    r"|I\s+(?:checked|confirmed|verified)\s*:\s*)\s*",
     re.I,
 )
+_CONFIRM_CONCLUSION = re.compile(r'\s+is\s+(?:the\s+)?(?:right|correct)\s+(?:one|experiment)\s*$', re.I)
 _AFFIRMATION = re.compile(r"\s*(?:(?:它|这个|那个|编号|名称|名字|(?:父|所属)?实验)?(?:就是|是|叫|叫做|名为)|"
                           r"(?:it(?:'s| is)|that(?:'s| is)|(?:the )?(?:name|ID) is|(?:the )?experiment (?:named|called)))", re.I)
 _EXPERIMENT_NAME = re.compile(
@@ -93,20 +95,21 @@ _QUESTION = re.compile(r'(?:^|[,，。;；!?！？]\s*|\.\s+)(?:请(?:帮我)?(?
                        r'(?:是什么|有哪些|怎么做|用在哪些)', re.I)
 
 
-def confirmed_record_parent(plan: QueryPlan, pending: PendingClarification, message: str) -> bool:
+def confirmed_record_parent(plan: QueryPlan, pending: PendingClarification, message: str) -> bool | None:
     """An affirmative ID resolves the pending parent without changing its record."""
     action = plan.action
     if not (pending.missing == 'target' and pending.target == 'experiment'
             and isinstance(action, ObjectAction) and action.tool == 'record_measurements' and action.recordId
             and action.target.type == 'experiment' and action.target.mode == 'id'):
-        return False
+        return None
     wording = without_format_examples(message).strip()
     affirmation = _CONFIRM_ID.match(wording)
     if affirmation is None:
-        return False
+        return None
     reply = wording[affirmation.end():]
     boundary = _CLAUSE_END.search(reply)
     identity = reply[:boundary.start()] if boundary else reply
+    identity = _CONFIRM_CONCLUSION.sub('', identity)
     if not standalone_target(identity, action.target):
         return False
     if boundary and (boundary[0] in '？?' or not only_record_projection(reply[boundary.end():])):
@@ -155,7 +158,8 @@ def _confirmed_target(reply: ExperimentReply, message: str) -> Target | None:
             # Check whether this phrase actually supplies the slot. An experiment
             # appearing as the object of a request for something else is insufficient.
             assertion = re.sub(r'^(?:但是|但|不过|but\b)\s*', '', clause, flags=re.I)
-            prefix = _AFFIRMATION.match(assertion)
+            assertion = _CONFIRM_CONCLUSION.sub('', assertion)
+            prefix = _CONFIRM_ID.match(assertion) or _AFFIRMATION.match(assertion)
             if prefix:
                 assertion = assertion[prefix.end():]
             if standalone_target(assertion, target):

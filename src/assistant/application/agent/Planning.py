@@ -170,7 +170,7 @@ async def plan(model, message, current, previous=None, *, language=None,
                failed_plan: PlannedQuery | None = None,
                selected_scope: Literal['page','previous'] | None = None,
                failed_draft: UnverifiedDraft | None = None) -> PlannedQuery | PendingClarification:
-    if pending and pauses_lookup(message):
+    if pauses_lookup(message):
         return PlannedQuery(QueryPlan(action=DialogueAction(tool='conversation', reason='query_paused')), message)
     if pending and pending.failed_target and pending.plan and isinstance(pending.plan.action, ObjectAction):
         selection = short_context_scope(message)
@@ -440,7 +440,9 @@ async def _propose(model, message, current, previous=None, *, language=None,
                         (item.role == 'filter' and item.path == 'action.relationshipKinds') for item in proposal.requirements)
                     and not numbered_mentions(without_format_examples(message)) and not explicit_context_scope(message)):
                 proposal.continuation = 'revision'
-            parent_confirmation = bool(pending and confirmed_record_parent(proposal, pending, message))
+            parent_confirmation = confirmed_record_parent(proposal, pending, message) if pending else None
+            if parent_confirmation is False:
+                errors.append('The reply must confirm one experiment and retain the uniquely selected original record.')
             supplied_target = parent_confirmation or bool(pending and isinstance(proposal.action, ObjectAction)
                                    and pending.missing == 'target' and proposal.action.target.type == pending.target
                                    and standalone_target(message, proposal.action.target))

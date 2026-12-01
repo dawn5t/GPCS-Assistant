@@ -224,6 +224,7 @@ _EXCLUDE_OBJECT = re.compile(
     r'(?:(?:不要|别|不用|无需|\bdo\s+not\s+|\bdon[’\x27]t\s+)\s*' + _QUERY_VERB
     + r'|(?:而)?不是|\b(?:not|skip|exclude))\s*$', re.I,
 )
+_REJECT_OBJECT = re.compile(r"\s*(?:is\s+not|isn['’]t)\s+(?:the\s+)?(?:right|correct)\s+(?:one|experiment|part)\b", re.I)
 _SELECT_OBJECT = re.compile(r'\s*(?:请|please\s+)?(?:改(?:为)?|只|instead\s+)?' + _QUERY_VERB + r'\s*$', re.I)
 _TARGET_CLAUSE_END = re.compile(r'[，,。；;！？!?\n]|\.(?=\s|$)')
 _TARGET_NAME_PREFIX = re.compile(
@@ -313,7 +314,7 @@ def requested_object_ids(mentions: list[tuple[ObjectRef, re.Match[str]]], kind: 
                 role = 'exclude'
             elif _SELECT_OBJECT.fullmatch(prefix):
                 role = 'select'
-        if role == 'exclude':
+        if role == 'exclude' or _REJECT_OBJECT.match(match.string, match.end()):
             excluded.add(ref.id)
         elif role == 'select':
             selected.add(ref.id)
@@ -324,7 +325,8 @@ def requested_object_ids(mentions: list[tuple[ObjectRef, re.Match[str]]], kind: 
 
 def excluded_object_mentions(mentions: list[tuple[ObjectRef, re.Match[str]]]) -> list[ObjectRef]:
     return [ref for ref, match in mentions
-            if _EXCLUDE_OBJECT.search(_TARGET_CLAUSE_END.split(match.string[:match.start()])[-1])]
+            if (_EXCLUDE_OBJECT.search(_TARGET_CLAUSE_END.split(match.string[:match.start()])[-1])
+                or _REJECT_OBJECT.match(match.string, match.end()))]
 
 
 def standalone_target(message: str, target: Target) -> bool:
@@ -436,7 +438,8 @@ def record_reference_matches(question: str, identity: str, experiment_id: str | 
 _RECORD_EDIT = re.compile(
     r'\s*(?:(?:please|now|instead)\s+)*(?:use|read|switch\s+to|change\s+to|i\s+meant|'
     r'replace\s+(?:the\s+)?record\s+with)\s+(?:(?:the\s+)?record\s*(?:ID\s*)?)?|'
-    r'\s*(?:请\s*)?(?:(?:把|将)?(?:测量)?记录(?:号|编号)?\s*(?:改为|改成|更正为|纠正为|换成|是)|'
+    r'\s*(?:(?:但是|不过|但)\s*)?(?:请\s*)?(?:(?:把|将)?(?:测量)?记录(?:号|编号)?\s*'
+    r'(?:改为|改成|更正为|纠正为|换成|(?:应(?:该)?|该)(?:使用|用)|是)|'
     r'(?:改用|换成|更正为|纠正为|用|查阅|读取)\s*(?:记录(?:号|编号)?)?)\s*', re.I,
 )
 _SAME_RECORD_PARENT = re.compile(
@@ -446,6 +449,10 @@ _SAME_RECORD_PARENT = re.compile(
 _ADDITIONAL_RECORD = re.compile(
     r'(?:(?:and|plus|along\s+with)\s+|(?:及|以及|还有|和)\s*)?'
     r'(?:[A-Za-z0-9]+(?:[_|.-][A-Za-z0-9_-]+)+\b|(?:记录|records?\s+)\s*\S+)', re.I,
+)
+_RECORD_ADDITIONAL_LOOKUP = re.compile(
+    r'登记(?:的)?方法|方法(?:的)?(?:步骤|名称|编号|详情)|实验详情|记录总数|'
+    r'\b(?:registered\s+method|method\s+(?:name|ID|steps)|experiment\s+details?|record\s+count)\b', re.I,
 )
 _CANCEL_RECORD_EDIT = re.compile(
     r'(?:(?:actually|please)\s+)?(?:never\s+mind|cancel\b|(?:do\s+not|don[’\x27]t)\s+(?:use|read)\b)|'
@@ -466,7 +473,8 @@ def record_replacement_matches(question: str, identity: str, experiment_id: str 
     if len(edits) != 1:
         return False
     index, edit = edits[0]
-    if any(_ADDITIONAL_RECORD.match(clause) or _CANCEL_RECORD_EDIT.match(clause) for clause in clauses[index + 1:]):
+    if any(_ADDITIONAL_RECORD.match(clause) or _CANCEL_RECORD_EDIT.match(clause)
+           or _RECORD_ADDITIONAL_LOOKUP.search(QUOTED_NAME.sub(' ', clause)) for clause in clauses[index + 1:]):
         return False
     clause = clauses[index]
     quoted = QUOTED_NAME.match(clause, edit.end())

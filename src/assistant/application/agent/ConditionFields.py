@@ -55,7 +55,9 @@ KEEP_FILTERS = re.compile(
     r'保留\s*(?:原(?:来的?|有的?)?\s*)?宿主(?:标签)?(?:\s*(?:及|和|与)\s*原(?:有的?)?(?:输出|展示)?列)?|'
     r'宿主(?:标签)?\s*(?:仍然?|还是)?\s*(?:不变|不动|照旧)|'
     r'\b(?:keep|leave)\s+(?:all\s+)?(?:the\s+)?(?:other\s+(?:filters|conditions)|rest|everything\s+else)'
-    r'\s+(?:the\s+same|unchanged|as\s+is)\b', re.I,
+    r'\s+(?:the\s+same|unchanged|as\s+is)\b|'
+    r'\b(?:please\s+)?(?:keep|leave)\s+(?:the\s+)?(?:original\s+)?host'
+    r'(?:\s+and\s+(?:the\s+)?columns)?\s+(?:as\s+they\s+are|unchanged|the\s+same)\b', re.I,
 )
 _PRIOR_EMPTY_RESULT = re.compile(
     r'^\s*(?:刚才|上次|上一轮)(?:那次|的(?:查询|结果))?\s*'
@@ -64,6 +66,7 @@ _PRIOR_EMPTY_RESULT = re.compile(
 _VALUE_EDIT_END = re.compile(r'\s*(?:(?:吧|即可|就行|please\b)\s*)?(?:[，,。.!！]+\s*)?', re.I)
 _VALUE_CHOICE = r'\s*(?:(?:use|try|just|make it)\s+|(?:那就|就|那)?\s*(?:换成|改成|用|选)?)?\s*'
 _VALUE_FOR_FIELD = re.compile(r'\bfor\s+(?:the\s+)?|作为\s*', re.I)
+_REFERENCED_FIELD = re.compile(r'\s+(?:instead\s+)?for\s+(?:that|the\s+same)\s+(?:field|filter|condition)\b', re.I)
 _VALUE_CLAUSE_END = re.compile(_CLAUSE_END.pattern + r'|\.(?=\s|$)', re.I)
 _CONDITION_PATH = re.compile(r'(?:action\.)?conditions\[([0-9]{1,3})\](.*)')
 _BARE_VALUE = re.compile(r'\s*([A-Za-z0-9][A-Za-z0-9_.+-]*[A-Za-z0-9_+-]|[A-Za-z0-9])')
@@ -73,10 +76,11 @@ _VALUE_TO_BE_GIVEN = re.compile(
     r'(?:仍|还)(?:要|需要|得).{0,14}(?:给出|提供|说明|告诉)|'
     r'(?:我)?(?:将|会)(?:再|随后)?\s*(?:补(?:充|上)?|给出|提供|指定)|'
     r'待定|待补|缺少|问我|\b(?:later|missing|not\s+(?:provided|specified|given|set)|ask\s+me|'
-    r'will\s+(?:give|provide|specify)|not\s+yet\s+specified|'
+    r'will\s+(?:also\s+)?(?:give|provide|specify|supply)|not\s+yet\s+specified|'
     r"(?:have|has)(?:\s+not|n['’]t)\s+(?:given|provided|specified|supplied)\b[^.!?;\r\n]{0,90}\byet|"
     r'still\s+(?:have|need)\s+to\s+(?:say|specify|give|provide|tell\s+you))\b', re.I,
 )
+_GENERIC_DEFERRED_VALUE = re.compile(r'\b(?:the|that|this|its)\s+value\b|^\s*(?:这个|那个|该)?值', re.I)
 _UNSUPPLIED_VALUE = re.compile(
     r'不知道|不确定|没决定|还没(?:选|想好|确定)|取消|算了|'
     r"\b(?:i\s+don[’']t\s+know|not\s+sure|undecided|never\s+mind|skip|cancel)\b", re.I)
@@ -132,11 +136,12 @@ def defer_search_value(plan: QueryPlan, message: str, mentions: list[ConditionMe
     labels.update(FIELD_ALIASES)
     labels.update(_FIELD_DESCRIPTIONS)
     unresolved = plan.unresolvedRequirements[0]
-    if not _VALUE_TO_BE_GIVEN.search(unresolved):
+    if (not _VALUE_TO_BE_GIVEN.search(unresolved)
+            or sum(bool(item.strip()) for item in _VALUE_CLAUSE_END.split(unresolved)) != 1):
         return None
     bound = {item.field.casefold() for item in mentions}
     fields = set()
-    reported = set()
+    reported: dict[str, list[re.Pattern[str]]] = {}
     for label, field in labels.items():
         if field.casefold() in bound:
             continue
@@ -155,10 +160,14 @@ def defer_search_value(plan: QueryPlan, message: str, mentions: list[ConditionMe
                 return None
             fields.add(field)
             if declared.search(unresolved) or re.search(r'\b' + re.escape(field) + r'\b', unresolved, re.I):
-                reported.add(field)
-    if len(fields) != 1 or fields != reported:
+                reported.setdefault(field, []).append(declared)
+    if len(fields) != 1 or fields != reported.keys():
         return None
     field = fields.pop()
+    if any(_VALUE_TO_BE_GIVEN.search(clause) and not _GENERIC_DEFERRED_VALUE.search(clause)
+           and not any(label.search(clause) for label in reported[field])
+           for clause in _VALUE_CLAUSE_END.split(wording)):
+        return None
     positions = [index for index, item in enumerate(action.conditions)
                  if FIELD_ALIASES.get(item.field, item.field).casefold() == field.casefold()]
     if len(positions) > 1 or len(action.conditions) - len(positions) >= MAX_SEARCH_CONDITIONS:
@@ -170,6 +179,15 @@ def defer_search_value(plan: QueryPlan, message: str, mentions: list[ConditionMe
                 or placeholder.unit is not None):
             return None
         _omit_conditions(plan, action, {index})
+    else:
+        # The model can cite the declared field without creating the empty filter.
+        # That evidence belongs to the verified pending slot rather than the search.
+        path = f'conditions[{len(action.conditions)}].field'
+        plan.requirements = [item for item in plan.requirements if not (
+            item.role == 'filter' and item.path.removeprefix('action.') == path
+            and item.source in (None, 'current') and item.quote in wording
+            and any(label.search(item.quote) for label in reported[field])
+        )]
     return field
 
 
@@ -322,6 +340,8 @@ def _spoken_operand(message: str, unquoted: str, field_end: int) -> tuple[int, s
         return assignment.end(), 'eq', ''
     token = _BARE_VALUE.match(message, field_end, clause_end)
     if token and _PREDICATE_END.match(message, token.end()):
+        if token[1].casefold() in ('field', 'filter', 'constraint', 'restriction'):
+            return None
         value_start = token.start(1)
     else:
         value = QUOTED_NAME.search(message, field_end, clause_end)
@@ -564,6 +584,27 @@ def requested_removals(message: str, previous: SearchAction | None) -> set[int]:
     return fields
 
 
+def referenced_value_mention(condition: Condition, previous: SearchAction, message: str) -> ConditionMention | None:
+    """A referred-to filter can be bound when exactly one verified condition exists."""
+    original = previous_condition(condition, previous)
+    if (len(previous.conditions) != 1 or original is None
+            or (condition.op, condition.scope, condition.unit) != (original.op, original.scope, original.unit)):
+        return None
+    wording = without_format_examples(message)
+    prefix = re.match(_VALUE_CHOICE, wording, re.I)
+    operand = _text_operand(wording, prefix.end())
+    if operand is None or operand[0] != condition.value:
+        return None
+    reference = _REFERENCED_FIELD.match(wording, operand[1])
+    if reference is None:
+        return None
+    remainder = wording[reference.end():].strip(' \t\r\n.。，,!！')
+    if remainder and not KEEP_FILTERS.fullmatch(remainder):
+        return None
+    return ConditionMention(original.field, original.field, original.op, prefix.end(), original.scope,
+                            None, True, False, '', True, operand[1])
+
+
 def _conversation_operand(plan: QueryPlan, message: str, pending_question: str | None,
                           previous: SearchAction | None) -> ConditionMention | None:
     """Bind a short literal reply to a single independently identifiable condition."""
@@ -575,6 +616,9 @@ def _conversation_operand(plan: QueryPlan, message: str, pending_question: str |
     requested = field
     named_edit = ''
     if previous and pending_question is None:
+        referred_value = referenced_value_mention(condition, previous, message)
+        if referred_value:
+            return referred_value
         edit = re.fullmatch(r'(?:把|将)?\s*(?:(?P<field>' + re.escape(field) + r')\s*的?\s*)?(?P<bound>' + _BOUND +
                             r')\s*(?:改成|改为|换成|设为|to)\s*(?P<value>' + re.escape(str(condition.value)) +
                             r')\s*[。.!?]?', without_format_examples(message), re.I)
@@ -747,7 +791,8 @@ def verified_value_change(condition: Condition, mention: ConditionMention, previ
     field = FIELD_ALIASES.get(condition.field, condition.field)
     return bool(mention.value_update and original and field.casefold() == mention.field.casefold()
                 and (condition.op, condition.scope, condition.unit) == (original.op, original.scope, original.unit)
-                and _only_replaces_value(condition, mention, message))
+                and (_only_replaces_value(condition, mention, message)
+                     or referenced_value_mention(condition, previous, message)))
 
 
 def check_conditions(plan: QueryPlan, message: str, mentions: list[ConditionMention], *, repair_fields: set[str], reviewed: bool = False,
