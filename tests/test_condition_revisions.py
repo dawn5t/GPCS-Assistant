@@ -58,11 +58,22 @@ def test_value_evidence_must_point_to_the_real_filter_occurrence():
 
 
 @pytest.mark.parametrize('placeholder,keep_batch', [(False, False), (True, False), (True, True)])
-def test_deferred_value_does_not_submit_an_empty_model_placeholder(placeholder, keep_batch):
+@pytest.mark.parametrize('future_value', ['tell', 'send', 'quoted-value', 'collapsed-value', 'collapsed-next-sentence'])
+def test_deferred_value_does_not_submit_an_empty_model_placeholder(placeholder, keep_batch, future_value):
     first = ('Show experiment IDs and links for exact host Host-X, '
              + ('Batch >= 4, ' if keep_batch else '')
              + 'restricted to one Medium value in its records. I still need to tell you the value.')
     reply = 'Use Broth-A for Medium.'
+    if future_value != 'tell':
+        first = ('Please find experiments in the exact host Host-X. '
+                 + ('Keep Batch >= 4. ' if keep_batch else '')
+                 + 'I need a record-level equality filter on Medium and will send the value in my next message. '
+                 + 'Show the IDs and links.')
+        reply = 'The value on my sheet is Broth-A.'
+    if future_value == 'collapsed-next-sentence':
+        reply += ' Also show the experiment names.'
+    elif future_value == 'quoted-value':
+        reply = 'The value on my sheet is “Broth A. Variant B”.'
     conditions = [{'field': 'Medium', 'op': 'eq', 'value': ''}] if placeholder else []
     evidence = [{'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'Host-X'}]
     if placeholder:
@@ -76,7 +87,10 @@ def test_deferred_value_does_not_submit_an_empty_model_placeholder(placeholder, 
         'requirements': evidence,
         'unresolvedRequirements': ['Medium value not provided'],
     }
-    supplied = search([('Medium', 'Broth-A')])
+    model_value = {'collapsed-value': reply.rstrip('.'),
+                   'collapsed-next-sentence': 'Broth-A. Also show the experiment names',
+                   'quoted-value': 'Broth A. Variant B'}.get(future_value, 'Broth-A')
+    supplied = search([('Medium', model_value)])
     supplied['continuation'] = 'clarification'
     calls = []
     with scenario_client({first: [partial, {'changes': []}], reply: supplied}, catalog(calls)) as client:
@@ -85,13 +99,19 @@ def test_deferred_value_does_not_submit_an_empty_model_placeholder(placeholder, 
         assert pending['status'] == 'clarification'
         assert pending['sources'] == [] and calls == []
         answer = ask(client, 'supply', reply, pending)
+    if future_value.startswith('collapsed-'):
+        assert answer['status'] == 'clarification' and not calls
+        return
     assert answer['status'] == 'empty'
     assert answer['appliedQuery']['hosts'] == [{'value': 'Host-X', 'match': 'exact'}]
+    assert answer['appliedQuery']['conditions'][-1] == {
+        'field': 'Medium', 'op': 'eq', 'value': model_value, 'scope': 'record', 'unit': None,
+    }
     assert answer['display']['columns'] == ['experimentId', 'source']
     assert calls == [['Batch', 'Medium'] if keep_batch else ['Medium']]
 
 
-@pytest.mark.parametrize('extra_constraint', [None, 'bookmarked', 'batch', 'non-record', 'negated-record'])
+@pytest.mark.parametrize('extra_constraint', [None, 'bookmarked', 'batch', 'non-record', 'negated-record', 'effective-equality'])
 @pytest.mark.parametrize('evidence_field', ['field', 'scope'])
 def test_describing_a_record_level_filter_keeps_the_host_while_waiting_for_the_value(extra_constraint, evidence_field):
     first = ('The exact host is Catalog Host For Fixture. '
@@ -105,13 +125,17 @@ def test_describing_a_record_level_filter_keeps_the_host_while_waiting_for_the_v
         first = first.replace('after a record-level Medium filter', 'after an experiment-level Medium filter, not a record-level Medium filter')
     elif extra_constraint == 'negated-record':
         first = first.replace('after a record-level Medium filter', 'after not a record-level Medium filter')
+    elif extra_constraint == 'effective-equality':
+        first = first.replace('after a record-level Medium filter', 'after an effective equality filter on Medium')
     reply = 'Use Broth-A for Medium.'
     partial = {
         'action': {'tool': 'experiment_search', 'hosts': [{'value': 'Catalog Host For Fixture'}]},
         'presentation': {'columns': ['experimentId', 'source'], 'sourcePlacement': 'afterTable'},
         'requirements': [
             {'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'Catalog Host For Fixture'},
-            {'role': 'filter', 'path': f'action.conditions[0].{evidence_field}', 'quote': 'record-level Medium filter'},
+            {'role': 'filter', 'path': f'action.conditions[0].{evidence_field}',
+             'quote': 'effective equality filter on Medium' if extra_constraint == 'effective-equality'
+             else 'record-level Medium filter'},
         ],
         'unresolvedRequirements': ['Medium value not provided'],
     }
@@ -147,6 +171,7 @@ def test_describing_a_record_level_filter_keeps_the_host_while_waiting_for_the_v
     'Include a Medium restriction. I will provide the Temperature and Medium values later.',
     'Filter on Temperature and Medium. I still need to tell you both values.',
     'Filter on Temperature and Medium. I will provide the values later.',
+    'Filter on Temperature and Medium. I will send the values in my next message.',
 ])
 def test_an_empty_placeholder_cannot_hide_another_deferred_field(ending):
     question = 'Show experiments for exact host Host-X. ' + ending

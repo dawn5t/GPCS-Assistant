@@ -39,12 +39,14 @@ _PREDICATE_END = re.compile(
     r'\b(?:and|or|on|in|for|with|please)\b)', re.I,
 )
 _UNIT_ALIASES = {'C': ('摄氏度', '°C'), 'h': ('小时',), 'min': ('分钟',)}
+_FIELD_FILTER_TAIL = r'(?:(?:equality\s+)?filter\s+(?:on|for)\s+)?$'
 _FIELD_SCOPES = {
     'experiment': re.compile(r'(?:整体|全局|实验级)\s*(?:的\s*)?(?:条件\s*)?$|'
-                             r'\b(?:global|overall|experiment[-\s]+level)\s+(?:condition\s+)?$', re.I),
+                             rf'\b(?:global|overall|experiment[-\s]+level)\s+(?:condition\s+)?{_FIELD_FILTER_TAIL}', re.I),
     'record': re.compile(r'记录(?:内|里|中|的|级)?\s*(?:的\s*)?(?:条件\s*)?$|'
-                         r'\brecord(?:[-\s]+(?:condition|level))?\s*$', re.I),
-    'effective': re.compile(r'有效(?:条件)?\s*$|\beffective(?:\s+condition)?\s*$', re.I),
+                         rf'\brecord(?:[-\s]+(?:condition|level))?\s*{_FIELD_FILTER_TAIL}', re.I),
+    'effective': re.compile(r'有效(?:条件)?\s*$|'
+                            rf'\beffective(?:\s+condition)?\s*{_FIELD_FILTER_TAIL}', re.I),
 }
 _SAME_RECORD = re.compile(r'同一(?:条)?(?:测量)?记录|\bsame\s+(?:measurement\s+)?record\b', re.I)
 _DEFERRED_CLAUSE_END = re.compile(r'[，、。；？！,;?!\r\n]')
@@ -80,11 +82,15 @@ _VALUE_TO_BE_GIVEN = re.compile(
     r'(?:仍|还)(?:要|需要|得).{0,14}(?:给出|提供|说明|告诉)|'
     r'(?:我)?(?:将|会)(?:再|随后)?\s*(?:补(?:充|上)?|给出|提供|指定)|'
     r'待定|待补|缺少|问我|\b(?:later|missing|not\s+(?:provided|specified|given|set)|ask\s+me|'
-    r'will\s+(?:also\s+)?(?:give|provide|specify|supply)|not\s+yet\s+specified|'
+    r'will\s+(?:also\s+)?(?:give|provide|specify|supply|send)|not\s+yet\s+specified|'
     r"(?:have|has)(?:\s+not|n['’]t)\s+(?:given|provided|specified|supplied)\b[^.!?;\r\n]{0,90}\byet|"
     r'still\s+(?:have|need)\s+to\s+(?:say|specify|give|provide|tell\s+you))\b', re.I,
 )
 _GENERIC_DEFERRED_VALUE = re.compile(r'\b(?:the|that|this|its)\s+value\b|^\s*(?:这个|那个|该)?值', re.I)
+_VALUE_ASSERTION = re.compile(
+    r'\s*(?:the|this|that)\s+value\s+(?:(?:on|in|from)\s+(?:my|the)\s+(?:sheet|worksheet|notes|table|file)\s+)?'
+    r'(?:is|was|=)\s*', re.I,
+)
 _UNSUPPLIED_VALUE = re.compile(
     r'不知道|不确定|没决定|还没(?:选|想好|确定)|取消|算了|'
     r"\b(?:i\s+don[’']t\s+know|not\s+sure|undecided|never\s+mind|skip|cancel)\b", re.I)
@@ -289,16 +295,21 @@ def fill_search_value(saved: QueryPlan, proposal: QueryPlan, field: str,
     if (_NEGATED.search(unquoted) or _UNSUPPLIED_VALUE.search(unquoted)
             or _ALTERNATIVE_FILTER.search(unquoted) or _VALUE_TO_BE_GIVEN.search(unquoted)):
         return None
+    assertion = _VALUE_ASSERTION.match(wording)
+    field_prefix = r'\s*(?:(?:the\s+)?' + name + r'\s*(?:名称|名字|(?:的)?值|name|value)?\s*(?:是|为|用|就用|is|=)?\s*)?'
     literal = re.fullmatch(
-        r'\s*(?:(?:the\s+)?' + name + r'\s*(?:名称|名字|(?:的)?值|name|value)?\s*(?:是|为|用|就用|is|=)?\s*)?'
-        r'(?:(?:(?:那)?就\s*)?(?:用|取|选)\s*|(?:那)?就\s*|(?:use|try|just|make it)\s+)?'
+        (_VALUE_ASSERTION.pattern if assertion else field_prefix)
+        + r'(?:(?:(?:那)?就\s*)?(?:用|取|选)\s*|(?:那)?就\s*|(?:use|try|just|make it)\s+)?'
         # A leading, unquoted qualifier must not backtrack into the operand.
         r'(?:(?:exactly|precisely)\s+)?+'
         r'["“「『]?(?P<value>' + re.escape(value) + r')["”」』]?\s*(?:吧|即可|please)?[。.!！\s]*',
         wording, re.I)
     prefix = re.match(_VALUE_CHOICE, wording, re.I)
     begins_with_field = re.match(r'\s*(?:the\s+)?' + name + r'(?![A-Za-z0-9_.-])', unquoted, re.I)
-    named_field = None if begins_with_field else _VALUE_FOR_FIELD.search(unquoted, prefix.end())
+    named_field = None if assertion or begins_with_field else _VALUE_FOR_FIELD.search(unquoted, prefix.end())
+    if assertion and (literal is None or literal['value'] != value
+                      or _VALUE_CLAUSE_END.search(unquoted, *literal.span('value'))):
+        return None
     if named_field:
         tail = wording[named_field.end():]
         if (_VALUE_CLAUSE_END.search(unquoted, prefix.end(), named_field.start()) or
