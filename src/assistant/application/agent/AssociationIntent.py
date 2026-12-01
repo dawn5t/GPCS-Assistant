@@ -65,6 +65,13 @@ _INCLUSIVE_RELATIONS_ZH = (
     rf'{_CONTEXT_TERM_ZH}\s*或(?:者)?\s*{_DIRECT_TERM_ZH})'
     r'\s*任(?:意)?一(?:种)?(?:关联)?\s*(?:都算|均可|即可)'
 )
+_MEASUREMENT_ROUTE_ZH = r'(?:实测|直接\s*测量)(?:\s*(?:关联|引用))?'
+_CONTEXT_ROUTE_ZH = rf'{_CONTEXT_TERM_ZH}\s*(?:关联|联系)'
+_RELATION_JOIN_ZH = r'\s*(?:或(?:者)?|与|和|及|、)\s*'
+_COORDINATED_ROUTES_ZH = (
+    rf'(?:{_MEASUREMENT_ROUTE_ZH}{_RELATION_JOIN_ZH}{_CONTEXT_ROUTE_ZH}|'
+    rf'{_CONTEXT_ROUTE_ZH}{_RELATION_JOIN_ZH}{_MEASUREMENT_ROUTE_ZH})'
+)
 _BOTH_ASSOCIATION_KINDS = (
     rf'\bcount(?:ing)?\s+both\s+(?:{_MEASUREMENT_RELATION}\s+and\s+{_CONTEXT_TERM}|'
     rf'{_CONTEXT_TERM}\s+and\s+{_MEASUREMENT_RELATION})\b'
@@ -73,9 +80,10 @@ _RELATION_LABELS = re.compile(
     rf'(?:标明|标注|标清|注明|区分|说明)\s*(?:每(?:一)?(?:项|个(?:实验)?)\s*)?(?:'
     rf'是否\s*(?:为|属于)?\s*(?:直接(?:测量关联|关联|涉及)|{_CONTEXT_TERM_ZH}(?:关联)?)|'
     rf'(?:是)?(?:直接(?:关联)?\s*(?:还是|或)\s*{_CONTEXT_TERM_ZH}(?:关联)?|'
-    rf'{_CONTEXT_TERM_ZH}(?:关联)?\s*(?:还是|或)\s*直接(?:关联)?))|'
-    r'(?:表头|列名)\s*(?:写[成为]|设[成为]|用|叫|[:：])\s*'
-    rf'(?:直接\s*涉及|{_CONTEXT_LOOKUP_ZH}|{_INCLUSIVE_RELATIONS_ZH})|'
+    rf'{_CONTEXT_TERM_ZH}(?:关联)?\s*(?:还是|或)\s*直接(?:关联)?)|{_COORDINATED_ROUTES_ZH})|'
+    r'(?:表头|列名)\s*(?:写(?:成|为)?|设(?:成|为)?|用|叫|为|是|[:：])\s*'
+    rf'(?:直接\s*涉及|{_CONTEXT_LOOKUP_ZH}|{_INCLUSIVE_RELATIONS_ZH}|{_COORDINATED_ROUTES_ZH})|'
+    rf'{_COORDINATED_ROUTES_ZH}\s*(?:作为?|用作)\s*(?:表头|列名)|'
     rf'\b(?:(?:label|mark|flag|highlight)\s+(?:the\s+)?|'
     rf'(?:column|header|heading)\s+(?:named|labelled|labeled|called|titled|as|to)\s+){_CONTEXT_LINK_TERM}\b|'
     rf'\b(?:{_CONTEXT_LINK_TERM}|{_THROUGH_CONTEXT})\s+as\s+(?:a|the)\s+'
@@ -96,7 +104,7 @@ _SCOPE_PATH = re.compile(r'action\.relationshipKinds(?:\[[0-9]+\])?')
 _SHARED_RELATION = re.compile(
     rf'\b(?:direct\s+and\s+{_CONTEXT_LINK_KIND}|{_CONTEXT_LINK_KIND}\s+and\s+direct)[-\s]+(?:associat\w*|relation\w*|link\w*)\b|'
     rf'(?:直接\s*[和与及、]\s*{_CONTEXT_TERM_ZH}|{_CONTEXT_TERM_ZH}\s*[和与及、]\s*直接)\s*关联|'
-    rf'{_INCLUSIVE_RELATIONS_ZH}|'
+    rf'{_INCLUSIVE_RELATIONS_ZH}|{_COORDINATED_ROUTES_ZH}|'
     rf'{_BOTH_ASSOCIATION_KINDS}',
     re.I,
 )
@@ -164,7 +172,7 @@ _DIRECT_RECORD_RESTRICTION = re.compile(
     rf'\s+(?:that|which)\s+directly\s+{_DIRECT_RECORD_VERB}\s+part\s*#?\s*(?P<id>[0-9]{{1,20}})'
     r'\s*[,.;]\s*(?:exclude|omit)\s+unrelated\s+(?:measurements?|records?|rows?)\s*[.!?]?\s*', re.I,
 )
-_ONLY = re.compile(r'(?:只|仅|唯)\s*$|\b(?:only|solely)\s*$', re.I)
+_ONLY = re.compile(r'(?:只|仅|唯)\s*(?:要|保留|查(?:询)?|看|列出?|算)?\s*$|\b(?:only|solely)\s*$', re.I)
 _EXCLUDE = re.compile(r'(?:不要|排除|不包括|不看|(?<!有)没有|未曾|未)\s*(?:看|列出|查找|查询)?\s*$|'
                       r'(?:不|勿)\s*$|'
                       r'\b(?:exclude|excluding|omit)\s+(?:(?:all|the)\s+)?experiments?\s+'
@@ -228,21 +236,27 @@ def _requests_whole_experiment_records(question: str) -> bool:
 def association_intent(message: str, *, assumed_part: bool = False) -> AssociationIntent | None:
     question = _association_text(message)
     question = _DISAVOWED_LOOKUP.sub('', question)
-    shared_relations = {_EXCLUDE.search(question[:match.start()]) is None for match in _SHARED_RELATION.finditer(question)}
+    included: list[re.Match[str]] = []
+    excluded_union = False
+    for match in _SHARED_RELATION.finditer(question):
+        if _EXCLUDE.search(question[:match.start()]):
+            excluded_union = True
+        else:
+            included.append(match)
     scope_text = _SHARED_RELATION.sub(lambda match: ' ' * len(match[0]), question)
     direct = list(_DIRECT.finditer(scope_text))
     context = list(_CONTEXT.finditer(scope_text))
     all_experiment_records = _requests_whole_experiment_records(question)
     records = all_experiment_records or requests_record_rows(question)
-    relation_words = direct or context or shared_relations
+    relation_words = direct or context or included or excluded_union
     experiment_list = (_EXPERIMENT_LIST_FOR_PART.search(question)
                        or (_EXPERIMENT.search(question) and (_ASSOCIATION.search(question) or relation_words)))
     if not (assumed_part or _PART.search(question)) or not (experiment_list or records or relation_words):
         return None
 
-    positive = set(_KINDS) if True in shared_relations else set()
+    positive = set()
     excluded = set()
-    exclusive = set()
+    exclusive: dict[str, int] = {}
     for kind, occurrences in zip(_KINDS, (direct, context), strict=True):
         for match in occurrences:
             prefix = question[:match.start()]
@@ -250,12 +264,18 @@ def association_intent(message: str, *, assumed_part: bool = False) -> Associati
                 excluded.add(kind)
             else:
                 positive.add(kind)
-                if _ONLY.search(prefix):
-                    exclusive.add(kind)
+                only = _ONLY.search(prefix)
+                if only and not _EXCLUDE.search(prefix, 0, only.start()):
+                    exclusive[kind] = match.start()
+    # A later explicit restriction may refine a list that started with both routes.
+    narrows_union = (len(exclusive) == 1 and positive == exclusive.keys() and bool(included)
+                     and next(iter(exclusive.values())) > included[-1].end())
+    if included and not narrows_union:
+        positive.update(_KINDS)
     selected = (positive or set(_KINDS)) - excluded
     issue = None
-    if (not selected or positive & excluded or (exclusive and selected != exclusive) or len(exclusive) > 1
-            or (False in shared_relations and len(selected) != 1)):
+    if (not selected or positive & excluded or (exclusive and selected != exclusive.keys()) or len(exclusive) > 1
+            or (excluded_union and len(selected) != 1)):
         issue = 'association_scope'
     elif all_experiment_records or (records and _RECORD_IN_EXPERIMENT_SET.search(question)):
         issue = 'association_context_measurements'

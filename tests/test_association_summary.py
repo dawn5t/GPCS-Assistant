@@ -53,6 +53,44 @@ def scoped_rows(req, state):
         partial=False, hasMore=False, nextCursor=None))
 
 
+def test_choosing_same_name_part_preserves_measured_or_context_scope():
+    target = {'mode': 'name', 'type': 'part', 'value': 'SharedPart'}
+    union = ['direct-records', 'context-records']
+
+    def upstream(req, state):
+        if req.url.path == '/api/part/view' and 'filter' in req.url.params:
+            return httpx.Response(200, json={'items': [{'ID': 57, 'name': 'SharedPart'},
+                                                       {'ID': 58, 'name': 'SharedPart'}]})
+        if req.url.path in ('/api/part/detail/57', '/api/part/detail/58'):
+            return httpx.Response(200, json={'ID': int(req.url.path.rsplit('/', 1)[1]), 'name': 'SharedPart'})
+        return scoped_rows(req, state)
+
+    client, calls, state = fixture(override=upstream, proposals=[
+        {'target': target, 'relationshipKinds': union},
+        {'target': target, 'relationshipKinds': ['context-records']},
+    ])
+    with client:
+        client.get('/assistant/capabilities')
+        first = client.post('/assistant/query', json=dict(requestId='first', scopeKey='fixture',
+            message='列出元件 SharedPart 用实测或背景关联的实验，有重名先让我选。'))
+        assert first.status_code == 200, first.text
+        pending = first.json()
+        assert pending['status'] == 'clarification'
+        assert [item['id'] for item in pending['candidates']] == ['57', '58']
+        assert all(not path.endswith('/experiments') for path, _ in calls)
+        selected = client.post('/assistant/query', json=dict(requestId='apply', scopeKey='fixture', message='选择元件 58',
+            conversationId=pending['conversationId'], selection={'candidateId': pending['candidates'][1]['candidateId']}))
+    assert selected.status_code == 200, selected.text
+    assert [(path, dict(params)['relation']) for path, params in calls if path.endswith('/experiments')] == [
+        ('/api/part/58/experiments', 'all'),
+    ]
+    answer = selected.json()
+    assert answer['appliedQuery']['relationshipKinds'] == union
+    assert [row['experimentId'] for row in answer['partExperiments']['experiments']] == ['1', '3', '5']
+    assert {source['sourceId'] for source in answer['sources']} == {'part:58', 'experiment:1', 'experiment:3', 'experiment:5'}
+    assert state['model_calls'] == 1
+
+
 @pytest.mark.parametrize('message, relation, expected, first_kinds, fixed_kinds', [
     ('哪些实验的测量记录直接引用了元件 58？列出完整的实验编号和来源。',
      'direct', ['1', '5'], ['direct-records', 'context-records'], ['direct-records']),
@@ -109,6 +147,28 @@ def scoped_rows(req, state):
                  'direct', ['1', '5'], ['direct-records'], ['direct-records'], id='part-topic-counts-links'),
     pytest.param('请把元件 58 涉及的实验按编号列一份：直接测量或遗传背景任一关联都算。带名称、关联类型与出处。',
                  'all', ['1', '3', '5'], ['direct-records'], ['direct-records', 'context-records'], id='inclusive-relations'),
+    pytest.param('列出元件 58 经背景关联或者实测引用的实验，给编号和来源。',
+                 'all', ['1', '3', '5'], ['context-records'], ['direct-records', 'context-records'], id='coordinated-routes'),
+    pytest.param('只列元件 58 的直接关联实验，表头写成实测或背景关联。',
+                 'direct', ['1', '5'], ['direct-records'], ['direct-records'], id='coordinated-routes-header'),
+    pytest.param('只列元件 58 的背景关联实验，把实测或背景关联作为列名。',
+                 'context', ['3'], ['direct-records', 'context-records'], ['context-records'],
+                 id='coordinated-routes-preposed-header'),
+    pytest.param('只列元件 58 的背景关联实验，表头为实测或背景关联。',
+                 'context', ['3'], ['direct-records', 'context-records'], ['context-records'],
+                 id='coordinated-routes-header-value'),
+    pytest.param('列出元件 58 用实测或背景关联的实验，这次只要背景关联的实验。',
+                 'context', ['3'], ['direct-records', 'context-records'], ['context-records'],
+                 id='coordinated-routes-with-restriction'),
+    pytest.param('列出元件 58 用实测或背景关联的实验，这次只查背景关联的实验。',
+                 'context', ['3'], ['direct-records', 'context-records'], ['context-records'],
+                 id='coordinated-routes-with-lookup-restriction'),
+    pytest.param('列出元件 58 用实测或背景关联的实验，不要只保留背景关联。',
+                 'all', ['1', '3', '5'], ['context-records'], ['direct-records', 'context-records'],
+                 id='coordinated-routes-negated-restriction'),
+    pytest.param('List experiments with both direct and context associations for part 58, not only context associations.',
+                 'all', ['1', '3', '5'], ['context-records'], ['direct-records', 'context-records'],
+                 id='not-only-one-route'),
     pytest.param('帮我确认元件 58 有没有只从遗传背景查得到的关联实验。以背景关系查询，给编号和出处。',
                  'context', ['3'], ['context-records'], ['context-records'], id='background-as-search-route'),
     pytest.param('列出元件 58 的所有关联实验，表头写成以背景关系查询。',
