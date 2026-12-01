@@ -34,16 +34,20 @@ _DIRECT = re.compile(
     r'\bdirectly\s+(?:cites?|names?|mentions?|uses?)\s+(?:(?:this|that|the)\s+)?(?:parts?|it)\b'
     r'(?!\s+(?:names?|titles?|IDs?|numbers?|labels?)\b)', re.I,
 )
-_CONTEXT_MATCHES = r'(?:genetic|biological)[-\s]+context[-\s]+matches'
+_CONTEXT_LINK_TERM = (
+    r'(?:(?:genetic|biological)[-\s]+context[-\s]+matches|'
+    r'(?:(?:genetic|biological)[-\s]+)?context[-\s]+only\s+(?:links?|associations?|matches?|relationships?))'
+)
 _CONTEXT = re.compile(
     r'(?:(?:经(?:由|过)?|通过|由)\s*)?(?:遗传|生物)?背景\s*(?:关联|联系)|(?:背景|间接)(?=的(?:[，。！？、,!?\s]|$))|\b(?:contextual|indirect)\s+ones?\b|'
     r'\b(?:via|through)\s+(?:(?:a|the)\s+)?'
     r'(?:(?:(?:genetic|biological)\s+)?contexts?|(?:genetic|biological)\s+backgrounds?)\b|'
     r'\b(?:context[-\s]+(?:records?|associat\w*|relat\w*|measurements?)|'
-    rf'{_CONTEXT_MATCHES}|'
+    rf'{_CONTEXT_LINK_TERM}|'
     r'contextually\s+(?:associated|related))\b', re.I,
 )
 _CONTEXT_TERM = r'(?:(?:genetic|biological)[-\s]+)?context(?:ual)?'
+_CONTEXT_LINK_KIND = rf'{_CONTEXT_TERM}(?:[-\s]+only)?'
 _CONTEXT_TERM_ZH = r'(?:(?:经|通过)\s*)?(?:遗传|生物)?背景'
 _MEASUREMENT_RELATION = r'measurement(?:[-\s]+(?:records?|associations?|links?))?'
 _BOTH_ASSOCIATION_KINDS = (
@@ -57,8 +61,8 @@ _RELATION_LABELS = re.compile(
     rf'{_CONTEXT_TERM_ZH}(?:关联)?\s*(?:还是|或)\s*直接(?:关联)?))|'
     r'(?:表头|列名)\s*(?:写[成为]|设[成为]|用|叫)\s*直接\s*涉及|'
     rf'\b(?:(?:label|mark|flag|highlight)\s+(?:the\s+)?|'
-    rf'(?:column|header|heading)\s+(?:named|labelled|labeled|called|titled|as|to)\s+){_CONTEXT_MATCHES}\b|'
-    rf'\b{_CONTEXT_MATCHES}\s+as\s+(?:a|the)\s+(?:column|header|heading)\b|'
+    rf'(?:column|header|heading)\s+(?:named|labelled|labeled|called|titled|as|to)\s+){_CONTEXT_LINK_TERM}\b|'
+    rf'\b{_CONTEXT_LINK_TERM}\s+as\s+(?:a|the)\s+(?:(?:column|table)\s+)?(?:column|header|heading)\b|'
     r'\b(?:indicat(?:e|ing)|show(?:ing)?|label(?:ing|ling)?|mark(?:ing)?|tell\s+me)\s+whether\s+'
     r'(?:(?!\b(?:and|but)\s+(?:only|exclude|keep|include|restrict|limit|return|list)\b)[^,.?!;\r\n])+',
     re.I,
@@ -73,7 +77,7 @@ _SCOPE_TERMS = re.compile(
 )
 _SCOPE_PATH = re.compile(r'action\.relationshipKinds(?:\[[0-9]+\])?')
 _SHARED_RELATION = re.compile(
-    rf'\b(?:direct\s+and\s+{_CONTEXT_TERM}|{_CONTEXT_TERM}\s+and\s+direct)[-\s]+(?:associat\w*|relation\w*|link\w*)\b|'
+    rf'\b(?:direct\s+and\s+{_CONTEXT_LINK_KIND}|{_CONTEXT_LINK_KIND}\s+and\s+direct)[-\s]+(?:associat\w*|relation\w*|link\w*)\b|'
     rf'(?:直接\s*[和与及、]\s*{_CONTEXT_TERM_ZH}|{_CONTEXT_TERM_ZH}\s*[和与及、]\s*直接)\s*关联|'
     rf'{_BOTH_ASSOCIATION_KINDS}',
     re.I,
@@ -138,6 +142,8 @@ _DIRECT_RECORD_RESTRICTION = re.compile(
 )
 _ONLY = re.compile(r'(?:只|仅|唯)\s*$|\b(?:only|solely)\s*$', re.I)
 _EXCLUDE = re.compile(r'(?:不要|排除|不包括|不看|(?<!有)没有|未曾|未)\s*(?:看|列出|查找|查询)?\s*$|'
+                      r'\b(?:exclude|excluding|omit)\s+(?:(?:all|the)\s+)?experiments?\s+'
+                      r'(?:with|having)\s+(?:(?:a|the)\s+)?$|'
                       r"\b(?:exclude|excluding|without|not|(?:don|doesn|didn)['’]t)\s*$", re.I)
 _DISAVOWED_LOOKUP = re.compile(r'(?:不(?:是|用|需要)查|无需查|不查)[^。？！；\r\n]*')
 _SENTENCE = re.compile(r'[^。？！?!；;\r\n]+')
