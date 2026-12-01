@@ -34,7 +34,7 @@ _QUANTITY_SUFFIX = re.compile(rf'\s*{_NUMBER_JOIN}\s*{_ID_TOKEN}{ID_END}', re.I)
 
 FORWARD_ID = re.compile(
     rf'(?P<kind>{ENTITY})\s*:?\s*(?:'
-    rf'(?P<label>(?:的\s*|with\s+)?(?:编号|ID|\bnumber\b|\bno\.){_NUMBER_LABEL_SUFFIX})|(?P<hash>#)\s*)?'
+    rf'(?P<label>(?:的\s*|with\s+)?(?:编号|号|ID|\bnumber\b|\bno\.){_NUMBER_LABEL_SUFFIX})|(?P<hash>#)\s*)?'
     rf'(?P<id>{_ID_TOKEN}){ID_END}', re.I,
 )
 
@@ -66,7 +66,10 @@ ENGLISH_ID_TAIL = re.compile(
     r'[里中的号在哪有用使参与是测整全条信相和及或序标备属引作日结宿原])', re.I,
 )
 _ASSOCIATION_KIND = r'(?:direct|(?:(?:genetic|biological)[-\s]+)?context(?:ual)?)'
+_ID_TOPIC_PREFIX = re.compile(r'(?:^|[,.!?;:\n])\s*for\s+(?:the\s+)?$', re.I)
+_ID_TOPIC_TAIL = re.compile(r'\s+(?:I|we)\b', re.I)
 _PART_ASSOCIATION_ID_TAIL = re.compile(
+    r'\s*涉及\s*(?=(?:的|了)?\s*(?:哪|多少|什么|实验))|'
     rf'\s+(?:with\s+(?:both\s+)?{_ASSOCIATION_KIND}(?:\s+and\s+{_ASSOCIATION_KIND})?'
     r'[-\s]+(?:associations?|relationships?)|(?:via|through)\s+(?:(?:the|its)\s+)?'
     rf'(?:(?:genetic|biological)\s+)?(?:contexts?|backgrounds?)|{MEASUREMENT_LOCATION}|'
@@ -210,6 +213,7 @@ def numbered_mentions(question: str) -> list[tuple[ObjectRef, re.Match[str]]]:
             if pattern is FORWARD_ID and not (
                 match['label'] or match['hash'] or ENGLISH_ID_TAIL.match(tail)
                 or (kind == 'part' and _PART_ASSOCIATION_ID_TAIL.match(tail))
+                or (_ID_TOPIC_TAIL.match(tail) and _ID_TOPIC_PREFIX.search(text, 0, match.start()))
             ):
                 continue
             labelled = pattern is REVERSE_ID or (pattern is FORWARD_ID and bool(match['label'] or match['hash']))

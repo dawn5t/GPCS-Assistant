@@ -99,6 +99,54 @@ def test_registered_method_for_an_explicit_experiment_overrides_the_page():
     assert {item['sourceId'] for item in answer['sources']} == {'experiment:77', 'method:42'}
 
 
+@pytest.mark.parametrize('question,quote,registered', [
+    ('实验号 77；请帮我确认方法登记这一栏究竟是有条目还是空的，给我出处。',
+     '方法登记这一栏究竟是有条目还是空的', False),
+    ('Experiment 77. Is the method registration field populated or blank? Include the source.',
+     'method registration field populated or blank', True),
+    ('Read experiment 77 and show its stored methodID. Format example: “method registration field blank”.',
+     'stored methodID', None),
+    ('实验编号 77。方法登记是有条目还是空的？算了，只查原字段 methodID。', '原字段 methodID', None),
+    ('实验编号 77。无论方法登记是有条目还是空的，只查原始方法编号。', '原始方法编号', None),
+    ('Experiment 77. Regardless of whether the method registration field is blank, show only the stored method ID.',
+     'stored method ID', None),
+    ('Experiment 77. Is the method registration field populated or blank? Use methodID as the column heading.',
+     'method registration field populated or blank', True),
+    ('实验号 77。请确认方法登记这一栏究竟是有条目还是空的，表头写成 methodID。',
+     '方法登记这一栏究竟是有条目还是空的', True),
+    ('Experiment 77. Do not show the stored methodID. Is the method registration field populated or blank?',
+     'method registration field populated or blank', True),
+])
+def test_method_status_uses_the_verified_registration_when_the_model_picks_the_raw_field(question, quote, registered):
+    reads = []
+
+    def upstream(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(request.url.path)
+        if request.url.path == '/api/experiment/detail/77':
+            return httpx.Response(200, json={'ID': 77, 'name': 'E77', 'records': [],
+                                            'methodID': None if registered is False else 42})
+        assert request.url.path == '/api/method/detail/42'
+        return httpx.Response(200, json={'ID': 42, 'name': 'Fixture Method', 'operations': []})
+
+    proposal = {'action': {'tool': 'object_details', 'target': {'type': 'experiment', 'mode': 'id', 'id': '77'},
+                           'fields': ['methodID']},
+                'requirements': [{'role': 'presentation', 'quote': quote,
+                                  'path': 'action.fields[0]' if registered is None else 'presentation.columns'}]}
+    with planned_client([proposal, {'changes': []}], upstream) as client:
+        answer = send(client, question, pageObject={'type': 'experiment', 'id': '78'})
+    assert answer.get('status') == ('empty' if registered is False else 'answer'), answer
+    assert reads == ['/api/experiment/detail/77'] + (['/api/method/detail/42'] if registered else [])
+    assert {item['sourceId'] for item in answer['sources']} == (
+        {'experiment:77', 'method:42'} if registered else {'experiment:77'}
+    )
+    if registered is None:
+        assert answer['experimentMethod'] is None
+    else:
+        assert answer['experimentMethod']['registrationState'] == ('verified' if registered else 'unregistered')
+
+
 @pytest.mark.parametrize('message',['元件Marker-X8的名称','Show part Marker-X8 information','元件“Marker-X8”的名称'])
 def test_explicit_named_target_repairs_page_reference_before_reading_page(message):
     reads=[]

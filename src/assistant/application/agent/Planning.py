@@ -108,6 +108,14 @@ _EXPERIMENT_REGISTRATION = re.compile(
 _SKIPPED_REGISTRATION = re.compile(r'不(?:要|必|用|查|需要)|无需|忽略|\b(?:do not|don\x27t|ignore|skip)\b', re.I)
 _METHOD_STEPS = re.compile(r'步骤|操作流程|操作过程|\b(?:steps?|procedure|operations?)\b', re.I)
 _METHOD_SUBJECT = re.compile(r'方法|\b(?:methods?|protocols?)\b', re.I)
+_REGISTRATION_STATE = re.compile(
+    r'(?:方法登记|登记(?:的)?方法)[^，。；！？]{0,28}(?:有(?:无)?条目|空(?:的|白)?|缺失)|'
+    r'\bmethod[-\s]+registration(?:\s+(?:field|entry))?\s+(?:is\s+)?(?:populated|blank|empty|missing|present)\b', re.I,
+)
+_REGISTRATION_DISPLAY = re.compile(r'列名|表头|标题|用作|当作|\b(?:header|heading|caption|column\s+title)\b', re.I)
+_RAW_METHOD_ID = re.compile(
+    r'(?:(?:原始|原有|已保存的)\s*方法\s*(?:编号|ID)|\bmethodID\b|\b(?:raw|stored|saved)\s+method\s+ID\b)', re.I,
+)
 _METHOD_DISPLAY = re.compile(
     r'^\s*(?:请\s*)?(?:表头|列名|(?:把|将).{0,30}(?:叫做|标作|作为)(?:表头|列名)|'
     r'(?:(?:please\s+)?(?:name|label|call)\s+)?(?:the\s+)?(?:column|header|heading)\b)', re.I)
@@ -137,6 +145,31 @@ def _method_evidence_content(question: str) -> Literal['registration', 'steps'] 
     if any(_METHOD_SUBJECT.search(clause) for clause in clauses):
         return 'registration'
     return None
+
+
+def _bind_registration_state(proposal: QueryPlan, question: str) -> None:
+    """Use verified method registration for a status question planned as a raw field lookup."""
+    action = proposal.action
+    if not (isinstance(action, ObjectAction) and action.tool == 'object_details'
+            and action.target.type == 'experiment' and action.fields == ['methodID']):
+        return
+    wording = QUOTED_NAME.sub(' ', without_format_examples(question))
+    clauses = [clause for clause in re.split(r'[，,。；;？！?!\n]|\.(?=\s|$)', wording) if not (
+        _SKIPPED_REGISTRATION.search(clause) or _REGISTRATION_DISPLAY.search(clause) or _METHOD_DISPLAY.match(clause)
+    )]
+    if any(_RAW_METHOD_ID.search(clause) for clause in clauses) or not any(
+        _REGISTRATION_STATE.search(clause) for clause in clauses
+    ):
+        return
+
+    action.tool = 'experiment_method'
+    action.fields = []
+    action.content = 'registration'
+    for item in proposal.requirements:
+        if (item.path in ('action.fields', 'action.fields[0]')
+                or (item.path == 'presentation.columns' and item.role == 'presentation'
+                    and _REGISTRATION_STATE.search(item.quote))):
+            item.role, item.path = 'target', 'action.content'
 
 
 def _require_method_selection(proposal: QueryPlan, question: str) -> None:
@@ -565,6 +598,7 @@ async def _propose(model, message, current, previous=None, *, language=None,
             if question != message and question.endswith('\n' + message):
                 sources['context'] = question[:-len(message)-1]
             _require_method_selection(proposal, question)
+            _bind_registration_state(proposal, question)
             action = proposal.action
             misplaced_field = None
             if proposal.continuation == 'revision' and base is last and isinstance(prior, SearchAction):
