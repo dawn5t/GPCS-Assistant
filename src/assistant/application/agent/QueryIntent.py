@@ -399,7 +399,7 @@ _RECORD_EDIT = re.compile(
 )
 _SAME_RECORD_PARENT = re.compile(
     r'\s*(?:在(?:同一|同个|刚才的)实验(?:里|中)?|'
-    r'(?:in|from|of)\s+(?:(?:the|that|this)\s+)?same\s+experiment)\s*', re.I,
+    r'(?:in|from|of)\s+(?:(?:the|that|this)\s+)?same\s+experiment(?:\s+instead)?)\s*', re.I,
 )
 _ADDITIONAL_RECORD = re.compile(
     r'(?:(?:and|plus|along\s+with)\s+|(?:及|以及|还有|和)\s*)?'

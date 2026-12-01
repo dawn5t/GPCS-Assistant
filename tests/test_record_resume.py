@@ -62,6 +62,8 @@ def test_record_evidence_repair_keeps_the_valid_identity_and_display(repair, exp
 @pytest.mark.parametrize('instruction,replacement,expected,parent_phrase', [
     ('Use Y_9', 'Y_9', True, 'in the same experiment'),
     ('Use Y_9', 'Y_9', True, 'in that same experiment'),
+    ('Use Y_9', 'Y_9', True, 'in the same experiment instead'),
+    ('Use Y_9', 'Y_9', False, 'in the same experiment instead of experiment 743'),
     ('Use Y_9', 'Y', False, 'in the same experiment'),
     ("Do not use Y_9", 'Y_9', False, 'in the same experiment'),
     ('Use Y_9 or Z_4', 'Y_9', False, 'in the same experiment'),

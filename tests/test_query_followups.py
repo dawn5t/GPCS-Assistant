@@ -369,19 +369,29 @@ def test_short_clarification_continues_the_pending_part_and_not_the_previous_one
     ('Keep the experiments whose records directly cite it.', None, False, 'direct'),
     ('Keep just experiments that list it under their own components.', 'list it under their own components', False, 'direct'),
     ('Keep just experiments that list it under their own components.', 'list it under their own components', True, None),
+    ('Restrict that list to genetic-context matches. Leave the requested output alone.',
+     'genetic-context matches', False, 'context'),
 ])
 def test_association_revision_applies_grounded_scope_and_never_widens_it(followup, evidence, widen_in_repair, relation):
     retrieved = []
 
     def upstream(request):
         if request.url.path.endswith('/experiments'):
-            retrieved.append(request.url.params['relation'])
+            scope = request.url.params['relation']
+            retrieved.append(scope)
+            if scope == 'context':
+                return httpx.Response(200, json=dict(partId=58, generation='g1', items=[], total=0,
+                    counts=dict(directExperiments=0, contextExperiments=0, allExperiments=0),
+                    partial=False, hasMore=False, nextCursor=None))
         return part_and_experiment(request)
 
     initial = 'List experiments that used part 58.'
+    kinds = ['context-records'] if relation == 'context' else ['direct-records']
+    target = ({'mode': 'id', 'type': 'part', 'id': '58'} if relation == 'context'
+              else {'mode': 'reference', 'type': 'part', 'reference': 'previous'})
     revision = {'continuation': 'revision', 'action': {
-        'tool': 'part_experiments', 'target': {'mode': 'reference', 'type': 'part', 'reference': 'previous'},
-        'relationshipKinds': ['direct-records'],
+        'tool': 'part_experiments', 'target': target,
+        'relationshipKinds': kinds,
     }}
     if evidence:
         revision['requirements'] = [{'quote': evidence, 'role': 'filter', 'path': 'action.relationshipKinds'}]
@@ -389,6 +399,10 @@ def test_association_revision_applies_grounded_scope_and_never_widens_it(followu
         **revision['action'], 'relationshipKinds': ['direct-records', 'context-records'],
     }}
     repair = broadened if widen_in_repair else revision
+    if relation == 'context':
+        repair = {'changes': [], 'evidence': [
+            {'quote': 'unverified scope', 'role': 'filter', 'path': 'action.relationshipKinds', 'source': 'current'},
+        ]}
     with scenario_client({initial: part_plan('58'), followup: [revision, repair]}, upstream) as client:
         client.get('/assistant/capabilities')
         first = ask(client, 'first', initial)
@@ -398,8 +412,8 @@ def test_association_revision_applies_grounded_scope_and_never_widens_it(followu
             expect_plan_unverified(client, 'revise', followup, first)
     assert first['status'] == 'answer'
     if relation:
-        assert answer['status'] == 'answer'
-        assert answer['appliedQuery']['relationshipKinds'] == ['direct-records']
+        assert answer['status'] == ('empty' if relation == 'context' else 'answer')
+        assert answer['appliedQuery']['relationshipKinds'] == kinds
         assert retrieved == ['all', relation]
     else:
         assert retrieved == ['all']

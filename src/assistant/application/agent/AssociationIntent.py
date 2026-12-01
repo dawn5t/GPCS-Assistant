@@ -34,11 +34,13 @@ _DIRECT = re.compile(
     r'\bdirectly\s+(?:cites?|names?|mentions?|uses?)\s+(?:(?:this|that|the)\s+)?(?:parts?|it)\b'
     r'(?!\s+(?:names?|titles?|IDs?|numbers?|labels?)\b)', re.I,
 )
+_CONTEXT_MATCHES = r'(?:genetic|biological)[-\s]+context[-\s]+matches'
 _CONTEXT = re.compile(
     r'(?:(?:经(?:由|过)?|通过|由)\s*)?(?:遗传|生物)?背景\s*(?:关联|联系)|(?:背景|间接)(?=的(?:[，。！？、,!?\s]|$))|\b(?:contextual|indirect)\s+ones?\b|'
     r'\b(?:via|through)\s+(?:(?:a|the)\s+)?'
     r'(?:(?:(?:genetic|biological)\s+)?contexts?|(?:genetic|biological)\s+backgrounds?)\b|'
     r'\b(?:context[-\s]+(?:records?|associat\w*|relat\w*|measurements?)|'
+    rf'{_CONTEXT_MATCHES}|'
     r'contextually\s+(?:associated|related))\b', re.I,
 )
 _CONTEXT_TERM = r'(?:(?:genetic|biological)[-\s]+)?context(?:ual)?'
@@ -54,6 +56,9 @@ _RELATION_LABELS = re.compile(
     rf'(?:是)?(?:直接(?:关联)?\s*(?:还是|或)\s*{_CONTEXT_TERM_ZH}(?:关联)?|'
     rf'{_CONTEXT_TERM_ZH}(?:关联)?\s*(?:还是|或)\s*直接(?:关联)?))|'
     r'(?:表头|列名)\s*(?:写[成为]|设[成为]|用|叫)\s*直接\s*涉及|'
+    rf'\b(?:(?:label|mark|flag|highlight)\s+(?:the\s+)?|'
+    rf'(?:column|header|heading)\s+(?:named|labelled|labeled|called|titled|as|to)\s+){_CONTEXT_MATCHES}\b|'
+    rf'\b{_CONTEXT_MATCHES}\s+as\s+(?:a|the)\s+(?:column|header|heading)\b|'
     r'\b(?:indicat(?:e|ing)|show(?:ing)?|label(?:ing|ling)?|mark(?:ing)?|tell\s+me)\s+whether\s+'
     r'(?:(?!\b(?:and|but)\s+(?:only|exclude|keep|include|restrict|limit|return|list)\b)[^,.?!;\r\n])+',
     re.I,
