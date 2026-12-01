@@ -13,6 +13,7 @@ from assistant.contracts.Upload import (
     CsvFileFormat, ExperimentData, MetadataEntry, MetadataRequirement, MetadataValue,
     PositiveID, RegistrationSpec, TargetObject, UploadProfile,
 )
+from assistant.infrastructure.Registration import REGISTRATION_REJECTION_STATUSES, RegistrationID, RegistrationResponse
 
 
 ModelType = TypeVar('ModelType')
@@ -64,9 +65,8 @@ class Detail(ExperimentData):
     ID: PositiveID
 
 
-class Registration(BaseModel):
-    model_config = ConfigDict(strict=True)
-    experimentID: PositiveID
+class Registration(RegistrationResponse):
+    experimentID: RegistrationID
 
 
 class ExperimentClient:
@@ -82,7 +82,7 @@ class ExperimentClient:
                 if response.status_code != 200:
                     raise UploadUpstreamError(
                         f'GPCS {path} returned HTTP {response.status_code}.',
-                        rejected=method == 'POST' and response.status_code in (400, 401, 422),
+                        rejected=method == 'POST' and response.status_code in REGISTRATION_REJECTION_STATUSES,
                         status_code=response.status_code,
                     )
                 payload = bytearray()
@@ -218,6 +218,9 @@ class ExperimentClient:
         receipt = await self._request('experiment/register', Registration, method='POST',
                                       data={'data': json.dumps(payload)},
                                       files={'files': ('experiment.csv', csv, 'text/csv')})
+        if receipt.experimentID == 0:
+            raise UploadUpstreamError(receipt.rejection_message('The target refused experiment registration.'),
+                                      rejected=True)
         return receipt.experimentID
 
     async def detail(self, experiment_id: int) -> ExperimentData:

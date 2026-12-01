@@ -1,9 +1,9 @@
 """GPCS Context GenBank registration and constrained readback."""
 
-from typing import Annotated, TypeVar
+from typing import TypeVar
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
 from assistant.contracts.Context import (
     GENBANK_SUFFIXES, ContextDetail, ContextFields, ContextInput, ContextMetadataEntry, ContextReadback,
@@ -11,6 +11,7 @@ from assistant.contracts.Context import (
 )
 from assistant.contracts.Upload import MetadataRequirement
 from assistant.infrastructure.ExperimentClient import CatalogPage
+from assistant.infrastructure.Registration import REGISTRATION_REJECTION_STATUSES, RegistrationID, RegistrationResponse
 
 
 Value = TypeVar('Value')
@@ -38,8 +39,8 @@ class FileSpecs(BaseModel):
     fileFormats: list[FileFormat]
 
 
-class Registration(BaseModel):
-    contextID: Annotated[int, Field(strict=True, ge=0)]
+class Registration(RegistrationResponse):
+    contextID: RegistrationID
 
 
 class ContextClient:
@@ -59,8 +60,9 @@ class ContextClient:
                      'files': (filename, content, 'application/octet-stream')}
         try:
             async with self.http.stream(method, path, params=params, files=files) as response:
-                if upload is not None and response.status_code in (401, 403):
-                    raise ContextTargetError('context_rejected', 'The target denied context registration.', rejected=True)
+                if upload is not None and response.status_code in REGISTRATION_REJECTION_STATUSES:
+                    raise ContextTargetError('context_rejected', f'GPCS {path} returned HTTP {response.status_code}.',
+                                             rejected=True)
                 if response.status_code != 200:
                     raise ContextTargetError('target_http_error', f'GPCS {path} returned HTTP {response.status_code}.')
                 payload = bytearray()
@@ -134,8 +136,8 @@ class ContextClient:
     async def register(self, formal: ContextInput, filename: str, content: bytes) -> int:
         reply = await self._request('context/register', TypeAdapter(Registration), upload=(formal, filename, content))
         if reply.contextID == 0:
-            raise ContextTargetError('context_rejected', 'The target refused GenBank context registration (contextID 0).',
-                                     rejected=True)
+            reason = reply.rejection_message('The target refused GenBank context registration.')
+            raise ContextTargetError('context_rejected', reason, rejected=True)
         return reply.contextID
 
     async def detail(self, identity: int) -> ContextReadback:

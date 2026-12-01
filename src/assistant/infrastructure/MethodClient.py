@@ -1,13 +1,14 @@
 """Translate the target Method INPUT protocol and bound its catalog reads."""
 
-from typing import Annotated, TypeVar
+from typing import TypeVar
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
 from assistant.contracts.Method import FrozenMethod, MethodDetail, MethodFields, MethodInput, MethodMetadataEntry
 from assistant.contracts.Upload import MetadataRequirement
 from assistant.infrastructure.ExperimentClient import CatalogPage
+from assistant.infrastructure.Registration import REGISTRATION_REJECTION_STATUSES, RegistrationID, RegistrationResponse
 
 
 ResponseValue = TypeVar('ResponseValue')
@@ -37,8 +38,8 @@ class FileSpecs(BaseModel):
     fileFormats: list[FileFormat]
 
 
-class Registration(BaseModel):
-    methodID: Annotated[int, Field(strict=True, ge=0)]
+class Registration(RegistrationResponse):
+    methodID: RegistrationID
 
 
 class MethodClient:
@@ -56,8 +57,8 @@ class MethodClient:
         files = None if registration is None else {'data': (None, registration.model_dump_json())}
         try:
             async with self.http.stream(method, path, params=params, files=files) as response:
-                if registration is not None and response.status_code in (401, 403):
-                    raise MethodRejected('The target denied method registration.')
+                if registration is not None and response.status_code in REGISTRATION_REJECTION_STATUSES:
+                    raise MethodRejected(f'GPCS {path} returned HTTP {response.status_code}.')
                 if response.status_code != 200:
                     raise MethodTargetError('target_http_error', f'GPCS {path} returned HTTP {response.status_code}.')
                 payload = bytearray()
@@ -133,7 +134,7 @@ class MethodClient:
     async def register(self, formal: MethodInput) -> int:
         result = await self._request('method/register', TypeAdapter(Registration), registration=formal)
         if result.methodID == 0:
-            raise MethodRejected('The target refused Method INPUT (methodID 0).')
+            raise MethodRejected(result.rejection_message('The target refused Method INPUT (methodID 0).'))
         return result.methodID
 
     async def detail(self, identity: int) -> MethodDetail:

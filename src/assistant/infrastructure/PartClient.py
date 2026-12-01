@@ -1,10 +1,10 @@
 """The fixed-target GenBank Part protocol and exact original download check."""
 
 import hashlib
-from typing import Annotated, TypeVar
+from typing import TypeVar
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
 from assistant.contracts.Part import (
     FILE_SUFFIXES, FrozenPart, PartDetail, PartFields, PartInput, PartMetadataEntry,
@@ -12,6 +12,7 @@ from assistant.contracts.Part import (
 )
 from assistant.contracts.Upload import MetadataRequirement
 from assistant.infrastructure.ExperimentClient import CatalogPage
+from assistant.infrastructure.Registration import REGISTRATION_REJECTION_STATUSES, RegistrationID, RegistrationResponse
 
 
 Value = TypeVar('Value')
@@ -42,8 +43,8 @@ class FileSpecs(BaseModel):
     fileFormats: list[FileFormat]
 
 
-class Registration(BaseModel):
-    partID: Annotated[int, Field(strict=True, ge=0)]
+class Registration(RegistrationResponse):
+    partID: RegistrationID
 
 
 class Originals(BaseModel):
@@ -68,8 +69,9 @@ class PartClient:
             files = {'data': (None, formal.model_dump_json()), 'files': (filename, source, 'application/octet-stream')}
         try:
             async with self.http.stream(method, path, params=params, files=files) as response:
-                if upload and response.status_code in (401, 403):
-                    raise PartTargetError('part_rejected', 'The target denied part registration.', rejected=True)
+                if upload and response.status_code in REGISTRATION_REJECTION_STATUSES:
+                    raise PartTargetError('part_rejected', f'GPCS {path} returned HTTP {response.status_code}.',
+                                          rejected=True)
                 if response.status_code != 200:
                     raise PartTargetError('target_http_error', f'GPCS {path} returned HTTP {response.status_code}.')
                 payload = bytearray()
@@ -156,8 +158,8 @@ class PartClient:
     async def register(self, formal: PartInput, filename: str, source: bytes) -> int:
         response = await self._json('part/register', TypeAdapter(Registration), upload=(formal, filename, source))
         if response.partID == 0:
-            raise PartTargetError('part_rejected', 'The target refused GenBank part registration (partID 0).',
-                                  rejected=True)
+            reason = response.rejection_message('The target refused GenBank part registration.')
+            raise PartTargetError('part_rejected', reason, rejected=True)
         return response.partID
 
     async def readback(self, identity: int, source: PartSource, content: bytes) -> PartReadback:

@@ -42,6 +42,7 @@ class Target:
         self.method_names = {2: 'Method', 12: 'Replacement method'}
         self.method_mandatory = True
         self.registration_metadata = None
+        self.registration_response = None
         self.read_paths = []
 
     def respond(self, request):
@@ -80,6 +81,8 @@ class Target:
             raw_metadata = request.content.split(b'name="data"\r\n\r\n', 1)[1].split(b'\r\n', 1)[0]
             self.registration_metadata = {entry['ID']: entry['value'] for entry in json.loads(raw_metadata)['metadata']}
             self.on_register()
+            if self.registration_response is not None:
+                return self.registration_response
             self.saved = True
             if self.lose_receipt:
                 raise httpx.ReadTimeout('lost', request=request)
@@ -144,6 +147,27 @@ def test_write_scope_and_report_visibility(rig):
         assert '唯一样本 1，测量 2' in report.text
         assert 'http://127.0.0.1:5231/experiment/7' in report.text
         assert target.posts == 1
+
+
+@pytest.mark.parametrize(('status', 'body', 'expected', 'reason'), [
+    (200, {'experimentID': 0, 'message': 'missing dataset name'}, 'rejected', 'missing dataset name'),
+    (200, {'experimentID': 0, 'message': 'experiment creation failed: /private/service/file.csv'}, 'rejected',
+     'The target refused experiment registration.'),
+    (403, {}, 'rejected', None),
+    (200, {'experimentID': True}, 'uncertain', None),
+    (503, {}, 'uncertain', None),
+])
+def test_experiment_registration_distinguishes_rejection_from_uncertainty(rig, status, body, expected, reason):
+    config, target = rig
+    target.registration_response = httpx.Response(status, json=body)
+    with open_client(config, target) as client:
+        result = send(client, f'{ROOT}/{uuid4()}').raise_for_status().json()
+        assert result['status'] == expected
+        assert result['experimentId'] is None
+        if reason:
+            report = client.get(result['reportUrl'], headers=AUTH).raise_for_status()
+            assert reason in report.text and '/private/service/file.csv' not in report.text
+        assert not target.saved
 
 
 def test_duplicate_only_writes_once_across_restart(rig):

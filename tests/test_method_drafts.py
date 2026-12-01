@@ -395,7 +395,8 @@ def test_catalog_can_associate_one_equivalent_among_same_name_methods_without_po
 
 
 @pytest.mark.parametrize(('upstream_status', 'response', 'expected'), [
-    (401, None, 'rejected'), (403, None, 'rejected'), (200, {'methodID': 0}, 'rejected'),
+    (400, None, 'rejected'), (401, None, 'rejected'), (403, None, 'rejected'), (422, None, 'rejected'),
+    (200, {'methodID': 0, 'message': 'missing method name'}, 'rejected'),
     (500, None, 'uncertain'), (200, {'methodID': True}, 'uncertain'), (200, {}, 'uncertain'),
 ])
 def test_only_explicit_rejection_releases_the_name(tmp_path, upstream_status, response, expected):
@@ -407,6 +408,8 @@ def test_only_explicit_rejection_releases_the_name(tmp_path, upstream_status, re
         client.post(url, headers=AUTH, json=FIELDS).raise_for_status()
         initial = post(client, url, 'confirm', 1).raise_for_status().json()
         assert initial['receipt']['status'] == expected and initial['receipt']['objectId'] is None
+        if response and 'message' in response:
+            assert initial['issues'][0]['detail'] == response['message']
         reattempt = post(client, url, 'confirm', 1).raise_for_status().json()
         assert reattempt['receipt']['requestId'] == initial['receipt']['requestId']
         if expected == 'uncertain':
