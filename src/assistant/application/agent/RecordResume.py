@@ -172,18 +172,24 @@ _PARENT_NOTE = re.compile(
     r'(?:父|所属)?实验(?:的)?(?:完整\s*)?(?:编号|ID|全称|标题|名称)\s*'
     r'(?:[,，]\s*)?(?:但(?:是)?\s*)?(?:我(?:们)?\s*)?'
     r'(?:(?:还没|尚未|未)\s*(?:抄过来|找到|给出?|提供)|(?:稍后|之后|下一轮)\s*(?:再)?(?:给出?|发给你|提供|补充))|'
+    r'(?:我(?:的)?\s*)?(?:手[上头]|(?:笔记|手记)(?:里|上|中)?)\s*(?:只|仅)(?:有|写|记|抄)(?:有|了)?'
+    r'\s*(?:记录(?:号|编号)|行号)|'
     r'(?:I|we)\s+(?:(?:still\s+)?need\s+to|will)\s+(?:supply|provide|find|look\s+up)\s+'
     r'(?:the|its)\s+(?:(?:parent|owning)\s+)?experiment\s+(?:ID|name|title)(?:\s+later)?|'
     r'(?:I|we)\s+(?:can|will)\s+(?:supply|provide|specify)\s+(?:the|its)\s+'
     r'(?:(?:parent|owning)\s+)?experiment(?:\s+(?:ID|name|title))?\s+(?:later|next|afterwards)|'
     r'(?:I|we)\s+know\s+which\s+experiment\s+to\s+(?:fill\s+in|specify|provide)'
-    r'(?:\s+if\s+(?:the\s+)?record\s+(?:ID|number)\s+alone\s+is\s+(?:not\s+enough|insufficient))?',
+    r'(?:\s+if\s+(?:the\s+)?record\s+(?:ID|number)\s+alone\s+is\s+(?:not\s+enough|insufficient))?|'
+    r'(?:(?:the|its)\s+)?(?:(?:parent|owning)\s+)?experiment(?:[’\x27]s)?\s+(?:name|title)\s+is\s+'
+    r'(?:(?:written|listed|recorded)\s+)?on\s+(?:another|a\s+different)\s+page\s+'
+    r'(?:of|in)\s+(?:(?:my|our|the)\s+)?(?:notes|notebook|workbook)',
     re.I,
 )
 _RECORD_TASK_SENTENCE = re.compile(r'[。；;！？!?\n]|\.(?=\s|$)')
 _RECORD_TASK_CLAUSE = re.compile(r'[,，]|\band\s+(?=(?:also\s+)?(?:give|list|check|look\s+up|read)\b)', re.I)
 _RECORD_LOOKUP_HEAD = re.compile(
-    r'(?:(?:请|帮我|请帮我|我想|我要|想|要|能否|我?需要)\s*)?(?:查(?:看|询)?|检查|核对|核实|看|读(?:取|出)?|给我|引用)?\s*'
+    r'(?:(?:请|帮我|请帮我|我想|我要|想|要|能否|我?需要)\s*)?'
+    r'(?:查(?:看|询|找)?|找|检查|核对|核实|看|读(?:取|出)?|给我|引用)?\s*'
     r'(?:(?:在)?(?:数据)?库里(?:的)?\s*)?(?:(?:该|这(?:一)?|那(?:一)?)(?:条|行)?\s*)?'
     r'(?:原(?:始)?|测量)?(?:记录(?:号|编号)?|行号|数据行)?\s*[:：#]?\s*|'
     r'(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?'
@@ -192,8 +198,8 @@ _RECORD_LOOKUP_HEAD = re.compile(
     r'(?:\s+(?:ID|number))?\s*[:#]?\s*',
     re.I,
 )
-_RECORD_FIELD_OWNER = re.compile(r'\s+(?:of|for|from|in)\s+(?:the\s+)?(?:record|row)\s*$', re.I)
-_RECORD_TAIL_LINK = re.compile(r"^(?:的|['’]s\s+|(?:with|including)\s+(?:the\s+|its\s+)?)", re.I)
+_RECORD_FIELD_OWNER = re.compile(r'\s+(?:of|for|from|in)\s+(?:the\s+)?(?:record|row|entry)\s*$', re.I)
+_RECORD_TAIL_LINK = re.compile(r"^(?:[,，]\s*)?(?:的|['’]s\s+|(?:with|including)\s+(?:the\s+|its\s+)?)", re.I)
 _ASK_MEASUREMENT_NAME = re.compile(
     r'(?:记(?:载)?|测(?:量)?)(?:了|的)?(?:是)?(?:什么|哪(?:个|项)(?:测量|指标))|(?:measure|record|report)', re.I,
 )

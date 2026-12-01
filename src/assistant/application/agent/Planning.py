@@ -127,11 +127,24 @@ _REGISTRATION_DISPLAY = re.compile(r'列名|表头|标题|用作|当作|\b(?:hea
 _RAW_METHOD_ID = re.compile(
     r'(?:(?:原始|原有|已保存的)\s*方法\s*(?:编号|ID)|\bmethodID\b|\b(?:raw|stored|saved)\s+method\s+ID\b)', re.I,
 )
-_METHOD_DISPLAY = re.compile(
+_DISPLAY_CLAUSE = re.compile(
     r'^\s*(?:请\s*)?(?:表头|列名|(?:把|将).{0,30}(?:叫做|标作|作为)(?:表头|列名)|'
     r'(?:(?:please\s+)?(?:name|label|call)\s+)?(?:the\s+)?(?:column|header|heading)\b)', re.I)
 _STEP_EXCLUSION = re.compile(r'\b(?:no|without|omit)\b', re.I)
 _CHOICE_SENTENCE_END = re.compile(r'[。；;？！!?\r\n]|\.(?=\s|$)')
+_NAME_MATCH_CLAUSE_END = re.compile(
+    rf'[，,]|(?:并(?:且)?|然后|再)(?=\s*(?:请\s*)?(?:实际\s*)?(?:查询|查找|检索|搜索))|{_CHOICE_SENTENCE_END.pattern}',
+)
+_PARTIAL_NAME_MATCH = re.compile(
+    r'(?:名称|名字)(?:中)?\s*(?:包含|含有?|包括)|'
+    r'(?:包含|模糊|子串|前缀|后缀)\s*(?:匹配|查找|搜索)|'
+    r'\b(?:names?|parts?)\s+(?:(?:that|which)\s+)?(?:contain(?:s|ing)?|include[sd]?|starts?\s+with|ends?\s+with)\b|'
+    r'\b(?:partial|substring|prefix|suffix|fuzzy)\s+(?:match(?:ing)?|search)\b', re.I,
+)
+_EXCLUDED_MATCH_MODE = re.compile(
+    r"(?:不要|不用|别|无需|请勿)\s*(?:按|用|采用)?\s*$|"
+    r"\b(?:do\s+not|don['’]t|never)\s+(?:use\s+)?$", re.I,
+)
 _DUPLICATE_CONDITION = re.compile(
     r'(?:如果|若|假如|如有|仅当|只有)[^，,。；;？！!?\n]{0,24}(?:同名|重名|多[个条项]|不止一[个条项])|'
     r'\b(?:if|when|in\s+case)\s+(?:(?:there\s+(?:are|is)|you\s+(?:find|see|get))\s+)?'
@@ -165,8 +178,8 @@ _SINGLE_OPTION = re.compile(
 )
 
 
-def method_selection(question: str) -> Literal['required', 'on_duplicate'] | None:
-    """Read a method choice request and its stated confirmation condition."""
+def name_selection(question: str) -> Literal['required', 'on_duplicate'] | None:
+    """Read a named object choice request and its stated confirmation condition."""
     wording = QUOTED_NAME.sub(' ', without_format_examples(question))
     choices = [choice for choice in _CHOOSE_NAME.finditer(wording)
                if not _SKIP_NAME_CHOICE.search(wording[:choice.start()])]
@@ -182,11 +195,26 @@ def method_selection(question: str) -> Literal['required', 'on_duplicate'] | Non
     return 'required'
 
 
+def _duplicate_part_choice_quote(message: str, quote: str, start: int) -> bool:
+    query = without_format_examples(message)
+    if query[start:start + len(quote)] != quote or name_selection(query) != 'on_duplicate':
+        return False
+    lead = _CHOICE_SENTENCE_END.split(query[:start])[-1]
+    if _DISPLAY_CLAUSE.match(lead + quote) or name_selection(quote) is None:
+        return False
+    for clause in _NAME_MATCH_CLAUSE_END.split(QUOTED_NAME.sub(' ', query)):
+        if _DISPLAY_CLAUSE.match(clause):
+            continue
+        if any(not _EXCLUDED_MATCH_MODE.search(clause[:match.start()]) for match in _PARTIAL_NAME_MATCH.finditer(clause)):
+            return False
+    return True
+
+
 def _method_evidence_content(question: str) -> Literal['registration', 'steps'] | None:
     wording = QUOTED_NAME.sub(' ', without_format_examples(question))
     clauses = [clause for clause in re.split(r'[，,。；;？！?!\n]|\.(?=\s|$)', wording)
                if not (_SKIPPED_REGISTRATION.search(clause) or _STEP_EXCLUSION.search(clause)
-                       or _METHOD_DISPLAY.match(clause))]
+                       or _DISPLAY_CLAUSE.match(clause))]
     if any(_METHOD_STEPS.search(clause) for clause in clauses):
         return 'steps'
     if any(_METHOD_SUBJECT.search(clause) for clause in clauses):
@@ -202,7 +230,7 @@ def _bind_registration_state(proposal: QueryPlan, question: str) -> None:
         return
     wording = QUOTED_NAME.sub(' ', without_format_examples(question))
     clauses = [clause for clause in re.split(r'[，,。；;？！?!\n]|\.(?=\s|$)', wording) if not (
-        _SKIPPED_REGISTRATION.search(clause) or _REGISTRATION_DISPLAY.search(clause) or _METHOD_DISPLAY.match(clause)
+        _SKIPPED_REGISTRATION.search(clause) or _REGISTRATION_DISPLAY.search(clause) or _DISPLAY_CLAUSE.match(clause)
     )]
     if any(_RAW_METHOD_ID.search(clause) for clause in clauses) or not any(
         _REGISTRATION_STATE.search(clause) for clause in clauses
@@ -228,7 +256,7 @@ def _require_method_selection(proposal: QueryPlan, question: str) -> None:
         if exact:
             action.target.match = 'exact'
         return
-    if not method_selection(query):
+    if not name_selection(query):
         return
     if isinstance(action, MethodAction) and action.searchIn == 'title':
         title = action.term
@@ -728,6 +756,14 @@ async def _propose(model, message, current, previous=None, *, language=None,
                         evidence_paths.add(requirement.path)
                 elif len(found) == 1:
                     requirement.source, requirement.start, requirement.quote = found[0]
+                    if (proposal.continuation == 'new' and isinstance(action, ObjectAction)
+                            and action.tool == 'part_experiments' and action.target.type == 'part'
+                            and action.target.mode == 'name' and action.target.match == 'exact'
+                            and requirement.source == 'current' and requirement.role == 'presentation'
+                            and requirement.path == 'action.target.match'
+                            and _duplicate_part_choice_quote(message, requirement.quote, requirement.start)):
+                        # The catalog already offers exact duplicate names for selection.
+                        requirement.path = 'presentation'
                     if requirement.role != 'presentation':
                         source_text = without_format_examples(sources[requirement.source])
                         end = requirement.start + len(requirement.quote)

@@ -656,6 +656,128 @@ def test_answering_the_parent_question_executes_the_saved_record_query():
     assert [s['sourceId'] for s in answer['sources']] == ['experiment:77']
 
 
+@pytest.mark.parametrize('locale,variant', [
+    ('zh', 'parent-missing'),
+    ('en', 'parent-missing'),
+    ('zh', 'previous-proposal'),
+    ('en', 'previous-proposal'),
+    ('zh', 'another-slot'),
+    ('en', 'unknown-limit'),
+    ('en', 'another-object'),
+    ('zh', 'pause'),
+], ids=['experiment-number', 'experiment-title', 'previous-number', 'previous-title',
+        'another-slot', 'unknown-limit', 'another-object', 'pause'])
+def test_record_lookup_waits_for_only_its_experiment_and_preserves_the_saved_request(locale, variant):
+    record_id = 'MX-8_6'
+    parent_id = '642'
+    title = 'Demo Sapphire Readings'
+    columns = ['measurementName', 'value', 'unit', 'source']
+    if locale == 'zh':
+        record_quote = f'记录 {record_id}'
+        column_quote = '测量项、值和单位'
+        source_quote = '附原记录链接'
+        note = '我的手记上只记了行号。'
+        question = f'请找{record_quote}的{column_quote}，{source_quote}。{note}'
+        marker = f'action.target: 未提供{record_quote}所属的实验'
+        reply = f'补上所属实验号：{parent_id}。'
+        supplied = {'decision': 'correct', 'experimentId': parent_id, 'recordId': record_id, 'recordQuote': reply}
+        correction = {'changes': [], 'unresolvedRequirements': [marker], 'evidence': [],
+                      'clarification': {'tool': 'clarification', 'reason': 'Please identify the owning experiment.',
+                                        'missingSlot': 'target', 'missingTarget': 'experiment'}}
+    else:
+        record_quote = f'entry {record_id}'
+        column_quote = 'saved measurement, value and unit'
+        source_quote = 'with its source'
+        note = "The experiment's title is listed on another page of my notebook."
+        question = f'Could you retrieve the {column_quote} in {record_quote}, {source_quote}? {note}'
+        marker = 'Experiment identity not supplied (its title is elsewhere in my notebook)'
+        reply = f'Found the exact title: {title}'
+        supplied = {'decision': 'supply', 'experimentName': title, 'quote': reply}
+        correction = {'changes': [], 'evidence': [{'quote': note, 'role': 'target', 'path': 'action.target',
+                                                   'source': 'current', 'start': question.index(note)}]}
+    unresolved = [marker] if variant != 'previous-proposal' else []
+    if variant == 'another-slot':
+        unresolved.append('action.recordId: 尚需复核记录编号')
+        correction['unresolvedRequirements'] = unresolved
+    elif variant == 'unknown-limit':
+        question += ' Apply my usual acceptance rule as well.'
+    elif variant == 'another-object':
+        question += ' Also check the details of experiment 643.'
+    elif variant == 'pause':
+        question += ' 先别查。'
+    requirements = [
+        {'role': role, 'path': path, 'quote': quote, 'source': 'current', 'start': question.index(quote)}
+        for role, path, quote in [('target', 'action.recordId', record_quote),
+                                  ('presentation', 'presentation.columns', column_quote),
+                                  ('presentation', 'presentation.includeSources', source_quote)]
+    ]
+    proposal = {
+        'action': {'tool': 'record_measurements', 'recordId': record_id,
+                   'target': {'type': 'experiment', 'mode': 'reference', 'reference': 'demonstrative'}},
+        'presentation': {'columns': columns, 'includeSources': True, 'language': locale},
+        'requirements': requirements, 'unresolvedRequirements': unresolved, 'continuation': 'new',
+    }
+    reads = []
+
+    def supply_experiment(payload):
+        assert payload['missingExperiment'] == {
+            'question': question, 'tool': 'record_measurements', 'recordId': record_id,
+            'presentation': {'columns': columns, 'language': locale},
+        }
+        return supplied
+
+    def catalog(request):
+        path = request.url.path
+        if path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(path)
+        if path == '/api/experiment/view':
+            assert locale == 'en' and request.url.params['filter'] == f'name#{title}'
+            return httpx.Response(200, json={'items': [
+                {'ID': 643, 'name': title + ' Archive'}, {'ID': int(parent_id), 'name': title},
+            ]})
+        assert path == f'/api/experiment/detail/{parent_id}'
+        return httpx.Response(200, json={'ID': int(parent_id), 'name': title, 'records': [
+            {'ID': record_id + '0', 'name': 'Similar record', 'value': 8, 'unit': 'AU'},
+            {'ID': record_id, 'name': 'Saved reading', 'value': 0, 'unit': ''},
+        ]})
+
+    with scenario_client({question: [proposal, correction], reply: supply_experiment}, catalog) as client:
+        client.get('/assistant/capabilities', params={'locale': locale})
+        initial = client.post('/assistant/query', json={
+            'requestId': 'record-without-parent', 'scopeKey': 'fixture', 'message': question, 'locale': locale,
+        })
+        assert not reads
+        if variant in ('another-slot', 'unknown-limit', 'another-object'):
+            assert_plan_unverified(initial, 'record-without-parent')
+            return
+        assert initial.status_code == 200, initial.text
+        waiting = initial.json()
+        assert not waiting['facts'] and not waiting['sources']
+        if variant == 'pause':
+            assert waiting['status'] == 'answer' and '暂停' in waiting['summary']
+            return
+        assert waiting['status'] == 'clarification'
+        response = client.post('/assistant/query', json={
+            'requestId': 'supply-record-parent', 'scopeKey': 'fixture', 'message': reply, 'locale': locale,
+            'conversationId': waiting['conversationId'],
+        })
+        assert response.status_code == 200, response.text
+        answer = response.json()
+
+    prefix = ['/api/experiment/view'] if locale == 'en' else []
+    assert reads == prefix + [f'/api/experiment/detail/{parent_id}']
+    assert answer['status'] == 'answer' and answer['display']['columns'] == columns
+    expected_source = f'experiment:{parent_id}'
+    assert [(fact['experimentId'], fact['recordId'], fact['measureName'], fact['value'],
+             fact['unit'], fact['sourceIds']) for fact in answer['facts']] == [
+        (parent_id, record_id, 'Saved reading', 0, '', [expected_source]),
+    ]
+    assert [(source['sourceId'], source['entityId']) for source in answer['sources']] == [
+        (expected_source, parent_id),
+    ]
+
+
 @pytest.mark.parametrize('diagnostic,parent_note,extra,can_resume', [
     ('Experiment identity not provided', 'I know which experiment to fill in if the record number alone is insufficient.', '', True),
     ('Owning experiment still unknown', 'I can supply the parent experiment later.', '', True),

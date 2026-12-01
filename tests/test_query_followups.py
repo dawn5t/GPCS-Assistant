@@ -1389,6 +1389,115 @@ def test_duplicate_method_titles_wait_for_selection_before_returning_sources(ins
     assert [source['sourceId'] for source in answer['sources']] == ['method:43']
 
 
+@pytest.mark.parametrize('event', [
+    'select', 'single-match', 'wrong-quote', 'wrong-match', 'switch', 'revoked',
+    'display-heading', 'display-fragment', 'format-example', 'declined-choice',
+    'substring-mismatch', 'substring-after-heading', 'negated-substring',
+])
+def test_named_part_duplicate_choice_preserves_both_relationships(event):
+    name = 'Fixture-P9'
+    choose = '若目录中有重名，请让我先选'
+    match = '请按完整名称精确匹配'
+    instruction = {
+        'display-heading': f'列名写成{choose}',
+        'display-fragment': f'列名写成{choose}',
+        'format-example': f'表格示例：{choose}',
+        'declined-choice': f'{choose}。改为不用让我选，直接列出',
+    }.get(event, choose)
+    choice_quote = {
+        'wrong-quote': '实验编号及来源',
+        'display-fragment': '请让我先选',
+    }.get(event, choose)
+    naming = '名称包含' if event == 'substring-mismatch' else '名为'
+    question = f'要查{naming}“{name}”的元件，列出它用实测或背景关联的实验编号及来源。{instruction}。'
+    if event == 'wrong-match':
+        question += match + '。'
+    if event == 'substring-mismatch':
+        question += '请按包含匹配，所有名称含这段文字的元件都算。'
+    elif event == 'substring-after-heading':
+        question += '表头写作实验编号，实际查找请按包含匹配，所有名称含这段文字的元件都算。'
+    elif event == 'negated-substring':
+        question += '不要用包含匹配。'
+    proposal = {
+        'action': {
+            'tool': 'part_experiments',
+            'target': {'mode': 'name', 'type': 'part', 'value': name,
+                       'match': 'contains' if event == 'wrong-match' else 'exact'},
+            'relationshipKinds': ['direct-records', 'context-records'],
+            'resultRange': 'all',
+        },
+        'presentation': {'columns': ['experimentId', 'source'], 'includeSources': True},
+        'requirements': [
+            {'quote': f'{naming}“{name}”的元件', 'role': 'target', 'path': 'action.target.value', 'source': 'current'},
+            {'quote': '用实测或背景关联', 'role': 'filter', 'path': 'action.relationshipKinds', 'source': 'current'},
+            {'quote': '实验编号及来源', 'role': 'presentation', 'path': 'presentation.columns', 'source': 'current'},
+            {'quote': choice_quote, 'role': 'presentation', 'path': 'action.target.match', 'source': 'current'},
+        ],
+    }
+    switch = '请查元件 58 的登记名称。'
+    new = {'action': {'tool': 'object_details', 'target': {'type': 'part', 'mode': 'id', 'id': '58'},
+                      'fields': ['name']}}
+    reads = []
+    revoked = False
+
+    def upstream(request):
+        path = request.url.path
+        if path == '/api/part/view' and 'filter' not in request.url.params:
+            return httpx.Response(403 if revoked else 200, json={'items': []})
+        reads.append((path, request.url.params.get('relation')))
+        if path == '/api/part/view':
+            assert request.url.params['filter'] == f'name#{name}'
+            if event in ('substring-mismatch', 'substring-after-heading'):
+                return httpx.Response(200, json={'items': [
+                    {'ID': 84, 'name': name},
+                    {'ID': 58, 'name': f'{name}-B'},
+                    {'ID': 59, 'name': f'{name}-B'},
+                ]})
+            identities = (84,) if event == 'single-match' else (58, 84)
+            return httpx.Response(200, json={'items': [{'ID': identity, 'name': name} for identity in identities]})
+        if path.startswith('/api/part/detail/'):
+            return httpx.Response(200, json={'ID': int(path.rsplit('/', 1)[-1]), 'name': name})
+        return part_and_experiment(request)
+
+    with scenario_client({question: [proposal, {'changes': []}], switch: new}, upstream) as client:
+        client.get('/assistant/capabilities')
+        if event in ('wrong-quote', 'wrong-match', 'display-heading', 'display-fragment', 'format-example', 'declined-choice',
+                     'substring-mismatch', 'substring-after-heading'):
+            expect_plan_unverified(client, 'part-mismatched-evidence', question)
+            assert reads == []
+            return
+        waiting = ask(client, 'matched-parts', question)
+        if event == 'single-match':
+            answer = waiting
+        else:
+            assert waiting['status'] == 'clarification'
+            assert not waiting['sources'] and waiting['partExperiments'] is None
+            assert [row['id'] for row in waiting['candidates']] == ['58', '84']
+            assert reads == [('/api/part/view', None), ('/api/part/detail/58', None), ('/api/part/detail/84', None)]
+            choice = next(row for row in waiting['candidates'] if row['id'] == '84')
+            if event == 'switch':
+                assert ask(client, 'new-part-query', switch, waiting)['status'] == 'answer'
+            revoked = event == 'revoked'
+            reads.clear()
+            response = client.post('/assistant/query', json={
+                'requestId': 'chosen-part', 'scopeKey': 'fixture', 'message': '选择元件',
+                'conversationId': waiting['conversationId'], 'selection': {'candidateId': choice['candidateId']},
+            })
+            if event in ('switch', 'revoked'):
+                assert response.status_code == (403 if revoked else 422)
+                assert reads == []
+                return
+            assert response.status_code == 200, response.text
+            answer = response.json()
+    assert answer['status'] == 'answer'
+    assert [(path, relation) for path, relation in reads if path.endswith('/experiments')] == [
+        ('/api/part/84/experiments', 'all'),
+    ]
+    assert answer['appliedQuery']['relationshipKinds'] == ['direct-records', 'context-records']
+    assert answer['display']['columns'] == ['experimentId', 'source']
+    assert {source['sourceId'] for source in answer['sources']} == {'part:84', 'experiment:85'}
+
+
 @pytest.mark.parametrize('instruction,ids,status', [
     ('Wait for my selection before opening any details, even if there is only one match.', [42], 'clarification'),
     ('List the methods with the same title. Wait for my selection before opening any details.', [42], 'clarification'),

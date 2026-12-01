@@ -8,7 +8,8 @@ from assistant.application.agent.QueryIntent import QUOTED_NAME, without_format_
 
 _ALIASES: dict[str, tuple[str, ...]] = {
     'recordId': ('record id', 'record identifier', 'record number', '记录号', '记录编号', '记录 ID'),
-    'measurementName': ('measurement names', 'measurement name', 'name of the measurement', 'measurement', '测量名称', '测量名', '测量项', '测量'),
+    'measurementName': ('measurement names', 'measurement name', 'name of the measurement', 'saved measurement',
+                        'measurement', '测量名称', '测量名', '测量项', '测量'),
     'value': ('values', 'original value', 'saved value', 'stored value', 'unrounded value', 'reading', '测量值', '原始值', '原值', '原数', '读数', '数值', '值'),
     'unit': ('units', 'measurement unit', '测量单位', '单位'),
     'source': ('sources', 'source link', 'source links', 'link', '来源链接', '数据来源', '来源', '记录出处', '出处', '链接'),
@@ -21,14 +22,16 @@ _PROJECTION_START = re.compile(
     r'(?P<after_choice>(?:再|确认后(?:再)?)把\s*(?:那|这|该)(?:条|行)(?:记录(?:的)?)?\s*)|'
     r'(?:请\s*)?(?:只|仅)?(?:列出|列|给出|给我|发给?我|显示|提供|输出|附(?:上)?|(?:我想)?核对)\s*', re.I,
 )
-_PROJECTION_PREFACE = re.compile(r'^\s*(?:(?:现在(?:可以)?|顺便|同时|并且)\s*|(?:now|please|also)\s+)+', re.I)
+_PROJECTION_PREFACE = re.compile(
+    r'^\s*(?:(?:现在(?:可以)?|顺便|同时|并且)\s*|(?:(?:can|could|would)\s+you|now|please|also)\s+)+', re.I,
+)
 _AFTER_CHOICE_TAIL = re.compile(r'\s*(?:给我|列给我)(?:吗)?$')
 _CLAUSE_END = re.compile(r'[。；;？！?!\n]|\.(?=\s|$)')
 _NEGATED_PROJECTION = re.compile(r"(?:不要|不用|无需|别|\b(?:never|do\s+not|don['’]t|without)\b)", re.I)
 _SEPARATOR = re.compile(r'\s*(?:[,，、]\s*(?:and\b\s*)?|\band\b|和|以及|及)\s*', re.I)
 _ONLY_PROJECTION = re.compile(r'只|仅|\b(?:only|just)\b', re.I)
 _SOURCE_SUPPLEMENT = re.compile(
-    r'\s*(?:(?:请\s*)?(?:另|并)?附(?:上)?\s*(?:来源(?:链接)?|出处)|'
+    r'\s*(?:(?:请\s*)?(?:另|并)?附(?:上)?\s*(?:来源(?:链接)?|出处|(?:原(?:始)?)?记录链接)|'
     r'(?:please\s+)?(?:also\s+)?(?:attach|add)\s+(?:the\s+)?(?:source|source\s+links?))\s*', re.I,
 )
 _KEEP_RECORD_PRESENTATION = re.compile(

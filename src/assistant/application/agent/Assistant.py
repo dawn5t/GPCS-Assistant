@@ -13,7 +13,7 @@ from assistant.contracts.Contracts import ObjectRef
 from assistant.application.conversation.Conversation import PendingChoice, PendingClarification, QueryState, SessionObject
 from assistant.infrastructure.GPCSClient import CatalogMatch, GPCS
 from assistant.infrastructure.ModelClient import Model
-from assistant.application.agent.Planning import method_selection, plan
+from assistant.application.agent.Planning import name_selection, plan
 from assistant.application.agent.RecordResume import retain_record_correction
 from assistant.application.agent.RecordProjection import RECORD_COLUMNS
 from assistant.application.agent.AssociationIntent import association_intent
@@ -495,7 +495,7 @@ class Assistant:
             matches = exact
         elif exact and complete and intent != 'find':
             matches = exact
-        requires_selection = kind == 'method' and method_selection(question) == 'required'
+        requires_selection = kind == 'method' and name_selection(question) == 'required'
         if len(matches) == 1 and complete and intent != 'find' and not requires_selection:
             return _catalog_object(matches[0])
 
