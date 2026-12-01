@@ -321,15 +321,22 @@ def test_answering_the_parent_question_executes_the_saved_record_query():
     assert [s['sourceId'] for s in answer['sources']] == ['experiment:77']
 
 
-@pytest.mark.parametrize('extra,other_missing', [
-    ('', False),
-    ('还要按待补的宿主标签筛选。', True),
-    ('也给我 RUN_C3 的原值。', False),
-    ('但先别查这条记录。', False),
-    ('刚才的编号是对照标签，记录号还没给。', False),
-    ('要等另一个字段再查。', False),
-], ids=['only-parent', 'missing-other-filter', 'additional-record', 'pause', 'display-label', 'extra-dependency'])
-def test_a_record_plan_with_a_missing_parent_waits_for_the_title(extra, other_missing):
+@pytest.mark.parametrize('extra,other_missing,annotation,can_resume', [
+    ('', False, None, True),
+    ('', False, 'action.target: 实验全称未提供', True),
+    ('', False, 'action.target: 未指明记录 RUN_B2 所属的实验', True),
+    ('还要按待补的宿主标签筛选。', True, 'action.target: 实验全称未提供', False),
+    ('也给我 RUN_C3 的原值。', False, None, False),
+    ('但先别查这条记录。', False, None, False),
+    ('刚才的编号是对照标签，记录号还没给。', False, None, False),
+    ('要等另一个字段再查。', False, None, False),
+    ('', False, 'action.target: 实验全称未提供；action.recordId: 尚待确认', False),
+    ('', False, 'action.target: 实验全称未提供；action.conditions[0].value: 尚待确认', False),
+    ('', False, 'action.target\n: 实验全称未提供', False),
+], ids=['only-parent', 'qualified-field', 'unlabelled-record', 'missing-other-filter',
+        'additional-record', 'pause', 'display-label', 'extra-dependency',
+        'declared-record-too', 'declared-condition-too', 'split-field-marker'])
+def test_a_record_plan_with_a_missing_parent_waits_for_the_title(extra, other_missing, annotation, can_resume):
     question = (f'要查原记录 RUN_B2 的读数、单位和测量名，顺便附来源。{extra}'
                 '我手上有实验全称，但还没抄过来。')
     title = '2030-08-17-Catalog-Run'
@@ -345,6 +352,13 @@ def test_a_record_plan_with_a_missing_parent_waits_for_the_title(extra, other_mi
         ],
         'unresolvedRequirements': ['实验全称未提供（用于定位记录所属实验）'],
     }
+    if annotation:
+        draft['unresolvedRequirements'] = [annotation]
+    if annotation and 'RUN_B2' in annotation:
+        question = '库里那条 RUN_B2 记的是哪项测量？我想核对原数和单位，发我来源。'
+        draft['requirements'][0]['quote'] = 'RUN_B2'
+        draft['requirements'][1]['quote'] = '哪项测量'
+        draft['requirements'][2]['quote'] = '来源'
     if other_missing:
         draft['unresolvedRequirements'].append('宿主标签未提供')
     reads = []
@@ -373,7 +387,7 @@ def test_a_record_plan_with_a_missing_parent_waits_for_the_title(extra, other_mi
                           reply: propose_reply}, lookup) as client:
         client.get('/assistant/capabilities')
         page = {'type': 'experiment', 'id': '99'}
-        if extra:
+        if not can_resume:
             expect_plan_unverified(client, 'incomplete-record', question, pageObject=page)
             assert not reads
             return

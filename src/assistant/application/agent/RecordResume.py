@@ -108,13 +108,14 @@ _ORIGINAL_RECORD_RESTRICTION = re.compile(
     r'\b(?:only\s+if|provided\s+that|subject\s+to|criterion|filter(?:s|ed)?|host\s+(?:is|must|label))\b', re.I,
 )
 _MISSING_PARENT = re.compile(
-    r'action\.target(?:\.(?:id|value))?|'
+    r'action\.target(?:\.(?:id|value))?(?:[ \t]*[:：](?P<reason>[^\r\n]+))?|'
     r'(?:(?:所属|父)实验(?:的)?(?:编号|名称|全称)?|实验(?:的)?(?:编号|名称|全称))\s*'
     r'(?:还没|尚未|未)\s*(?:给出?|提供|指定|抄过来)(?:\s*[（(]用于定位(?:记录)?所属实验[）)])?|'
     r'(?:(?:parent|owning|source)\s+)?experiment(?:\s+(?:ID|name|title))?\s+'
     r'(?:(?:is\s+)?missing|(?:was\s+)?not\s+(?:given|provided|specified))',
     re.I,
 )
+_DECLARED_SLOT = re.compile(r'(?<![A-Za-z0-9_.])(?:action|presentation)(?:\.[A-Za-z_]\w*|\[\d+\])+[ \t]*[:：]', re.I)
 _KEEP_RECORD_PRESENTATION = re.compile(
     r'(?:please\s+)?(?:keep|retain|leave)\s+(?:the\s+)?(?:(?:same|original|previous)\s+(?:columns|fields|format)|format)',
     re.I,
@@ -278,11 +279,16 @@ def _complete_record_task(plan: QueryPlan, question: str, experiment_id: str | N
 def awaits_record_parent(plan: QueryPlan, question: str) -> bool:
     """Verify that the record request can wait for only its experiment identity."""
     action = plan.action
-    return bool(plan.continuation == 'new'
-                and isinstance(action, ObjectAction) and action.tool == 'record_measurements' and action.recordId
-                and action.target.type == 'experiment' and action.target.reference == 'demonstrative'
-                and len(plan.unresolvedRequirements) == 1
-                and _MISSING_PARENT.fullmatch(plan.unresolvedRequirements[0].strip())
+    if not (plan.continuation == 'new' and isinstance(action, ObjectAction)
+            and action.tool == 'record_measurements' and action.recordId
+            and action.target.type == 'experiment' and action.target.reference == 'demonstrative'
+            and len(plan.unresolvedRequirements) == 1):
+        return False
+    marker = plan.unresolvedRequirements[0].strip()
+    if len(marker.splitlines()) != 1:
+        return False
+    declaration = _MISSING_PARENT.fullmatch(marker)
+    return bool(declaration and not _DECLARED_SLOT.search(declaration['reason'] or '')
                 and _complete_record_task(plan, question, None))
 
 
