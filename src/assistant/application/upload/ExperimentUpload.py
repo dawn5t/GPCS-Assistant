@@ -70,7 +70,7 @@ class ExperimentUpload:
 
     async def preflight(self, filename: str, source: bytes, profile: UploadProfile, *,
                         identify_missing_references: bool = False,
-                        checked_references: Set[ReferenceIdentity] = frozenset(),
+                        checked_references: Set[ReferenceIdentity] = frozenset(), parallelism: int = 1,
                         ) -> tuple[PreparedExperiment, FrozenExperiment | None]:
         prepared = await asyncio.to_thread(prepare_experiment, filename, source, profile,
                                            self.max_rows, self.max_unpacked_bytes)
@@ -88,7 +88,8 @@ class ExperimentUpload:
                 phase = 'GPCS'
                 targets = {kind: entries for kind, entries in prepared.objects.items()
                            if kind != 'method' or not check_method}
-                await self.client.verify_objects(targets, self.max_objects, checked=checked_references)
+                await self.client.verify_objects(targets, self.max_objects, checked=checked_references,
+                                                 parallelism=parallelism)
                 spec = await self.client.registration_spec(profile.templateFile)
                 metadata = self.client.metadata(profile, spec)
         except UploadUpstreamError as exc:
@@ -126,35 +127,58 @@ class ExperimentUpload:
 
     async def submit_frozen(self, request_id: str, filename: str, source: bytes, profile: UploadProfile,
                             frozen: FrozenExperiment, version: int, changes: list[DraftChange],
-                            linked_references: list[LinkedReference]) -> Receipt:
+                            linked_references: list[LinkedReference], *, batch_parallelism: int | None = None) -> Receipt:
         base = self._new_receipt(request_id, filename, source, profile, version=version, changes=changes).model_copy(
             update={'linked_references': linked_references},
         )
         submission = _Submission.prepare(base, frozen)
         receipt = submission.receipt
-        if self._start(receipt, source, formal=submission.formal, metadata=submission.metadata_json) is not None:
-            return await self.resume(request_id)
-        if not self.approves_profile(profile):
+        previous = self._start(receipt, source, formal=submission.formal, metadata=submission.metadata_json)
+        if previous is not None:
+            if batch_parallelism is None or not self.batch_can_continue(previous):
+                return await self.resume(request_id)
+            if previous.payload_sha256 != receipt.payload_sha256:
+                raise RequestConflict('The resumed batch no longer matches its frozen experiment input.')
+            receipt = previous
+        approved = (self.approves_profile(profile) if batch_parallelism is None
+                    else self.approves_batch_profile(profile))
+        if not approved:
             return self._finish(receipt, 'blocked', PROFILE_CHANGED_MESSAGE, changed=True)
         try:
             async with asyncio.timeout(self.deadline):
-                await self._check_frozen(frozen)
+                await self._check_frozen(frozen, parallelism=batch_parallelism or 1)
         except (UploadUpstreamError, TimeoutError) as exc:
             return self._block_frozen(receipt, exc)
-        return await self._register(receipt, submission)
+        return await self._register(receipt, submission, parallelism=batch_parallelism or 1)
 
     def approves_profile(self, profile: UploadProfile) -> bool:
         editable_fields = {'targetLabel', 'author', 'date', 'method'}
         return (profile.columns == self.profile.columns
                 and profile.model_dump(exclude=editable_fields) == self.profile.model_dump(exclude=editable_fields))
 
-    async def _check_frozen(self, frozen: FrozenExperiment) -> None:
+    def experiment_key(self, name: str) -> str:
+        if name == self.profile.name:
+            return self.profile.key
+        return 'batch-' + hashlib.sha256(f'{self.scope}\0{name}'.encode()).hexdigest()
+
+    @staticmethod
+    def batch_can_continue(receipt: Receipt) -> bool:
+        return (receipt.status == 'processing' and receipt.prior_request_id is None
+                and receipt.expires_at is not None and receipt.expires_at <= time())
+
+    def approves_batch_profile(self, profile: UploadProfile) -> bool:
+        editable = {'key', 'name', 'author', 'date', 'method', 'parts', 'contexts'}
+        return (profile.key == self.experiment_key(profile.name)
+                and profile.columns == self.profile.columns
+                and profile.model_dump(exclude=editable) == self.profile.model_dump(exclude=editable))
+
+    async def _check_frozen(self, frozen: FrozenExperiment, *, parallelism: int = 1) -> None:
         current = await self.client.registration_spec(frozen.spec.template_file)
         if current != frozen.spec:
             raise UploadUpstreamError('The target CSV registration requirements have changed.')
-        await self.client.verify_objects(frozen.objects, self.max_objects)
+        await self.client.verify_objects(frozen.objects, self.max_objects, parallelism=parallelism)
 
-    async def _register(self, previous: Receipt, submission: _Submission) -> Receipt:
+    async def _register(self, previous: Receipt, submission: _Submission, *, parallelism: int = 1) -> Receipt:
         frozen = submission.frozen
         # Drafts can spend one deadline on the catalog and a second on the final contract check.
         prewrite_budget = self.deadline if previous.draft_version is None else 2 * self.deadline
@@ -179,7 +203,7 @@ class ExperimentUpload:
         if receipt.draft_version is not None:
             try:
                 async with asyncio.timeout(self.deadline):
-                    await self._check_frozen(frozen)
+                    await self._check_frozen(frozen, parallelism=parallelism)
             except (UploadUpstreamError, TimeoutError) as exc:
                 return self._block_frozen(receipt, exc, release=True)
         if time() >= receipt.expires_at:

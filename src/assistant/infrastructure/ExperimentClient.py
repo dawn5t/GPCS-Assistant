@@ -1,5 +1,6 @@
 """The fixed-target experiment registration and verification protocol."""
 
+import asyncio
 import json
 from collections.abc import Set
 from typing import TypeVar
@@ -134,14 +135,32 @@ class ExperimentClient:
         return sorted(result, key=lambda item: item.ID)
 
     async def verify_objects(self, objects: dict[str, dict[str, TargetObject]], limit: int, *,
-                             checked: Set[ReferenceIdentity] = frozenset()) -> None:
+                             checked: Set[ReferenceIdentity] = frozenset(), parallelism: int = 1) -> None:
+        pending: list[ReferenceIdentity] = []
         for kind, aliases in objects.items():
             targets = {(target.id, target.name) for target in aliases.values()}
             if len(targets) > limit:
                 raise UploadUpstreamError(f'Too many {kind} references for one upload.')
             for identity, name in sorted(targets):
                 if (kind, identity, name) not in checked:
-                    await self.verify_identity(kind, identity, name)
+                    pending.append((kind, identity, name))
+        for start in range(0, len(pending), parallelism):
+            outcomes = await asyncio.gather(
+                *(self.verify_identity(*reference) for reference in pending[start:start + parallelism]),
+                return_exceptions=True,
+            )
+            for outcome in outcomes:
+                if isinstance(outcome, BaseException):
+                    raise outcome
+
+    async def target_object(self, kind: str, identity: int) -> TargetObject:
+        if kind == 'method':
+            return await self.method(identity)
+        item = await self._request(f'{kind}/detail/{identity}', CatalogItem)
+        if item.ID != identity or not item.name.strip():
+            raise UploadUpstreamError(f'Target {kind} {identity} did not confirm its identity.',
+                                      identity_mismatch=True)
+        return TargetObject(id=item.ID, name=item.name)
 
     async def verify_identity(self, kind: str, identity: int, name: str) -> None:
         try:

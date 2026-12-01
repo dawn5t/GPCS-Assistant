@@ -30,7 +30,7 @@ def _target_issue(error: PartTargetError | TimeoutError) -> UploadIssue:
     return UploadIssue(location='GPCS', code='target_timeout', detail='The part target request timed out.')
 
 
-def _differences(expected: PartFields, actual: PartReadback) -> list[UploadIssue]:
+def part_differences(expected: PartFields, actual: PartReadback) -> list[UploadIssue]:
     mismatches = []
     detail = actual.detail
     for location, wanted, stored in (
@@ -82,18 +82,22 @@ class PartDrafts:
     def receipt(self, request_id: str) -> PartReceipt | None:
         return self.store.receipt(request_id)
 
+    async def preview(self, draft_id: str, fields: PartFields, filename: str, content: bytes) -> PartDraft:
+        source = PartSource(fileName=filename, size=len(content), sha256=hashlib.sha256(content).hexdigest(),
+                            matchedLabel=None)
+        draft = PartDraft(draft_id=draft_id, initial_fields=fields, entered_fields=fields,
+                          fields=fields, source=source, issues=[])
+        return await self._review(draft, content)
+
     async def create(self, draft_id: str, fields: PartFields, filename: str, content: bytes) -> PartDraft:
-        digest = hashlib.sha256(content).hexdigest()
         prior = self.store.get(draft_id)
         if prior is None:
-            source = PartSource(fileName=filename, size=len(content), sha256=digest, matchedLabel=None)
-            draft = PartDraft(draft_id=draft_id, initial_fields=fields, entered_fields=fields,
-                              fields=fields, source=source, issues=[])
-            draft = await self._review(draft, content)
+            draft = await self.preview(draft_id, fields, filename, content)
             if self.store.create(draft, content):
                 return draft
             prior = self.get(draft_id)
-        if (prior.source.sha256 != digest or prior.source.fileName != filename or prior.source.size != len(content)
+        if (prior.source.sha256 != hashlib.sha256(content).hexdigest()
+                or prior.source.fileName != filename or prior.source.size != len(content)
                 or prior.initial_fields != fields):
             raise PartDraftConflict('This draft ID already identifies a different file or different initial fields.')
         return prior
@@ -236,7 +240,7 @@ class PartDrafts:
                     current = await self.client.readback(identity, receipt.source, content)
                     if current.detail.name != receipt.fields.name:
                         raise PartTargetError('catalog_changed', 'A same-name part changed during lookup.')
-                    if not _differences(receipt.fields, current):
+                    if not part_differences(receipt.fields, current):
                         matching.append(current)
         except (PartTargetError, TimeoutError) as exc:
             issue = _target_issue(exc)
@@ -269,7 +273,7 @@ class PartDrafts:
         except (PartTargetError, TimeoutError) as exc:
             updated = receipt.model_copy(update={'status': 'awaiting_readback', 'issues': [_target_issue(exc)]})
         else:
-            issues = _differences(receipt.fields, actual)
+            issues = part_differences(receipt.fields, actual)
             status = 'mismatch' if issues else 'verified' if receipt.origin == 'acknowledged' else 'existing'
             if status == 'existing':
                 issues = [UploadIssue(location='GPCS', code='catalog_match',

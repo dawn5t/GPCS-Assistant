@@ -86,6 +86,24 @@ GET 恢复草稿，POST `/edit` 接收完整字段和 `version`，POST `/confirm
 
 正编号回读核验名称、宿主、类型、引用与单元概要。原始文件由 Assistant 私有保存并记录 SHA-256。报告列出 GPCS 实际提供的回读范围。响应丢失且缺少正编号时，原请求保持待核对，不按同名记录确认。
 
+### 实验资料整批录入
+
+获授权的入口在 `GET /assistant/experiment-uploads` 返回 `batchAvailable`，以及 `batchLimits` 中的 `maxFiles`、`maxFileBytes` 和 `maxTotalBytes`。一场实验可以同时包含多份元件和背景图谱。Web 在同一批次逐件传输，Assistant 按源表位置和依赖关系统一整理及核对。原件、批次状态、预检和回执均归当前操作者及目标库。
+
+下表路径以 `/assistant/experiment-uploads/batches/{batchId}` 为起点，`batchId` 和 `fileId` 使用 UUID。写请求使用同源校验及可信代理授权。
+
+| 请求 | 操作 |
+| --- | --- |
+| `POST`、`GET` 批次路径 | 创建批次或读当前状态。重复创建返回已有批次。 |
+| `POST /files/{fileId}` | 暂存一份 multipart `file`。同一编号和原件重复发送返回原收件，同一编号换件返回 409。 |
+| `POST /files/{fileId}/remove` | 以 `{version}` 在首次确认前移除或取消该文件编号，释放对应的收件额度。 |
+| `POST /prepare` | 以 `{version, fileIds, note}` 整理指定原件。生成新的计划版本，以及拟登记、复用和待核对项。省略 `note` 或传 null 时沿用批次已保存的说明，空字符串明确清空。 |
+| `POST /confirm` | 以 `{version}` 确认已准备的版本并启动登记。重复确认查看原结果。 |
+| `POST /resume` | 以 `{version}` 恢复原已确认批次并核对待确认的登记结果。 |
+| `GET /report` | 读取受保护的预检或汇总 QC，包括逐条关联、原件摘要和各项回执。 |
+
+批次状态为 `collecting`、`needs_input`、`ready`、`running`、`complete` 或 `partial`。响应包含 `batchId`、`version`、`targetLabel`、`files`、`items` 和 `issues`。`appliedNote` 是当前批次已保存的说明。`preview` 提供实验元数据、测量数和部分记录供页面展示。`reviewUrl` 提供完整预检，登记过程及最终结果使用 `reportUrl`。单个登记项保留来源位置、证据、实际编号和可用回执。结果未知时保留原请求。`canAmend` 标记部分完成的批次可以修订未写操作，已完成对象保留原登记证据。
+
 ## 2. 会话与请求
 
 活动对话采用服务端短时内存会话，完整成功回答另存本机 SQLite 历史。会话绑定可信身份和 scopeKey，闲置 30 分钟失效，最近 6 轮结果留在内存，并保留当前对象选择，每个身份最多 5 个会话。初版部署单进程。进程重启后旧 conversationId 追问返回 conversation_expired，历史仍可读取，网页可复制旧问题开始新会话。对话状态存对象编号和简短问句，证据每轮重新读取。

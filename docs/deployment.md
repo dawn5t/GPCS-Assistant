@@ -74,6 +74,14 @@ python -m venv .venv
 
 示例表头为 `ID,Sample,Context,Part,Signal,SourceQC`。从面板发起后，按报告中的编号核对测量和关联。任务原件、正式 CSV 与回执存于同一个私有 SQLite，和数据集一起备份。停用时移除上传配置、重启 Assistant，并撤掉代理写凭据。恢复运行时按原请求 UUID 核对待处理状态。
 
+### 整批录入
+
+在已配置可写实验录入的隔离环境启用 `GPCS_ASSISTANT_UPLOAD_BATCH_ENABLED=true`，并在 `GPCS_ASSISTANT_UPLOAD_ENTRY_TYPES` 开启相应的对象登记入口。可信同源代理保留既有身份和请求体限制，另放行 [整批录入接口](api.md#实验资料整批录入)所列路径。浏览器一次选文件，先按单件分开传输，确认后服务端逐项核验并登记。
+
+`GPCS_ASSISTANT_UPLOAD_BATCH_FILES` 默认 64，`GPCS_ASSISTANT_UPLOAD_BATCH_BYTES` 默认 24 MiB，分别约束暂存文件数和合计大小。单件仍受 `GPCS_ASSISTANT_UPLOAD_MAX_BYTES` 和代理限制。`GPCS_ASSISTANT_UPLOAD_OBJECTS` 确定每类可核对的不同引用数，`GPCS_ASSISTANT_UPLOAD_BATCH_PARALLELISM` 控制批次内的上游并发，默认 4。`batches.sqlite3` 在既有写入目录保存批次计划、原件和进度。备份应包括该目录及子对象回执。常规录入和查询使用原来的配置。
+
+采用用户经授权的模型线路并希望使用可选辅助整理时，启用 `GPCS_ASSISTANT_UPLOAD_BATCH_MODEL=true`。合规范围内仅发送必要表头、校验代码和候选槽位，完整表格、图谱、方法原件和上游凭据留在服务器。关闭模型后仍可使用确定性整理和整批登记。
+
 ## 配置
 
 首次部署时，在新机的 `GPCS-Assistant` 根目录将 [`.env.example`](../.env.example) 复制为 `.env`，并从该目录启动 Assistant。模型提供方和密钥直接在 `.env` 中填写，见[配置示例](#模型提供方)。

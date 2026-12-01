@@ -67,17 +67,22 @@ class ContextDrafts:
     def receipt(self, request_id: str) -> ContextReceipt | None:
         return self.store.receipt(request_id)
 
-    async def create(self, draft_id: str, fields: ContextFields, filename: str, content: bytes) -> ContextDraft:
+    async def preview(self, draft_id: str, fields: ContextFields, filename: str, content: bytes) -> ContextDraft:
         source = ContextSource(fileName=filename, size=len(content), sha256=hashlib.sha256(content).hexdigest())
+        draft = ContextDraft(draft_id=draft_id, initial_fields=fields, entered_fields=fields,
+                             fields=fields, source=source, issues=[])
+        return await self._review(draft, content)
+
+    async def create(self, draft_id: str, fields: ContextFields, filename: str, content: bytes) -> ContextDraft:
         prior = self.store.get(draft_id)
         if prior is None:
-            draft = ContextDraft(draft_id=draft_id, initial_fields=fields, entered_fields=fields,
-                                 fields=fields, source=source, issues=[])
-            reviewed = await self._review(draft, content)
+            reviewed = await self.preview(draft_id, fields, filename, content)
             if self.store.create(reviewed, content):
                 return reviewed
             prior = self.get(draft_id)
-        if prior.source != source or prior.initial_fields != fields:
+        if (prior.source.sha256 != hashlib.sha256(content).hexdigest()
+                or prior.source.fileName != filename or prior.source.size != len(content)
+                or prior.initial_fields != fields):
             raise ContextDraftConflict('This draft ID identifies different source bytes or initial fields.')
         return prior
 

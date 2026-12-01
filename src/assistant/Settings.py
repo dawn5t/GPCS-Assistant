@@ -94,6 +94,11 @@ class Settings(BaseSettings):
     upload_objects: int = Field(default=32, ge=1, le=100)
     upload_catalog_pages: int = Field(default=50, ge=1, le=100)
     upload_deadline: float = Field(default=25, gt=0, le=35, allow_inf_nan=False)
+    upload_batch_enabled: bool = False
+    upload_batch_model: bool = False
+    upload_batch_files: int = Field(default=64, ge=1, le=128)
+    upload_batch_bytes: int = Field(default=24 * 1024 * 1024, ge=1024, le=128 * 1024 * 1024)
+    upload_batch_parallelism: int = Field(default=4, ge=1, le=8)
     # Bound the natural-language input accepted by the draft suggestion endpoint.
     upload_draft_instruction_chars: int = Field(default=2000, ge=1, le=4000)
 
@@ -101,6 +106,8 @@ class Settings(BaseSettings):
     def validate_upload_preview(self):
         if len(self.upload_entry_types) != len(set(self.upload_entry_types)):
             raise ValueError('Upload entry types must be unique.')
+        if self.upload_batch_enabled and (self.upload_profile is None or self.upload_batch_bytes < self.upload_max_bytes):
+            raise ValueError('Batch upload needs an experiment profile and enough space for one permitted file.')
         if self.upload_profile is None and not self.upload_entry_types:
             return self
         if not all((self.upload_url, self.upload_token, self.upload_origin, self.upload_directory)):

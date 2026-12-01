@@ -1,24 +1,24 @@
 """The opt-in single-operator upload HTTP surface."""
 
-from asyncio import timeout
-from pathlib import PurePosixPath
+from functools import partial
 from typing import TypeVar
 from uuid import UUID
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse
-from starlette.datastructures import UploadFile
 
 from assistant.Settings import Settings
 from assistant.application.upload.ExperimentDrafts import DraftNotFound, ExperimentDrafts
 from assistant.application.upload.ExperimentReferences import ReferenceNotFound, ReferenceTargetUnavailable, ReferenceUnverified
 from assistant.application.upload.ExperimentUpload import ExperimentUpload, RequestConflict
+from assistant.contracts.Batch import BatchLimits
 from assistant.contracts.Draft import DraftEdit, DraftResult, DraftSuggest, DraftVersionRequest
 from assistant.contracts.DraftReferences import DraftLinkRequest
 from assistant.contracts.Upload import UploadResult
 from assistant.infrastructure.DraftStore import Draft
 from assistant.infrastructure.UploadReceipt import Receipt
 from assistant.service.UploadAccess import REPORT_HEADERS, UPLOAD_ROOT, UploadAccess, json_request
+from assistant.service.UploadFile import FILE_REQUEST, read_upload_file
 from assistant.service.UploadReport import render_report
 
 
@@ -26,24 +26,15 @@ ROOT = UPLOAD_ROOT
 DRAFTS = f'{ROOT}/drafts'
 DraftBody = TypeVar('DraftBody', bound=DraftVersionRequest)
 
-FILE_REQUEST = {
-    'requestBody': {
-        'required': True,
-        'content': {'multipart/form-data': {'schema': {
-            'type': 'object', 'required': ['file'], 'additionalProperties': False,
-            'properties': {'file': {'type': 'string', 'format': 'binary'}},
-        }}},
-    },
-}
-
 
 def register_upload_routes(app: FastAPI, config: Settings, upload: ExperimentUpload | None,
-                           drafts: ExperimentDrafts | None):
+                           drafts: ExperimentDrafts | None, *, batch_limits: BatchLimits | None = None):
     access = UploadAccess(config)
 
     @app.get(ROOT)
     async def upload_availability(request: Request):
-        if (upload is None and not config.upload_entry_types) or not access.authorized(request):
+        if ((upload is None and not config.upload_entry_types and batch_limits is None)
+                or not access.authorized(request)):
             return {'available': False}
         label = upload.profile.targetLabel if upload else config.upload_target_label or config.upload_target_key
         result = {'available': True, 'targetLabel': label, 'draftsAvailable': drafts is not None}
@@ -51,47 +42,18 @@ def register_upload_routes(app: FastAPI, config: Settings, upload: ExperimentUpl
             result['entryTypes'] = list(config.upload_entry_types)
         if upload is None:
             result['experimentAvailable'] = False
+        if batch_limits is not None:
+            result['batchAvailable'] = True
+            result['batchLimits'] = batch_limits.model_dump()
         return result
 
     if upload is None:
         return
 
-    async def read_file(request: Request) -> tuple[str, bytes]:
-        if request.headers.get('Content-Type', '').split(';')[0].lower() != 'multipart/form-data':
-            raise HTTPException(status_code=415, detail='Expected one multipart file')
-        max_body = config.upload_max_bytes + 16 * 1024
-        length = request.headers.get('Content-Length', '')
-        if not length.isascii() or not length.isdecimal() or len(length) > 12:
-            raise HTTPException(status_code=411, detail='A bounded Content-Length is required')
-        if int(length) > max_body:
-            raise HTTPException(status_code=413, detail='Upload exceeds the configured size limit')
-        consumed = 0
-
-        async def bounded_receive():
-            nonlocal consumed
-            message = await request.receive()
-            consumed += len(message.get('body', b''))
-            if consumed > max_body:
-                raise HTTPException(status_code=413, detail='Upload exceeds the configured size limit')
-            return message
-
-        limited = Request(request.scope, receive=bounded_receive)
-        try:
-            async with timeout(config.upload_deadline), limited.form(max_files=1, max_fields=0) as form:
-                file = form.get('file')
-                if len(form) != 1 or not isinstance(file, UploadFile) or not file.filename:
-                    raise HTTPException(status_code=400, detail='Expected one file field')
-                name = PurePosixPath(file.filename.replace('\\', '/')).name
-                if not name or len(name) > 200 or any(ord(char) < 32 for char in name):
-                    raise HTTPException(status_code=400, detail='Invalid filename')
-                if not name.lower().endswith(('.csv', '.xlsx')):
-                    raise HTTPException(status_code=415, detail='Expected CSV or XLSX')
-                source = await file.read(config.upload_max_bytes + 1)
-                if len(source) > config.upload_max_bytes:
-                    raise HTTPException(status_code=413, detail='File exceeds the configured size limit')
-        except TimeoutError as exc:
-            raise HTTPException(status_code=408, detail='File transfer timed out') from exc
-        return name, source
+    read_file = partial(
+        read_upload_file, max_bytes=config.upload_max_bytes, deadline=config.upload_deadline,
+        suffixes=('.csv', '.xlsx'), type_detail='Expected CSV or XLSX',
+    )
 
     @app.post(f'{ROOT}/{{request_id}}', response_model=UploadResult, openapi_extra=FILE_REQUEST)
     async def post_upload(request_id: UUID, request: Request):

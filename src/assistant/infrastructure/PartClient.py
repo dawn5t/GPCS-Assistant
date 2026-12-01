@@ -121,7 +121,10 @@ class PartClient:
                                                      for identity, value in sorted(values.items())]))
 
     async def candidates(self, name: str) -> list[int]:
-        selected = []
+        return (await self.candidate_ids({name}))[name]
+
+    async def candidate_ids(self, names: set[str]) -> dict[str, list[int]]:
+        selected: dict[str, list[int]] = {name: [] for name in names}
         coverage = None
         last_id = 0
         for index in range(1, self.max_pages + 1):
@@ -142,9 +145,9 @@ class PartClient:
                 if item.ID <= last_id:
                     raise PartTargetError('catalog_changed', 'The part catalog does not have increasing unique IDs.')
                 last_id = item.ID
-                if item.name == name:
-                    selected.append(item.ID)
-                    if len(selected) > self.max_candidates:
+                if item.name in selected:
+                    selected[item.name].append(item.ID)
+                    if len(selected[item.name]) > self.max_candidates:
                         raise PartTargetError('catalog_candidate_limit', 'Too many same-name parts for complete lookup.')
             if index >= page.pageCount:
                 return selected

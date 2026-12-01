@@ -72,17 +72,21 @@ class MethodDrafts:
     def receipt(self, request_id: str) -> MethodReceipt | None:
         return self.store.receipt(request_id)
 
+    async def preview(self, draft_id: str, source: MethodFields) -> MethodDraft:
+        digest = hashlib.sha256(source.model_dump_json().encode()).hexdigest()
+        draft = MethodDraft(draft_id=draft_id, created_from=digest, source=source,
+                            fields=source, issues=[], frozen=None)
+        return await self._review(draft)
+
     async def create(self, draft_id: str, source: MethodFields) -> MethodDraft:
         # Compare repeated creation against the initial fields even after edits.
-        digest = hashlib.sha256(source.model_dump_json().encode()).hexdigest()
         prior = self.store.get(draft_id)
         if prior is None:
-            draft = await self._review(MethodDraft(draft_id=draft_id, created_from=digest, source=source,
-                                                  fields=source, issues=[], frozen=None))
+            draft = await self.preview(draft_id, source)
             if self.store.create(draft):
                 return draft
             prior = self.get(draft_id)
-        if prior.created_from != digest:
+        if prior.created_from != hashlib.sha256(source.model_dump_json().encode()).hexdigest():
             raise MethodDraftConflict('This draft ID already identifies different method input.')
         return prior
 

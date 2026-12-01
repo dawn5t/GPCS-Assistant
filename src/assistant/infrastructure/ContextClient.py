@@ -101,6 +101,10 @@ class ContextClient:
                              spec=sorted(metadata, key=lambda entry: entry.ID), formal=formal)
 
     async def name_exists(self, name: str) -> bool:
+        return bool((await self.candidate_ids({name}, stop_first=True))[name])
+
+    async def candidate_ids(self, names: set[str], *, stop_first: bool = False) -> dict[str, list[int]]:
+        selected: dict[str, list[int]] = {name: [] for name in names}
         coverage = None
         last_id = 0
         for index in range(1, self.max_pages + 1):
@@ -117,14 +121,14 @@ class ContextClient:
                 raise ContextTargetError('catalog_changed', 'The context catalog is incomplete or changed.')
             if page.pageCount > self.max_pages:
                 raise ContextTargetError('catalog_page_limit', 'The context catalog exceeds the lookup page limit.')
-            found = False
             for item in result.items:
                 if item.ID <= last_id:
                     raise ContextTargetError('catalog_changed', 'The context catalog lacks increasing unique IDs.')
                 last_id = item.ID
-                found |= item.name == name
-            if found or index >= page.pageCount:
-                return found
+                if item.name in selected:
+                    selected[item.name].append(item.ID)
+            if (stop_first and any(selected.values())) or index >= page.pageCount:
+                return selected
         raise ContextTargetError('catalog_page_limit', 'The context catalog exceeds the lookup page limit.')
 
     async def register(self, formal: ContextInput, filename: str, content: bytes) -> int:
