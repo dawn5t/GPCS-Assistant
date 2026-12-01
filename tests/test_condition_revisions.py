@@ -57,6 +57,61 @@ def test_value_evidence_must_point_to_the_real_filter_occurrence():
     assert calls == []
 
 
+@pytest.mark.parametrize('placeholder,keep_batch', [(False, False), (True, False), (True, True)])
+def test_deferred_value_does_not_submit_an_empty_model_placeholder(placeholder, keep_batch):
+    first = ('Show experiment IDs and links for exact host Host-X, '
+             + ('Batch >= 4, ' if keep_batch else '')
+             + 'restricted to one Medium value in its records. I still need to tell you the value.')
+    reply = 'Use Broth-A for Medium.'
+    conditions = [{'field': 'Medium', 'op': 'eq', 'value': ''}] if placeholder else []
+    evidence = [{'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'Host-X'}]
+    if placeholder:
+        evidence.append({'role': 'filter', 'path': 'action.conditions[0].field', 'quote': 'Medium'})
+    if keep_batch:
+        evidence.append({'role': 'filter', 'path': f'action.conditions[{len(conditions)}].value', 'quote': 'Batch >= 4'})
+        conditions.append({'field': 'Batch', 'op': 'gte', 'value': 4})
+    partial = {
+        'action': {'tool': 'experiment_search', 'hosts': [{'value': 'Host-X'}], 'conditions': conditions},
+        'presentation': {'columns': ['experimentId', 'source']},
+        'requirements': evidence,
+        'unresolvedRequirements': ['Medium value not provided'],
+    }
+    supplied = search([('Medium', 'Broth-A')])
+    supplied['continuation'] = 'clarification'
+    calls = []
+    with scenario_client({first: [partial, {'changes': []}], reply: supplied}, catalog(calls)) as client:
+        client.get('/assistant/capabilities')
+        pending = ask(client, 'defer', first)
+        assert pending['status'] == 'clarification'
+        assert pending['sources'] == [] and calls == []
+        answer = ask(client, 'supply', reply, pending)
+    assert answer['status'] == 'empty'
+    assert answer['appliedQuery']['hosts'] == [{'value': 'Host-X', 'match': 'exact'}]
+    assert answer['display']['columns'] == ['experimentId', 'source']
+    assert calls == [['Batch', 'Medium'] if keep_batch else ['Medium']]
+
+
+@pytest.mark.parametrize('ending', [
+    'Include a Medium restriction. Also filter on Temperature. I still need to tell you both values.',
+    'Include a Medium restriction. I will provide the Temperature and Medium values later.',
+    'Filter on Temperature and Medium. I still need to tell you both values.',
+    'Filter on Temperature and Medium. I will provide the values later.',
+])
+def test_an_empty_placeholder_cannot_hide_another_deferred_field(ending):
+    question = 'Show experiments for exact host Host-X. ' + ending
+    partial = {
+        'action': {'tool': 'experiment_search', 'hosts': [{'value': 'Host-X'}],
+                   'conditions': [{'field': 'Medium', 'op': 'eq', 'value': ''}]},
+        'requirements': [{'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'Host-X'}],
+        'unresolvedRequirements': ['Medium value not provided'],
+    }
+    calls = []
+    with scenario_client({question: [partial, {'changes': []}]}, catalog(calls)) as client:
+        client.get('/assistant/capabilities')
+        expect_plan_unverified(client, 'defer-two', question)
+    assert calls == []
+
+
 @pytest.mark.parametrize('wording,replace_with,retained', [
     ('Beta', 'Beta', '其他照旧'),
     ('Beta-X', 'Beta-X', '其他照刚才'),

@@ -16,7 +16,7 @@ from assistant.application.Query import (
 )
 from assistant.application.agent.ConditionFields import (
     FIELD_ALIASES, KEEP_FILTERS, UNSPECIFIED_REMOVAL, ambiguous_condition_value, check_conditions, condition_mentions, normalize_condition_fields,
-    fill_search_value, missing_search_value, prepare_misplaced_condition_value, requested_removals, standalone_bound,
+    defer_search_value, fill_search_value, prepare_misplaced_condition_value, requested_removals, standalone_bound,
 )
 from assistant.application.agent.Followups import remove_search_echoes, revise_query
 from assistant.application.agent.RecordResume import resume_record
@@ -553,6 +553,12 @@ async def _propose(model, message, current, previous=None, *, language=None,
             misplaced_field = None
             if proposal.continuation == 'revision' and base is last and isinstance(prior, SearchAction):
                 misplaced_field = prepare_misplaced_condition_value(proposal, message, prior)
+            mentions = condition_mentions(question, action.conditions if isinstance(action, SearchAction) else [])
+            if filled_condition:
+                mentions = [mention for mention in mentions if mention.field.casefold() != filled_condition.field.casefold()]
+                mentions.append(filled_condition)
+            waiting_field = (defer_search_value(proposal, question, mentions)
+                             if proposal.continuation == 'new' else None)
             record_projection(proposal, question)
             method_content = (_method_evidence_content(question)
                               if isinstance(action, ObjectAction) and action.tool == 'experiment_method' else None)
@@ -596,12 +602,6 @@ async def _propose(model, message, current, previous=None, *, language=None,
                             errors.append('Use the actual query for lookup evidence. A format example only specifies presentation.')
                             if requirement.path == 'action.recordId':
                                 evidence_paths.add(requirement.path)
-            mentions = condition_mentions(question, proposal.action.conditions if isinstance(proposal.action, SearchAction) else [])
-            if filled_condition:
-                mentions = [mention for mention in mentions if mention.field.casefold() != filled_condition.field.casefold()]
-                mentions.append(filled_condition)
-            waiting_field = (missing_search_value(proposal, question, mentions)
-                             if proposal.continuation == 'new' else None)
             if (proposal.action.tool in ('experiment_search', 'clarification') and proposal.continuation == 'new'
                     and len({(item.field, item.op, item.scope) for item in mentions}) > MAX_SEARCH_CONDITIONS):
                 request = DialogueAction(tool='clarification', missingSlot='condition', reason=text(language, 'conditions_limit'))

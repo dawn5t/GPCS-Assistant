@@ -45,7 +45,8 @@ _FIELD_SCOPES = {
     'effective': re.compile(r'有效(?:条件)?\s*$|\beffective(?:\s+condition)?\s*$', re.I),
 }
 _SAME_RECORD = re.compile(r'同一(?:条)?(?:测量)?记录|\bsame\s+(?:measurement\s+)?record\b', re.I)
-_CLAUSE_END = re.compile(r'[，、。；？！,;?!\r\n]|\.(?=\s|$)|(?:并且|以及|并|且|或)|\b(?:and|or|but)\b', re.I)
+_DEFERRED_CLAUSE_END = re.compile(r'[，、。；？！,;?!\r\n]')
+_CLAUSE_END = re.compile(_DEFERRED_CLAUSE_END.pattern + r'|(?:并且|以及|并|且|或)|\b(?:and|or|but)\b', re.I)
 _COLUMN_LABEL = re.compile(r'(?:列名|表头|展示列|输出字段|\b(?:column|header)(?:\s+name)?)\s*[:：]?\s*$', re.I)
 _DISPLAY_SUFFIX = re.compile(r'\s*(?:这一列|这列|的列名|字段名|(?:column|header|values?)\b)', re.I)
 _SET_VALUE = re.compile(r'\s*(?:(?:改|换|替换|设置)(?:成|为|用)|(?:set|change|switch)(?:\s+it)?\s+to)\s*', re.I)
@@ -57,6 +58,8 @@ KEEP_FILTERS = re.compile(
 _VALUE_EDIT_END = re.compile(r'\s*(?:(?:吧|即可|就行|please\b)\s*)?(?:[，,。.!！]+\s*)?', re.I)
 _VALUE_CHOICE = r'\s*(?:(?:use|try|just|make it)\s+|(?:那就|就|那)?\s*(?:换成|改成|用|选)?)?\s*'
 _VALUE_FOR_FIELD = re.compile(r'\bfor\s+(?:the\s+)?|作为\s*', re.I)
+_VALUE_CLAUSE_END = re.compile(_CLAUSE_END.pattern + r'|\.(?=\s|$)', re.I)
+_CONDITION_PATH = re.compile(r'(?:action\.)?conditions\[([0-9]{1,3})\](.*)')
 _BARE_VALUE = re.compile(r'\s*([A-Za-z0-9][A-Za-z0-9_.+-]*[A-Za-z0-9_+-]|[A-Za-z0-9])')
 _NEGATED = re.compile(r'不(?:是|为|等于|含)|排除|除外|\b(?:not|except|exclude)\b|[!≠]=?', re.I)
 _VALUE_TO_BE_GIVEN = re.compile(
@@ -98,11 +101,10 @@ class ConditionCheck:
     verified_value_change: bool = False
 
 
-def missing_search_value(plan: QueryPlan, message: str, mentions: list[ConditionMention]) -> str | None:
-    """Identify an explicitly deferred equality operand, independently of the model's error label."""
+def defer_search_value(plan: QueryPlan, message: str, mentions: list[ConditionMention]) -> str | None:
+    """Validate a deferred equality operand and remove an empty draft slot for that field."""
     action = plan.action
-    if (not isinstance(action, SearchAction) or len(plan.unresolvedRequirements) != 1
-            or len(action.conditions) >= MAX_SEARCH_CONDITIONS):
+    if not isinstance(action, SearchAction) or len(plan.unresolvedRequirements) != 1:
         return None
     wording = QUOTED_NAME.sub(' ', without_format_examples(message))
     if _ALTERNATIVE_FILTER.search(wording):
@@ -113,25 +115,55 @@ def missing_search_value(plan: QueryPlan, message: str, mentions: list[Condition
     unresolved = plan.unresolvedRequirements[0]
     if not _VALUE_TO_BE_GIVEN.search(unresolved):
         return None
+    bound = {item.field.casefold() for item in mentions}
     fields = set()
+    reported = set()
     for label, field in labels.items():
-        declared = re.compile(r'(?<![A-Za-z0-9_.-])' + re.escape(label) + r'(?![A-Za-z0-9_-]|\.(?=[A-Za-z0-9_.-]))', re.I)
-        if not declared.search(unresolved) and not re.search(r'\b' + re.escape(field) + r'\b', unresolved, re.I):
+        if field.casefold() in bound:
             continue
+        declared = re.compile(r'(?<![A-Za-z0-9_.-])' + re.escape(label) + r'(?![A-Za-z0-9_-]|\.(?=[A-Za-z0-9_.-]))', re.I)
         for occurrence in declared.finditer(wording):
             prefix = wording[:occurrence.start()]
+            if label == 'Condition' and occurrence[0] != label and not _FIELD_LABEL.search(prefix):
+                continue
+            clause = (_DEFERRED_CLAUSE_END.split(prefix)[-1]
+                      + _DEFERRED_CLAUSE_END.split(wording[occurrence.start():], maxsplit=1)[0])
+            if not _VALUE_TO_BE_GIVEN.search(clause) or _COLUMN_LABEL.search(prefix):
+                continue
             comparison = _COMPARISON.match(wording, occurrence.end())
             if (comparison and comparison.lastgroup != 'eq') or any(
                     pattern.search(prefix) for scope, pattern in _FIELD_SCOPES.items() if scope != 'record'):
                 return None
-            clause = _CLAUSE_END.split(prefix)[-1] + re.split(_CLAUSE_END, wording[occurrence.start():], maxsplit=1)[0]
-            if _VALUE_TO_BE_GIVEN.search(clause) and not _COLUMN_LABEL.search(prefix):
-                fields.add(field)
-    if len(fields) != 1:
+            fields.add(field)
+            if declared.search(unresolved) or re.search(r'\b' + re.escape(field) + r'\b', unresolved, re.I):
+                reported.add(field)
+    if len(fields) != 1 or fields != reported:
         return None
     field = fields.pop()
-    if any(item.field.casefold() == field.casefold() for item in (*mentions, *action.conditions)):
+    positions = [index for index, item in enumerate(action.conditions)
+                 if FIELD_ALIASES.get(item.field, item.field).casefold() == field.casefold()]
+    if len(positions) > 1 or len(action.conditions) - len(positions) >= MAX_SEARCH_CONDITIONS:
         return None
+    if positions:
+        index = positions[0]
+        placeholder = action.conditions[index]
+        if (placeholder.value != '' or placeholder.op != 'eq' or placeholder.scope != 'record'
+                or placeholder.unit is not None):
+            return None
+        del action.conditions[index]
+        retained = []
+        for requirement in plan.requirements:
+            path = _CONDITION_PATH.fullmatch(requirement.path)
+            if path:
+                position = int(path[1])
+                if position == index:
+                    continue
+                if position > index:
+                    requirement.path = f'action.conditions[{position - 1}]{path[2]}'
+            elif not action.conditions and requirement.path in ('conditions', 'action.conditions'):
+                continue
+            retained.append(requirement)
+        plan.requirements = retained
     return field
 
 
@@ -169,7 +201,7 @@ def fill_search_value(saved: QueryPlan, proposal: QueryPlan, field: str,
     named_field = None if begins_with_field else _VALUE_FOR_FIELD.search(unquoted, prefix.end())
     if named_field:
         tail = wording[named_field.end():]
-        if (_CLAUSE_END.search(unquoted, prefix.end(), named_field.start()) or
+        if (_VALUE_CLAUSE_END.search(unquoted, prefix.end(), named_field.start()) or
                 not re.fullmatch(name + r'\s*(?:[,，]?\s*please|即可|就行)?[。.!！\s]*', tail, re.I)):
             return None
         operand = wording[:named_field.start()].rstrip()
