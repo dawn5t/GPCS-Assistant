@@ -15,7 +15,8 @@ _EXPERIMENT_LIST_FOR_PART = re.compile(
     r'experiments\s+for\s+(?:(?:this|that|the\s+current)\s+)?part\b', re.I,
 )
 _EXPERIMENT_LIST_CHOICE = re.compile(
-    r'^\s*(?:那就|改为|就)?(?:只|仅)?(?:要|给我?|列出?|看)?\s*实验(?:清单|列表)(?:[，。？！、,!?.\s]|$)|'
+    r'^\s*(?:那就|改为|就)?(?:只|仅)?(?:要|给我?|列出?|看)?\s*实验(?:清单|列表)'
+    r'(?:\s*(?:就好|就行|即可))?(?:[，。？！、,!?.\s]|$)|'
     r'^\s*(?:just|only)?\s*(?:the\s+)?experiment\s+list\b', re.I,
 )
 _UNCONFIRMED_CHOICE = re.compile(

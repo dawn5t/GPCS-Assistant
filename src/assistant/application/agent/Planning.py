@@ -23,7 +23,7 @@ from assistant.application.agent.RecordResume import confirmed_record_parent, re
 from assistant.application.agent.RecordProjection import record_projection
 from assistant.application.agent.QueryIntent import (
     QUOTED_NAME, standalone_target, explicit_context_scope, excluded_object_mentions, has_named_target, numbered_mentions,
-    failed_request_target, record_replacement_matches, short_context_scope, typed_reference, without_format_examples,
+    failed_request_target, pauses_lookup, record_replacement_matches, short_context_scope, typed_reference, without_format_examples,
 )
 from assistant.application.agent.Validation import (
     host_change_operands, identifies_successful_task, normalize_hosts, requires_exact_title, resolve_reference, validate_plan,
@@ -170,6 +170,8 @@ async def plan(model, message, current, previous=None, *, language=None,
                failed_plan: PlannedQuery | None = None,
                selected_scope: Literal['page','previous'] | None = None,
                failed_draft: UnverifiedDraft | None = None) -> PlannedQuery | PendingClarification:
+    if pending and pauses_lookup(message):
+        return PlannedQuery(QueryPlan(action=DialogueAction(tool='conversation', reason='query_paused')), message)
     if pending and pending.failed_target and pending.plan and isinstance(pending.plan.action, ObjectAction):
         selection = short_context_scope(message)
         prior_target = pending.failed_target

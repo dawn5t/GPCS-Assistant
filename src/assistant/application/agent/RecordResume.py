@@ -67,8 +67,9 @@ _CONFIRM_ID = re.compile(
 _AFFIRMATION = re.compile(r"\s*(?:(?:它|这个|那个|编号|名称|名字|(?:父|所属)?实验)?(?:就是|是|叫|叫做|名为)|"
                           r"(?:it(?:'s| is)|that(?:'s| is)|(?:the )?(?:name|ID) is|(?:the )?experiment (?:named|called)))", re.I)
 _EXPERIMENT_NAME = re.compile(
-    r'(?:父|所属)?实验(?:名称|名)?(?:是|为|叫)?|'
-    r'(?:(?:its|the|this|that)\s+)?(?:parent\s+)?experiment(?:\s+(?:(?:is\s+)?(?:named|called)|name\s+is))?', re.I)
+    r'(?:完整\s*)?(?:父|所属)?实验(?:(?:的)?(?:完整\s*)?(?:名称|标题|名))?(?:是|为|叫)?|'
+    r'(?:(?:its|the|this|that)\s+)?(?:parent\s+)?experiment(?:\s+(?:(?:is\s+)?(?:named|called)|name\s+is))?|'
+    r'(?:the\s+)?(?:(?:full|complete|exact)\s+)?(?:parent\s+)?experiment\s+(?:title|name)\s+is', re.I)
 _OTHER_SLOT = re.compile(r'样本|元件|温度|浓度|\b(?:sample|part|temperature|concentration)\b', re.I)
 _RECORD_LABEL = re.compile(r'记录|\brecord\b', re.I)
 _CORRECTION_ASIDE = re.compile(
@@ -80,7 +81,7 @@ _VERIFICATION_ASIDE = re.compile(
     r"|(?:我)?(?:还)?不知道(?:它的)?(?:名字|名称))", re.I)
 _CONTINUE_LOOKUP = re.compile(
     r'(?:请\s*)?(?:继续|接着)\s*(?:查(?:看|询)?|读(?:取)?)\s*'
-    r'(?:上一(?:行|条(?:记录)?)|刚才(?:的)?那(?:一)?(?:行|条(?:记录)?))|'
+    r'(?:上一(?:行|条(?:记录)?)|刚才(?:的)?那(?:一)?(?:行|条(?:记录)?)|即可|就行|就好)|'
     r'(?:请\s*)?按(?:照)?\s*(?:上面|上文|先前|上一轮|刚才)(?:的)?\s*(?:测量)?记录(?:号|编号)?'
     r'\s*(?:继续|接着)\s*(?:查(?:看|询)?|读(?:取)?|核(?:实|对))|'
     r'(?:please\s+)?(?:continue\s+(?:with|reading)|keep\s+reading)\s+'

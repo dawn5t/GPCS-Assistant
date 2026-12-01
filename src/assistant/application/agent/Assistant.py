@@ -312,7 +312,7 @@ class Assistant:
                 elif action.reason:
                     result['summary'] = literal(action.reason[:self.config.chat_reply_chars])
             else:
-                reason = action.reason if action.reason in ('greeting', 'thanks', 'help') else 'help'
+                reason = action.reason if action.reason in ('greeting', 'thanks', 'help', 'query_paused') else 'help'
                 result.update(status='answer', summary=text(options.language, reason))
             return result
         if isinstance(action,SearchAction):

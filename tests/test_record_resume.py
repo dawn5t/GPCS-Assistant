@@ -258,10 +258,14 @@ def test_answering_the_parent_question_executes_the_saved_record_query():
 @pytest.mark.parametrize('wording,slot,literal,allowed', [
     ('实验是 742 号，请继续查上一行。', 'experimentId', '742', True),
     ('实验是 742 号，请继续查刚才的那行。', 'experimentId', '742', True),
+    ('属于实验 742，接着查即可。', 'experimentId', '742', True),
     ('Its parent experiment is named “demo-catalog-title”.', 'experimentName', 'demo-catalog-title', True),
+    ('The full experiment title is “demo-catalog-title”.', 'experimentName', 'demo-catalog-title', True),
     ('实验是 742 号，可能是 743 号。', 'experimentId', '742', False),
     ('Its parent experiment is not named “demo-catalog-title”.', 'experimentName', 'demo-catalog-title', False),
+    ('The full experiment title is not “demo-catalog-title”.', 'experimentName', 'demo-catalog-title', False),
     ('实验是 742 号，请查另一个实验。', 'experimentId', '742', False),
+    ('属于实验 742，接着查实验 743 即可。', 'experimentId', '742', False),
 ])
 @pytest.mark.parametrize('whole_quote', [False, True])
 def test_parent_assertion_completes_only_the_pending_record(wording, slot, literal, allowed, whole_quote):

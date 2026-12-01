@@ -501,6 +501,20 @@ def short_context_scope(fragment: str) -> str | None:
     return None
 
 
+_PAUSE_LOOKUP = re.compile(
+    r'(?:^|[,，。；;!?？！\n]|\.\s+)\s*'
+    r"(?:(?:先|暂时)?\s*(?:别|不要)(?:继续)?查(?:询)?|暂停(?:查询|检索)?|"
+    r"(?:please\s+)?(?:(?:do\s+not|don['’]t)\s+(?:search|query|look\s+it\s+up)|hold\s+off|pause(?:\s+the\s+search)?)"
+    r"(?:\s+for\s+now)?)\s*[。.!！？?]*\s*$", re.I,
+)
+
+
+def pauses_lookup(question: str) -> bool:
+    # A quoted object still occupies the operand slot of a negated lookup.
+    wording = QUOTED_NAME.sub('…', without_format_examples(question))
+    return _PAUSE_LOOKUP.search(wording) is not None
+
+
 def explicit_context_scope(question: str) -> str | None:
     question = without_format_examples(question)
     question = QUOTED_NAME.sub(lambda match: ' ' * len(match[0]), without_format_examples(question))

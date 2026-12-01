@@ -331,7 +331,8 @@ def test_record_identifier_needs_fresh_evidence_when_experiment_changes():
         assert [(f['experimentId'],f['recordId']) for f in done['facts']] == [('12','2_8')]
 
 
-@pytest.mark.parametrize('misread', ['revision', 'new', 'granularity_evidence', 'negated_grain', 'display_label'])
+@pytest.mark.parametrize('misread', ['revision', 'new', 'granularity_evidence', 'projection_evidence',
+                                     'negated_grain', 'display_label', 'cancelled_grain'])
 def test_short_clarification_continues_the_pending_part_and_not_the_previous_one(misread):
     queries = []
     reads = []
@@ -360,9 +361,17 @@ def test_short_clarification_continues_the_pending_part_and_not_the_previous_one
             {'role': 'range', 'path': 'action.resultKind', 'quote': '实验清单', 'source': 'current'},
         ]}
         repair = {'changes': [], 'evidence': []}
-    reply = {'negated_grain': '不要实验清单。',
+    if misread in ('projection_evidence', 'cancelled_grain'):
+        wrong = {**part_plan('84'), 'continuation': 'clarification', 'requirements': [
+            {'role': 'presentation', 'path': 'action.resultKind', 'quote': '实验列表', 'source': 'current'},
+        ]}
+        repair = {'changes': [], 'evidence': []}
+    reply = {'projection_evidence': '实验列表就好。', 'negated_grain': '不要实验清单。',
+             'cancelled_grain': '实验列表就好。等等，先别查。',
              'display_label': '先别查，把表头叫做“实验清单”。'}.get(misread, '实验清单')
     proposals = {first: part_plan('58'), ambiguous: clarification, reply: [wrong, repair]}
+    if misread == 'cancelled_grain':
+        proposals['实验列表'] = wrong
     with scenario_client(proposals, upstream) as client:
         client.get('/assistant/capabilities')
         a = ask(client, 'first', first)
@@ -375,13 +384,42 @@ def test_short_clarification_continues_the_pending_part_and_not_the_previous_one
             assert_plan_unverified(response, 'follow-up', b['conversationId'])
             assert reads == prior_reads
             return
-        resolved = ask(client, 'follow-up', reply, b)
+        if misread == 'cancelled_grain':
+            prior_reads = reads[:]
+            paused = ask(client, 'pause', reply, b)
+            assert reads == prior_reads
+            assert not paused['sources'] and '暂停' in paused['summary']
+            resolved = ask(client, 'resume', '实验列表', paused)
+        else:
+            resolved = ask(client, 'follow-up', reply, b)
     assert a['status'] == 'answer'
     assert b['status'] == 'clarification'
     assert '实验清单' in b['summary']
     assert resolved['status'] == 'answer'
     assert [source['sourceId'] for source in resolved['sources']] == ['part:84', 'experiment:85']
     assert queries == ['/api/part/58/experiments', '/api/part/84/experiments']
+
+
+def test_excluding_a_named_object_does_not_pause_a_new_lookup():
+    first = '我想看元件 84 的关联数据。'
+    reply = '改查实验 99 的登记方法，先别查“旧实验”。'
+    waiting = {'action': {'tool': 'clarification', 'missingSlot': 'result_kind'}}
+    new_lookup = {'action': {'tool': 'experiment_method',
+                             'target': {'type': 'experiment', 'mode': 'id', 'id': '99'}}}
+    reads = []
+
+    def catalog(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(request.url.path)
+        return httpx.Response(200, json={'ID': 99, 'name': 'New experiment', 'records': [], 'methodID': None})
+
+    with scenario_client({first: waiting, reply: new_lookup}, catalog) as client:
+        client.get('/assistant/capabilities')
+        first_answer = ask(client, 'pending', first)
+        answer = ask(client, 'switch', reply, first_answer)
+    assert answer['experimentMethod']['experimentId'] == '99'
+    assert reads == ['/api/experiment/detail/99']
 
 
 @pytest.mark.parametrize('followup, evidence, widen_in_repair, relation', [
