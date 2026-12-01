@@ -264,12 +264,15 @@ def test_two_alternatives_for_one_condition_report_the_capability_limit(model_co
     ('先查 Alpha。', 'Alpha', 'Alpha'),
     ('先选第二项。仍用原宿主和实验编号、来源。', 'Beta', 'Beta'),
     ('Check only the first option. Keep the same host and columns.', 'Alpha', 'Alpha'),
+    pytest.param('那就先只取 Beta，仍按上次宿主给出编号和来源。', 'Beta', 'Beta', id='choose-value-retain-host'),
+    pytest.param('先选第二项，按刚才的宿主列出实验编号和出处。', 'Beta', 'Beta', id='choose-order-retain-host'),
     ('先单独查 Beta。', 'Alpha', None),
     ('Alpha 或 Beta 都可以。', 'Alpha', None),
     ('Alpha 和 Beta 都查。', 'Alpha', None),
     ('不要查 Beta。', 'Beta', None),
     ('查 Gamma。', 'Gamma', None),
     ('先查 Beta，同时改宿主为 Host-B。', 'Beta', None),
+    pytest.param('先取 Beta，仍按上次宿主给出名称和来源。', 'Beta', None, id='choose-value-different-columns'),
     ('另外，请帮我保存新记录。', None, None),
 ])
 @pytest.mark.parametrize('unresolved,union_phrase', [

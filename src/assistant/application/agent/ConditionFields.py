@@ -92,16 +92,19 @@ _ALTERNATIVE_FILTER = re.compile(r'或者?|\s+or\s+', re.I)
 _VALUE_ALTERNATIVE = re.compile(r'\s*[,，]?\s*(?:或者?|或是|\bor\b)\s*(?:恰好是|等于|为|是|exactly\b|=)?\s*', re.I)
 _ALTERNATIVE_END = re.compile(r'\s*(?:都要|均可|任一即算)\s*(?=$|[，、。；？！,;?!])')
 _OPTION_START = re.compile(
-    r'\s*(?:(?:那(?:就)?\s*)?(?:先\s*)?(?:单独|只|仅)?\s*(?:查询|查|选|用|看)\s*'
+    r'\s*(?:(?:那(?:就)?\s*)?(?:先\s*)?(?:单独|只|仅)?\s*(?:查询|选取|查|选|取|用|看)\s*'
     r'|(?:(?:then|please|just)\s+)*(?:check|search|use|try|select)\s+(?:only\s+)?)?', re.I,
 )
 _OPTION_END = re.compile(
     r'\s*(?:这一种|这个|这项|\bonly\b|\bfirst\b)?\s*[。.!！]*\s*'
     r'(?:(?:[,，。.]\s*)?(?:(?:仍用|沿用|保留)\s*(?:原(?:来的?)?)?'
-    r'(?:宿主(?:标签)?(?:(?:和|及|与)(?:原(?:有)?(?:输出|展示)列|实验编号、?来源|实验编号和来源))?|原列|输出列)'
+    r'(?:宿主(?:标签)?(?:(?:和|及|与)原(?:有)?(?:输出|展示)列)?|原列|输出列)'
+    r'|(?:仍|还)?(?:按|依照)\s*(?:上次|上一轮|刚才的?|原(?:来的?)?)\s*宿主(?:标签)?'
     r'|(?:原)?宿主(?:和|及|与)(?:输出列|展示列|原列)\s*沿用(?:前面|上次|原样)'
-    r'|(?:keep|retain)\s+(?:the\s+)?(?:same|original)\s+(?:host(?:\s+and\s+(?:the\s+)?(?:columns|output))?|columns))'
-    r'\s*[。.!！]*)?', re.I,
+    r'|(?:keep|retain)\s+(?:the\s+)?(?:same|original)\s+(?:host(?:\s+and\s+(?:the\s+)?(?:columns|output))?|columns)))?'
+    r'(?:\s*[,，]?\s*(?:给(?:出)?|列出|展示|返回|和|及|与)\s*'
+    r'(?P<columns>(?:实验)?编号\s*(?:和|及|与|、)?\s*(?:来源|出处)))?'
+    r'\s*[。.!！]*\s*', re.I,
 )
 _OPTION_ORDER = re.compile(r'(?:第\s*(?P<zh>[一二12])\s*(?:个|项|种)|(?:the\s+)?(?P<en>first|second)(?:\s+(?:one|option|value))?)', re.I)
 
@@ -225,8 +228,13 @@ def _omit_conditions(plan: QueryPlan, action: SearchAction, positions: set[int])
     plan.requirements = requirements
 
 
-def _chosen_value(condition: Condition, question: str, reply: str,
-                  choices: tuple[str, str]) -> tuple[str, int, int, int] | None:
+def _option_tail_matches(reply: str, end: int, columns: list[str]) -> bool:
+    tail = _OPTION_END.fullmatch(reply, end)
+    return bool(tail and (not tail['columns'] or columns == ['experimentId', 'source']))
+
+
+def _chosen_value(condition: Condition, question: str, reply: str, choices: tuple[str, str],
+                  columns: list[str]) -> tuple[str, int, int, int] | None:
     """Locate the selected operand, using old literal evidence for a reply by position."""
     if condition.value not in choices:
         return None
@@ -236,11 +244,11 @@ def _chosen_value(condition: Condition, question: str, reply: str,
     # word that also appears in selection instructions.
     for start in dict.fromkeys((first.end(), len(mask) - len(mask.lstrip()))):
         literal = _text_operand(mask, start)
-        if literal and literal[0] == condition.value and _OPTION_END.fullmatch(mask, literal[1]):
+        if literal and literal[0] == condition.value and _option_tail_matches(mask, literal[1], columns):
             quoted = QUOTED_NAME.match(mask, start) is not None
             return 'current', start, start + int(quoted), literal[1] - int(quoted)
         order = _OPTION_ORDER.match(mask, start)
-        if order and _OPTION_END.fullmatch(mask, order.end()):
+        if order and _option_tail_matches(mask, order.end(), columns):
             index = 0 if (order['zh'] in ('一', '1') or (order['en'] or '').casefold() == 'first') else 1
             if condition.value != choices[index]:
                 continue
@@ -268,7 +276,8 @@ def fill_search_value(saved: QueryPlan, proposal: QueryPlan, field: str,
     if condition.op != 'eq' or condition.scope != 'record' or condition.unit is not None:
         return None
     if choices is not None:
-        selected = _chosen_value(condition.model_copy(update={'field': field}), question, reply, choices)
+        selected = _chosen_value(condition.model_copy(update={'field': field}), question, reply, choices,
+                                 saved.presentation.columns)
         return _complete_value(saved, condition, field, question, reply, *selected) if selected else None
     labels = {field, *(label for label, key in (FIELD_ALIASES | _FIELD_DESCRIPTIONS).items() if key == field)}
     name = '(?:' + '|'.join(re.escape(label) for label in sorted(labels, key=len, reverse=True)) + ')'
