@@ -10,8 +10,8 @@ from assistant.application.Conversation import PendingClarification
 from assistant.application.Query import ObjectAction, PlannedQuery, PlanUnverified, QueryPlan, QueryValue, Requirement, Target
 from assistant.application.agent.ConditionFields import condition_mentions
 from assistant.application.agent.QueryIntent import (
-    ID_WIDTH, QUOTED_NAME, numbered_mentions, record_reference_matches, single_record_reference, standalone_target,
-    without_format_examples,
+    ID_WIDTH, QUOTED_NAME, excluded_object_mentions, numbered_mentions, record_reference_matches, single_record_reference,
+    standalone_target, without_format_examples,
 )
 from assistant.application.agent.RecordProjection import only_record_projection
 from assistant.application.agent.Validation import validate_plan
@@ -62,7 +62,8 @@ _UNCERTAIN = re.compile(
 _EXCLUDED = re.compile(r'不是|不对|排除|(?:先)?(?:别|不要|不用|暂缓|暂停)查|\b(?:not|never|exclude\w*)\b', re.I)
 _CLAUSE_END = re.compile(r'[,，;；。!?！？\n]|\.(?=\s|$)')
 _CONFIRM_ID = re.compile(
-    r"\s*(?:(?:我)?(?:确认|确定)(?:是|为)|(?:I\s+)?(?:confirmed|verified)\s+(?:that\s+)?it(?:['’]s|\s+is)"
+    r"\s*(?:补(?:上|充)\s*(?=(?:所属|父)?实验\s*(?:号|编号|ID)\s*[:：])|"
+    r"(?:我)?(?:确认|确定)(?:是|为)|(?:I\s+)?(?:confirmed|verified)\s+(?:that\s+)?it(?:['’]s|\s+is)"
     r"|I\s+(?:checked|confirmed|verified)(?:\s+(?:my|the)\s+(?:notes|notebook|records))?\s*:\s*)\s*",
     re.I,
 )
@@ -73,7 +74,9 @@ _AFFIRMATION = re.compile(r"\s*(?:(?:它|这个|那个|编号|名称|名字|(?:�
 _EXPERIMENT_NAME = re.compile(
     r'(?:完整\s*)?(?:父|所属)?实验(?:(?:的)?(?:完整\s*)?(?:名称|标题|名))?(?:是|为|叫)?|'
     r'(?:(?:its|the|this|that|an?)\s+)?(?:parent\s+)?experiment(?:\s+(?:(?:is\s+)?(?:named|called)|name\s+is))?|'
-    r'(?:the\s+)?(?:(?:full|complete|exact)\s+)?(?:parent\s+)?experiment\s+(?:title|name)\s+is', re.I)
+    r'(?:the\s+)?(?:(?:full|complete|exact)\s+)?(?:parent\s+)?experiment\s+(?:title|name)\s+is|'
+    r'(?:(?:I\s+)?(?:found|located)\s+)?(?:the\s+)?(?:full|complete|exact)\s+(?:experiment\s+)?(?:title|name)\s*[:：]',
+    re.I)
 _RECORD_ORIGIN = re.compile(
     r'^(?:it|(?:this|that|the)\s+(?:measurement\s+)?record)\s+'
     r'(?:belongs?\s+to|(?:comes?|came|is)\s+from|(?:was|is)\s+(?:recorded|measured)\s+in)\s+', re.I,
@@ -237,13 +240,17 @@ def _confirmed_target(reply: ExperimentReply, message: str) -> Target | None:
         clause = wording[start:end].strip()
         start = end + 1
         plain = QUOTED_NAME.sub(' ', clause)
-        mentions = {ref.id for ref, _ in numbered_mentions(clause) if ref.type == 'experiment'}
+        references = [(ref, span) for ref, span in numbered_mentions(clause) if ref.type == 'experiment']
+        mentions = {ref.id for ref, _ in references}
         value = operand.search(clause.translate(ID_WIDTH) if reply.experimentId else clause)
         if _UNCERTAIN.search(plain) and (mentions or value or re.search(r'\d|实验|\bexperiment\b', plain, re.I)
                                          or re.fullmatch(r'(?:我|还|我还)?不确定|(?:I(?: am|\x27m) )?(?:unsure|not sure)', plain, re.I)):
             return None
         if _EXCLUDED.search(plain):
-            if value:
+            # Only an explicitly different experiment can be rejected without
+            # withdrawing the pending selection or cancelling the lookup.
+            excluded = {ref.id for ref in excluded_object_mentions(references)}
+            if value or not excluded or mentions != excluded:
                 return None
             continue
         if mentions:
@@ -345,6 +352,10 @@ async def resume_record(model, message: str, pending: PendingClarification) -> P
                 if len(parents) == 1:
                     ref, match = parents[0]
                     reply = reply.model_copy(update={'experimentId':ref.id, 'quote':message[match.start():match.end()]})
+            elif not reply.quote and reply.recordId == saved.action.recordId:
+                # An echoed record is unchanged. Check whether its misplaced
+                # quote actually supplies the pending experiment slot.
+                reply = reply.model_copy(update={'quote': reply.recordQuote})
             if bool(reply.experimentId) != bool(reply.experimentName) and reply.quote and _confirmed_target(reply, message):
                 reply = reply.model_copy(update={'decision':'supply'})
         updated_record = False

@@ -315,6 +315,7 @@ def test_answering_the_parent_question_executes_the_saved_record_query():
     ('I checked: experiment 742 is the right one.', 'experimentId', '742', True),
     ('Its parent experiment is named “demo-catalog-title”.', 'experimentName', 'demo-catalog-title', True),
     ('The full experiment title is “demo-catalog-title”.', 'experimentName', 'demo-catalog-title', True),
+    ('Found the exact title: demo-catalog-title', 'experimentName', 'demo-catalog-title', True),
     ('It belongs to the experiment named “demo-catalog-title”.', 'experimentName', 'demo-catalog-title', True),
     ('This record comes from an experiment called “demo-catalog-title”.', 'experimentName', 'demo-catalog-title', True),
     ('The measurement record was recorded in the experiment named “demo-catalog-title”.',
@@ -323,6 +324,12 @@ def test_answering_the_parent_question_executes_the_saved_record_query():
     ('实验是 742 号，可能是 743 号。', 'experimentId', '742', False),
     ('Its parent experiment is not named “demo-catalog-title”.', 'experimentName', 'demo-catalog-title', False),
     ('The full experiment title is not “demo-catalog-title”.', 'experimentName', 'demo-catalog-title', False),
+    ('For the table header, use the exact title: demo-catalog-title.', 'experimentName', 'demo-catalog-title', False),
+    ('Found the exact title: demo-catalog-title Archive.', 'experimentName', 'demo-catalog-title', False),
+    ('Found the exact title: demo-catalog-title. It is not the parent experiment.', 'experimentName', 'demo-catalog-title', False),
+    ('Found the exact title: demo-catalog-title. Do not use it.', 'experimentName', 'demo-catalog-title', False),
+    ('Found the exact title: demo-catalog-title. That is not the parent but experiment 743 is.',
+     'experimentName', 'demo-catalog-title', False),
     ('It might belong to the experiment named “demo-catalog-title”.', 'experimentName', 'demo-catalog-title', False),
     ('It belongs to the experiment named “demo-catalog-title”?', 'experimentName', 'demo-catalog-title', False),
     ('It belongs to the experiment named “demo-catalog-title”, but I meant record Y_9.',
@@ -367,6 +374,47 @@ def test_parent_assertion_completes_only_the_pending_record(wording, slot, liter
     assert answer['display']['columns'] == ['value', 'unit']
     assert [(f['recordId'], f['value'], f['unit']) for f in answer['facts']] == [('QA-2_5', 0, '')]
     assert [s['sourceId'] for s in answer['sources']] == ['experiment:742']
+
+
+@pytest.mark.parametrize('wording,allowed', [
+    ('补上实验号：742。', True),
+    ('补上实验号：743。', False),
+    ('补上样本号：742。', False),
+    ('先别查实验号：742。', False),
+    ('表头写成实验号：742。', False),
+    ('补上实验号：742。但它不是父实验。', False),
+    ('补上实验号：742。但先不要查。', False),
+    ('补上实验号：742，不是实验743。', True),
+    ('补上实验号：742。但不是它而是实验 743。', False),
+], ids=['parent-id', 'wrong-parent', 'sample-id', 'negated', 'display', 'withdraw', 'do-not-read', 'exclude-other',
+        'replace-parent'])
+def test_a_parent_reply_cannot_turn_an_echo_of_the_saved_record_into_a_change(wording, allowed):
+    question = '请查记录 QA-2_5 的值和单位，带原记录链接。'
+    initial = {'action': {'tool': 'record_measurements', 'recordId': 'QA-2_5',
+                          'target': {'type': 'experiment', 'mode': 'reference', 'reference': 'demonstrative'}},
+               'presentation': {'format': 'table', 'columns': ['value', 'unit', 'source']}}
+    reply = {'decision': 'correct', 'experimentId': '742', 'recordId': 'QA-2_5', 'recordQuote': wording}
+    reads = []
+
+    def catalog(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(request.url.path)
+        return httpx.Response(200, json={'ID': 742, 'name': 'Run 742', 'records': [
+            {'ID': 'QA-2_5', 'name': 'Measurement', 'value': 0, 'unit': ''}]})
+
+    with scenario_client({question: initial, wording: reply}, catalog) as client:
+        client.get('/assistant/capabilities')
+        pending = ask(client, 'record-without-parent', question)
+        assert pending['status'] == 'clarification' and not reads
+        answer = ask(client, 'record-parent', wording, pending)
+    if not allowed:
+        assert answer['status'] == 'clarification' and not reads
+        return
+    assert reads == ['/api/experiment/detail/742']
+    assert answer['display']['columns'] == ['value', 'unit', 'source']
+    assert [(fact['recordId'], fact['value']) for fact in answer['facts']] == [('QA-2_5', 0)]
+    assert [source['sourceId'] for source in answer['sources']] == ['experiment:742']
 
 
 @pytest.mark.parametrize('reply,decision,experiment_quote,record_quote,resume', [
