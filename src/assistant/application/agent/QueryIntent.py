@@ -205,13 +205,17 @@ def _identifier_digits(token: str, *, labelled: bool) -> str | None:
     return str(total + section + (digit or 0)).lstrip('0')
 
 
-def _request_operand(text: str, match: re.Match[str], prefix: str) -> bool:
+def _request_operand(text: str, match: re.Match[str], prefix: str, *, has_target_quote: bool) -> bool:
     end = _TARGET_CLAUSE_END.search(text, match.end())
-    clause = text[match.start() - len(prefix):end.start() if end else len(text)]
-    if not ((end and end[0] in ('?', '？')) or _REQUEST_CLAUSE.match(clause)):
+    boundary = end.start() if end else len(text)
+    clause = text[match.start() - len(prefix):boundary]
+    if (end and end[0] in ('?', '？')) or _REQUEST_CLAUSE.match(clause):
+        return True
+    if not has_target_quote:
         return False
-    return not (_NUMBER_VALUE_TAIL.match(text, match.end()) or _TITLE_WORDS_TAIL.match(text, match.end())
-                or NON_ENTITY_NUMBER.search(prefix))
+    return bool(_TAKE_OPERAND.fullmatch(prefix) or (_REQUEST_TOPIC.fullmatch(prefix)
+                and (_REQUEST_CLAUSE.match(text[match.end():boundary])
+                     or _COLLECTION_REQUEST.match(text[match.end():boundary]))))
 
 
 def _display_operand(prefix: str, tail: str) -> bool:
@@ -254,9 +258,14 @@ def numbered_mentions(question: str, *, target_evidence: tuple[str, ...] = (),
                 or (kind == 'part' and _PART_ASSOCIATION_ID_TAIL.match(tail))
                 or (_ID_TOPIC_TAIL.match(tail) and _ID_TOPIC_PREFIX.search(text, 0, match.start()))
             )
-            if not known_mention and (not (cited_spans or kind == reference_kind)
-                                      or not _request_operand(text, match, prefix)):
-                continue
+            selected_operand = known_mention
+            if not known_mention:
+                if (not (cited_spans or kind == reference_kind) or _NUMBER_VALUE_TAIL.match(tail)
+                        or _TITLE_WORDS_TAIL.match(tail) or NON_ENTITY_NUMBER.search(prefix)):
+                    continue
+                selected_operand = _request_operand(text, match, prefix, has_target_quote=bool(cited_spans))
+                if not selected_operand and not (cited_spans and _ALTERNATIVE_OPERAND.search(prefix)):
+                    continue
             labelled = pattern is REVERSE_ID or (pattern is FORWARD_ID and bool(match['label'] or match['hash']))
             identity = _identifier_digits(match['id'], labelled=labelled)
             if identity is None:
@@ -265,7 +274,7 @@ def numbered_mentions(question: str, *, target_evidence: tuple[str, ...] = (),
                 if known_mention:
                     raise QueryError('number_invalid')
                 continue
-            if any(start <= match.start() and match.end() <= end for start, end in cited_spans):
+            if selected_operand and any(start <= match.start() and match.end() <= end for start, end in cited_spans):
                 cited_kinds.add(kind)
             target_mentions = mentions if known_mention else without_known_tail
             target_mentions.append((ObjectRef(type=kind, id=identity), match))
@@ -276,7 +285,7 @@ def numbered_mentions(question: str, *, target_evidence: tuple[str, ...] = (),
     return mentions
 
 
-_QUERY_VERB = r'(?:查(?:看|询)?|看|(?:look\s+(?:up|at)|check|query|read|show|find|use)\s+(?:the\s+)?)'
+_QUERY_VERB = r'(?:查(?:看|询)?|看|(?:look\s+(?:up|at)|check|query|read|show|find|use|take)\s+(?:the\s+)?)'
 _EXCLUDE_OBJECT = re.compile(
     r'(?:(?:不要|别|不用|无需|\bdo\s+not\s+|\bdon[’\x27]t\s+)\s*' + _QUERY_VERB
     + r'|(?:而)?不是|\b(?:not|skip|exclude))\s*$', re.I,
@@ -289,6 +298,12 @@ _REQUEST_CLAUSE = re.compile(
     r'(?:(?:please|now|(?:can|could|would)\s+you)\s+)*(?:which|what|how|where|list|give|show|read|'
     r'find|check|retrieve|report|verify|look\s+(?:up|at))\b)', re.I,
 )
+_REQUEST_TOPIC = re.compile(r'\s*(?:for|regarding|about)\s+(?:the\s+)?', re.I)
+_TAKE_OPERAND = re.compile(r'\s*(?:(?:please|then|now|(?:can|could|would)\s+you)\s+)*take\s+(?:the\s+)?', re.I)
+_COLLECTION_REQUEST = re.compile(
+    r'\s*(?:make|build|create)\s+(?:me\s+)?(?:a|the)\s+(?:same\s+)?(?:list|index)\b', re.I,
+)
+_ALTERNATIVE_OPERAND = re.compile(r'\b(?:or|and|alternatively)\s*$', re.I)
 _NAME_OPERAND = re.compile(r'(?:名称为|名为|叫做|\b(?:named|called|titled))\s*[:：]?\s*$', re.I)
 _TARGET_NAME_PREFIX = re.compile(
     rf'(?P<kind>{ENTITY})\s*(?:(?:名称|名字|名为|叫|named|called|with\s+name)\s*[:：]?)?\s*$', re.I,
@@ -410,8 +425,11 @@ def standalone_target(message: str, target: Target) -> bool:
         digits = reply.translate(ID_WIDTH)
         if digits.isascii() and digits.isdecimal() and digits.lstrip('0') == target.id:
             return True
+        prefix = r'(?:在|属于|所属|父(?:级)?|in(?:\s+the)?)?'
+        if target.type == 'experiment':
+            prefix += r'|(?:the\s+)?(?:parent|owning)'
         return any(item.type == target.type and item.id == target.id
-                   and re.fullmatch(r'(?:在|属于|所属|父(?:级)?|in(?:\s+the)?)?', reply[:match.start()].strip(), re.I)
+                   and re.fullmatch(prefix, reply[:match.start()].strip(), re.I)
                    and reply[match.end():].strip() in ('', '里', '中', '里面')
                    for item, match in numbered_mentions(reply))
     if target.mode == 'name':

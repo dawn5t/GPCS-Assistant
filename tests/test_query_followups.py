@@ -352,6 +352,36 @@ def test_part_number_before_a_relationship_phrase_controls_lookup():
     assert reads == [('/api/part/84/experiments', 'context')]
 
 
+@pytest.mark.parametrize('message,lookup', [
+    ('For part 58 make a list of experiments with direct measurement links, including IDs and sources.', True),
+    ('For part 58 make a list of experiments, or part 84 make the same list. Which one should we use?', False),
+    ('For part 58 make a list of experiments, or part 84 from the other list. Which one should we use?', False),
+    ('Use part 58 starter as the table heading. Which experiments include the current part?', False),
+    ('Table example: For part 58 make a list. Now show the current part and its experiments.', False),
+])
+def test_a_cited_typed_part_number_does_not_depend_on_the_following_verb(message, lookup):
+    proposal = part_plan('58', requirements=[{'quote': 'part 58', 'role': 'target', 'path': 'action.target.id'}])
+    if lookup:
+        proposal['action']['relationshipKinds'] = ['direct-records']
+    reads = []
+
+    def upstream(request):
+        if request.url.path != '/api/part/view':
+            reads.append(request.url.path)
+        return part_and_experiment(request)
+
+    with scenario_client({message: [proposal, {'changes': []}]}, upstream) as client:
+        client.get('/assistant/capabilities')
+        if not lookup:
+            expect_plan_unverified(client, 'typed-part-proof', message, pageObject={'type': 'part', 'id': '84'})
+            assert not reads
+            return
+        answer = ask(client, 'typed-part-proof', message, pageObject={'type': 'part', 'id': '84'})
+    assert reads == ['/api/part/detail/58', '/api/part/58/experiments']
+    assert [item['experimentId'] for item in answer['partExperiments']['experiments']] == ['59']
+    assert {source['sourceId'] for source in answer['sources']} == {'part:58', 'experiment:59'}
+
+
 def test_record_identifier_needs_fresh_evidence_when_experiment_changes():
     first = '查实验 8 的记录 2_9。'
     replace = '改查实验 12，其他保持不变。'
@@ -1266,6 +1296,13 @@ def test_named_exclusion_does_not_authorize_an_experiment_before_an_aside(choose
 
 @pytest.mark.parametrize('message,lookup', [
     ('I need the catalog entry for experiment 77 as a citation, does it have a registered method at all?', True),
+    ('Please take experiment 77 from that list and check which method is registered for it. Link both entries.', True),
+    ('The report mentions experiment 77 from last week. Show the registered method for the experiment on screen.', False),
+    ('Do not take experiment 77 from that list. Show the registered method for the current experiment.', False),
+    ('The title for the current experiment is experiment 77 from last week. What method is registered for this experiment?', False),
+    ('Please take experiment 77 from that list, or experiment 88 from the other list. Which one should we check for a registered method?', False),
+    ('Take note that experiment 77 from last week was archived. Show the registered method for the experiment on screen.', False),
+    ('Take the title experiment 77 from yesterday’s report as the column heading. What method is registered for the experiment on screen?', False),
     ('Use experiment 77 as a citation in the column heading. What registered method does the current page use?', False),
     ('Use experiment 77 as a citation in the column title. What registered method does the current page use?', False),
 ])

@@ -477,6 +477,8 @@ def test_a_generic_clarification_reconstructs_the_original_request_after_the_tit
     ('实验是 742 号，请继续查刚才的那行。', 'experimentId', '742', True),
     ('属于实验 742，接着查即可。', 'experimentId', '742', True),
     ('I checked: experiment 742 is the right one.', 'experimentId', '742', True),
+    ('Parent experiment ID: 742.', 'experimentId', '742', True),
+    ('Do not use parent experiment ID: 742.', 'experimentId', '742', False),
     ('Its parent experiment is named “demo-catalog-title”.', 'experimentName', 'demo-catalog-title', True),
     ('The full experiment title is “demo-catalog-title”.', 'experimentName', 'demo-catalog-title', True),
     ('Found the exact title: demo-catalog-title', 'experimentName', 'demo-catalog-title', True),
