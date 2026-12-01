@@ -63,6 +63,7 @@ MESSAGES: dict[str, tuple[str, str]] = {
     'readonly': ('当前支持 GPCS 只读查询，包括元件概览、关联实验、测量值和条件。', 'I support read-only GPCS queries for part overviews, associated experiments, measurements and conditions.'),
     'target': ('你想查哪个 GPCS 元件或实验？可以发名称或带类型的编号。', 'Which GPCS part or experiment would you like to query? Give its name or a typed ID.'),
     'target_experiment': ('你指的是哪个实验？请提供实验编号或名称。', 'Which experiment do you mean? Please provide its experiment ID or name.'),
+    'record_experiment_id': ('请提供实验编号，以确认这条记录属于哪个实验。', 'Please provide the experiment ID that owns this record.'),
     'target_page_or_previous': (
         '你指的是当前页面的对象（编号 {page_id}），还是刚才查过的对象（编号 {previous_id}）？',
         'Do you mean the object on this page (ID {page_id}) or the one we just queried (ID {previous_id})?',

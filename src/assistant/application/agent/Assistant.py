@@ -2,7 +2,7 @@
 from collections.abc import Sequence
 import asyncio
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import re
 from uuid import uuid4
 
@@ -360,7 +360,8 @@ class Assistant:
         target=action.target
         obj=selected_obj
         if target.mode=='name' and not selection:
-            intent={'part_experiments':'part_experiments','experiment_method':'experiment_method','measurements':'measurements'}.get(action.tool,'overview')
+            intent={'part_experiments':'part_experiments','experiment_method':'experiment_method',
+                    'measurements':'measurements','record_measurements':'record_measurements'}.get(action.tool,'overview')
             if target.match=='contains': intent='find'
             try:
                 obj=await self._resolve_name(gpcs,result,session,question,intent,NameRef(type=target.type,name=target.value),match=target.match)
@@ -370,11 +371,14 @@ class Assistant:
                 obj = None
             if session.pending:
                 session.pending.plan=proposal
-            elif (obj is None and clarification and clarification.missing == 'target'
-                  and clarification.target == 'experiment' and proposal.continuation == 'clarification'
-                  and action.tool == 'record_measurements'):
-                session.clarification = retain_record_correction(clarification, proposal, question)
-                result['status'] = 'clarification'
+            elif obj is None and action.tool == 'record_measurements':
+                if (clarification and clarification.missing == 'target' and clarification.target == 'experiment'
+                        and proposal.continuation == 'clarification'):
+                    retained = retain_record_correction(clarification, proposal, question)
+                    session.clarification = retained if retained.plan else replace(retained, plan=proposal)
+                    result['status'] = 'clarification'
+                elif result['status'] == 'clarification':
+                    session.clarification = PendingClarification(question, 'target', 'experiment', page, proposal)
             if obj is None: return result
         if action.chooseRelated:
             await self._offer_related(gpcs,result,session,body.message,action.chooseRelated,obj)
@@ -502,8 +506,21 @@ class Assistant:
             return None
         matches.sort(key=lambda match: (match.name.strip().casefold() != key, match.kind != 'part', int(match.id)))
         objects = [_catalog_object(match) for match in matches[:limit]]
-        for candidate in objects:
-            await _checked_detail(gpcs, candidate)
+        if intent == 'record_measurements':
+            # Verify only candidate identities before asking the user to choose.
+            try:
+                summaries = await gpcs.experiment_summaries([candidate['id'] for candidate in objects])
+            except Failure as exc:
+                if exc.code not in ('upstream_invalid', 'object_not_found'):
+                    raise
+                summaries = None
+            names = {str(row.ID): row.name.strip().casefold() for row in summaries.items} if summaries else {}
+            if any(names.get(candidate['id']) != candidate['name'].strip().casefold() for candidate in objects):
+                result.update(status='clarification', summary=text(result['answerLanguage'], 'record_experiment_id'))
+                return None
+        else:
+            for candidate in objects:
+                await _checked_detail(gpcs, candidate)
         _offer(result, session, question, 'overview' if intent == 'find' else intent, objects)
         return None
 

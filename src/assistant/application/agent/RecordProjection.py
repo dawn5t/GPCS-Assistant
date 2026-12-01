@@ -9,7 +9,7 @@ from assistant.application.agent.QueryIntent import QUOTED_NAME, without_format_
 _ALIASES: dict[str, tuple[str, ...]] = {
     'recordId': ('record id', 'record identifier', 'record number', '记录号', '记录编号', '记录 ID'),
     'measurementName': ('measurement names', 'measurement name', 'name of the measurement', 'measurement', '测量名称', '测量名', '测量项'),
-    'value': ('values', 'original value', 'saved value', 'stored value', 'unrounded value', 'reading', '测量值', '原始值', '原值', '数值', '值'),
+    'value': ('values', 'original value', 'saved value', 'stored value', 'unrounded value', 'reading', '测量值', '原始值', '原值', '原数', '读数', '数值', '值'),
     'unit': ('units', 'measurement unit', '测量单位', '单位'),
     'source': ('sources', 'source link', 'source links', 'link', '来源链接', '数据来源', '来源', '记录出处', '出处', '链接'),
 }
@@ -17,13 +17,14 @@ RECORD_COLUMNS = frozenset(_ALIASES)
 _CANONICAL = {alias.casefold(): name for name, aliases in _ALIASES.items() for alias in (name, *aliases)}
 _SEARCH_RECORD_COLUMNS = frozenset(('recordid', 'recordids', 'record ids', 'record identifiers', 'record numbers', *_ALIASES['recordId']))
 _PROJECTION_START = re.compile(
-    r'\b(?:give|show|list|include|return|report|display|provide|attach|read|retrieve)\s+(?:(?:me|just|only|the|its)\s+)*|'
-    r'(?:请\s*)?(?:只|仅)?(?:列出|列|给出|给我|显示|提供|输出|附(?:上)?)\s*', re.I,
+    r'\b(?:only\s+)?(?:give|show|list|include|return|report|display|provide|attach|read|retrieve)\s+(?:(?:me|just|only|the|its)\s+)*|'
+    r'(?:请\s*)?(?:只|仅)?(?:列出|列|给出|给我|发给?我|显示|提供|输出|附(?:上)?|(?:我想)?核对)\s*', re.I,
 )
-_PROJECTION_PREFACE = re.compile(r'^\s*(?:现在(?:可以)?\s*|now\s+|please\s+)+', re.I)
+_PROJECTION_PREFACE = re.compile(r'^\s*(?:(?:现在(?:可以)?|顺便|同时|并且)\s*|(?:now|please|also)\s+)+', re.I)
 _CLAUSE_END = re.compile(r'[。；;？！?!\n]|\.(?=\s|$)')
 _NEGATED_PROJECTION = re.compile(r"(?:不要|不用|无需|别|\b(?:never|do\s+not|don['’]t|without)\b)", re.I)
 _SEPARATOR = re.compile(r'\s*(?:[,，、]\s*(?:and\b\s*)?|\band\b|和|以及|及)\s*', re.I)
+_ONLY_PROJECTION = re.compile(r'只|仅|\bonly\b', re.I)
 _SOURCE_SUPPLEMENT = re.compile(
     r'\s*(?:(?:请\s*)?(?:另|并)?附(?:上)?\s*(?:来源|来源链接)|'
     r'(?:please\s+)?(?:also\s+)?(?:attach|add)\s+(?:the\s+)?(?:source|source\s+links?))\s*', re.I,
@@ -46,14 +47,22 @@ def matched_experiment_rows(wording: str) -> bool:
                and not _NEGATED_PROJECTION.search(clause[:match.start()]) for clause in _CLAUSE_END.split(query))
 
 
-def only_record_projection(wording: str) -> bool:
+def only_record_projection(wording: str, *, columns: list[str] | None = None) -> bool:
     """Check that the rest of a reply requests columns of the same record."""
+    chosen = [_CANONICAL.get(item.casefold(), item) for item in columns] if columns is not None else None
+    available = set(chosen or RECORD_COLUMNS)
     for clause in _CLAUSE_END.split(wording):
         clause = _PROJECTION_PREFACE.sub('', clause.strip()).removesuffix('了').rstrip()
-        if not clause or _SOURCE_SUPPLEMENT.fullmatch(clause):
+        if not clause:
             continue
         lead = _PROJECTION_START.match(clause)
-        if not lead or any(label.strip().casefold() not in _CANONICAL for label in _SEPARATOR.split(clause[lead.end():])):
+        labels = clause[lead.end():] if lead else clause
+        requested = [_CANONICAL.get(label.strip().casefold()) for label in _SEPARATOR.split(labels)]
+        if _SOURCE_SUPPLEMENT.fullmatch(clause):
+            requested = ['source']
+        if not set(requested) <= available:
+            return False
+        if chosen is not None and lead and _ONLY_PROJECTION.search(lead[0]) and requested != chosen:
             return False
     return True
 

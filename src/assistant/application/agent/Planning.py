@@ -19,7 +19,9 @@ from assistant.application.agent.ConditionFields import (
     defer_condition_choice, defer_search_value, fill_search_value, prepare_misplaced_condition_value, requested_removals, standalone_bound,
 )
 from assistant.application.agent.Followups import remove_search_echoes, revise_query
-from assistant.application.agent.RecordResume import confirmed_record_parent, record_replacement_matches, resume_record
+from assistant.application.agent.RecordResume import (
+    awaits_record_parent, confirmed_record_parent, literal_experiment_title, record_replacement_matches, resume_record,
+)
 from assistant.application.agent.RecordProjection import record_projection
 from assistant.application.agent.QueryIntent import (
     QUOTED_NAME, standalone_target, explicit_context_scope, excluded_object_mentions, has_named_target, numbered_mentions,
@@ -37,9 +39,11 @@ Interpret the original GPCS question into the supplied typed QueryPlan. Return o
 When failedRequest exists, an unqualified retry or change refers to that failed task: set basis="failed", continuation="revision". To explicitly return to the previous successful query, set basis="last". A wholly new task uses continuation="new" and no basis.
 For a revision changing only an object use the newly stated explicit ID/name as target and cite it under action.target. To delete a filter use removeConditions with its canonical field name and quote the removal request as action.removeConditions[index]. Keep other filters by omission.
 For record lookup, bind the complete literal (including separators) in a target requirement at action.recordId even if the user omitted the noun "record". Ignore IDs in format examples.
+When the record operation is clear and only its owning experiment is missing, keep record_measurements with a demonstrative experiment target and report the missing identity as "action.target" in unresolvedRequirements.
 Bind each requirement to its exact phrase in the current message or the retained question (source=current or context). If the same phrase has distinct uses, give its zero-based character offset start in that source.
 Use continuation="new" for a new request. A new request can still refer to a previous object when explicitly asked.
 Use continuation="clarification" only when the new message fills the pending clarification. Interpret the pending question and the new reply together. Keep its conditions, result range and output requirements. If the user changes topic, use "new".
+When pendingClarification awaits an experiment and supplies a possibleTitle, check whether the title answers that prompt. Reconstruct the full original operation with the exact title and preserve every original requirement. A catalog title can include dates and words that resemble filters.
 Use continuation="revision" to edit the last executed query, only if lastQuery exists. Keep its tool. For an object revision use target.reference="previous". For experiment_search supply only newly stated hosts or conditions, not unchanged filters. Copy newly supplied values verbatim. A change of a value keeps its previous comparison, unit and scope unless you cite explicit changes in the corresponding requirements. For new formatting or columns bind the request to presentation or its specific field. The server retains earlier settings that were not changed.
 After a verified host-and-medium search, "培养基换成新值，其他不变" revises only the Medium value. After a part question waiting for result_kind, "实验清单" completes that part's query, even if another part was retrieved previously.
 Use sourcePlacement=afterTable when sources are requested below or after the table. Set columns to the requested data columns in their original order. For a schema error, re-read the original request and return a valid first proposal.
@@ -326,6 +330,7 @@ async def _propose(model, message, current, previous=None, *, language=None,
     if selected_scope:
         selected = current if selected_scope == 'page' else previous
         payload['confirmedSelection'] = {'scope':selected_scope, 'type':selected['type'], 'id':selected['id']}
+    possible_title = None
     if pending:
         payload['pendingClarification'] = dict(question=pending.question, missingSlot=pending.missing,
                                                target=pending.target, pageObject=pending.page)
@@ -336,6 +341,10 @@ async def _propose(model, message, current, previous=None, *, language=None,
         if pending.plan is not None:
             payload['pendingClarification']['verified'] = pending.plan.model_dump(include={
                 'action', 'presentation', 'requirements'})
+        elif pending.missing == 'target' and pending.target == 'experiment':
+            possible_title = literal_experiment_title(message)
+            if possible_title:
+                payload['pendingClarification']['possibleTitle'] = possible_title
     if last:
         payload['lastQuery'] = last.plan.model_dump(include={'action', 'presentation'})
     if failed_request is not None:
@@ -396,6 +405,16 @@ async def _propose(model, message, current, previous=None, *, language=None,
         else:
             proposal=await model.structured(INSTRUCTION,payload,QueryPlan,max_output_tokens=limit,
                                            timeout_seconds=min(model.config.model_timeout,remaining))
+        if (possible_title and not selected_scope and repair_draft is None and proposal
+                and isinstance(proposal.action, DialogueAction) and proposal.action.tool == 'clarification'
+                and proposal.action.missingSlot == 'condition'):
+            if attempt == 0 and model.calls < model.config.model_calls:
+                payload['validationErrors'] = [
+                    'The prior prompt asks for the experiment. Interpret this whole literal as a possible exact title '
+                    'and reconstruct the complete original operation with its original record, constraints and output.',
+                ]
+                continue
+            return pending
         if proposal is None:
             if model.last_failure!='ValidationError':
                 raise Failure(503, 'model_unavailable', '本次查询暂时无法规划，请重试本次查询。')
@@ -557,7 +576,7 @@ async def _propose(model, message, current, previous=None, *, language=None,
                                   and action.recordId and action.recordId in item.quote
                                   for item in proposal.requirements))):
                             errors.append('Keep the original pending tool and full record identifier, or ground a new record in this reply.')
-                    elif parent_confirmation:
+                    elif parent_confirmation and proposal.action.target.mode == 'id':
                         proposal.presentation.columns = []
                         record_projection(proposal, message)
                         if not proposal.presentation.columns:
@@ -736,9 +755,14 @@ async def _propose(model, message, current, previous=None, *, language=None,
             if _AFTER_TABLE.search(query_wording) and proposal.presentation.sourcePlacement != 'afterTable':
                 allowed.add('presentation.sourcePlacement')
                 errors.append('List the verified sources after the table.')
+            waiting_for: Literal['target', 'condition'] | None = None
+            if waiting_field:
+                waiting_for = 'condition'
+            elif not selected_scope and awaits_record_parent(proposal, question):
+                waiting_for = 'target'
             errors.extend(validate_plan(proposal, question, repair_fields=allowed, previous_action=prior,
                                         supplied_target=supplied_target and proposal.continuation=='clarification',
-                                        awaiting_condition=bool(waiting_field)))
+                                        waiting_for=waiting_for))
             if intent and intent.clarification:
                 allowed.add('clarification')
             if pending and pending.missing in ('condition', 'unit'):
@@ -749,7 +773,7 @@ async def _propose(model, message, current, previous=None, *, language=None,
                     and (proposal.action.conditions or proposal.action.hosts) and attempt == 0
                     and not checked.verified_value_change):
                 errors.append('Independently verify the requested changes and preserve all other verified filters.')
-            if (errors and prior is None and not waiting_field and not isinstance(action, DialogueAction) and
+            if (errors and prior is None and waiting_for is None and not isinstance(action, DialogueAction) and
                     all(error in ('Use exactly the two requested data columns: experimentId, name.',
                                   'List the verified sources after the table.') for error in errors)):
                 fallback = proposal.model_copy(deep=True)
@@ -759,9 +783,10 @@ async def _propose(model, message, current, previous=None, *, language=None,
             if not errors:
                 normalize_hosts(proposal,query_wording)
                 requested_fields = tuple(normalize_condition_fields(proposal, matched))
-                if waiting_field:
+                if waiting_for:
                     proposal.unresolvedRequirements = []
-                    return PendingClarification(question, 'condition', page=current, plan=proposal,
+                    target = 'experiment' if waiting_for == 'target' else None
+                    return PendingClarification(question, waiting_for, target=target, page=current, plan=proposal,
                                                 condition_field=waiting_field, condition_options=waiting_options)
                 if isinstance(action, ObjectAction) and action.target.mode == 'reference':
                     reference = typed_reference(query_wording)

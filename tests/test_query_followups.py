@@ -1346,11 +1346,18 @@ def test_duplicate_method_titles_wait_for_selection_before_returning_sources(ins
 @pytest.mark.parametrize('switch_before_choice', [False, True])
 def test_missing_experiment_name_and_candidate_keep_the_record_identity(switch_before_choice):
     details = []
+    summaries = []
 
     def upstream(request):
         path = request.url.path
         if path == '/api/experiment/view':
             return httpx.Response(200, json={'items': [{'ID': 12, 'name': 'Run alpha'}, {'ID': 13, 'name': 'Run alpha'}]})
+        if path == '/api/experiment/summaries':
+            identities = request.url.params.get_list('ID')
+            summaries.append(identities)
+            return httpx.Response(200, json={'generation': 'g1', 'items': [
+                {'ID': int(identity), 'name': 'Run alpha', 'recordCount': 1} for identity in identities
+            ]})
         if '/api/experiment/detail/' in path:
             details.append(path)
             identity = int(path.rsplit('/', 1)[-1])
@@ -1374,8 +1381,7 @@ def test_missing_experiment_name_and_candidate_keep_the_record_identity(switch_b
         candidates = ask(client, 'name', name, question)
         assert candidates['status'] == 'clarification'
         assert candidates['facts'] == []
-        assert details == ['/api/experiment/detail/12', '/api/experiment/detail/13']
-        details.clear()
+        assert details == [] and summaries == [['12', '13']]
         choice = next(item for item in candidates['candidates'] if item['id'] == '13')
         if switch_before_choice:
             assert ask(client, 'switch', new, candidates)['status'] == 'answer'

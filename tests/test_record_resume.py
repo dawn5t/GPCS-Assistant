@@ -321,6 +321,143 @@ def test_answering_the_parent_question_executes_the_saved_record_query():
     assert [s['sourceId'] for s in answer['sources']] == ['experiment:77']
 
 
+@pytest.mark.parametrize('extra,other_missing', [
+    ('', False),
+    ('还要按待补的宿主标签筛选。', True),
+    ('也给我 RUN_C3 的原值。', False),
+    ('但先别查这条记录。', False),
+    ('刚才的编号是对照标签，记录号还没给。', False),
+    ('要等另一个字段再查。', False),
+], ids=['only-parent', 'missing-other-filter', 'additional-record', 'pause', 'display-label', 'extra-dependency'])
+def test_a_record_plan_with_a_missing_parent_waits_for_the_title(extra, other_missing):
+    question = (f'要查原记录 RUN_B2 的读数、单位和测量名，顺便附来源。{extra}'
+                '我手上有实验全称，但还没抄过来。')
+    title = '2030-08-17-Catalog-Run'
+    reply = f'完整标题是《{title}》。'
+    draft = {
+        'action': {'tool': 'record_measurements', 'recordId': 'RUN_B2',
+                   'target': {'type': 'experiment', 'mode': 'reference', 'reference': 'demonstrative'}},
+        'presentation': {'columns': ['measurementName', 'value', 'unit', 'source']},
+        'requirements': [
+            {'role': 'target', 'path': 'action.recordId', 'quote': '原记录 RUN_B2', 'source': 'current'},
+            {'role': 'presentation', 'path': 'presentation.columns', 'quote': '读数、单位和测量名'},
+            {'role': 'presentation', 'path': 'presentation.includeSources', 'quote': '附来源'},
+        ],
+        'unresolvedRequirements': ['实验全称未提供（用于定位记录所属实验）'],
+    }
+    if other_missing:
+        draft['unresolvedRequirements'].append('宿主标签未提供')
+    reads = []
+
+    def lookup(request):
+        path = request.url.path
+        if path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(path)
+        if path == '/api/experiment/view':
+            assert request.url.params['filter'].split('#', 1)[1] == title
+            return httpx.Response(200, json={'items': [
+                {'ID': 77, 'name': title}, {'ID': 99, 'name': title + '-Archive'},
+            ]})
+        return httpx.Response(200, json={'ID': 77, 'name': title, 'records': [
+            {'ID': 'RUN_B20', 'name': 'Another reading', 'value': 8, 'unit': 'AU'},
+            {'ID': 'RUN_B2', 'name': 'Readout', 'value': 0, 'unit': ''},
+        ]})
+
+    def propose_reply(payload):
+        if 'missingExperiment' in payload:
+            return {'decision': 'supply', 'experimentName': title, 'quote': reply}
+        return {'action': {'tool': 'clarification', 'missingSlot': 'target', 'missingTarget': 'experiment'}}
+
+    with scenario_client({question: [draft, {'changes': [], 'unresolvedRequirements': draft['unresolvedRequirements']}],
+                          reply: propose_reply}, lookup) as client:
+        client.get('/assistant/capabilities')
+        page = {'type': 'experiment', 'id': '99'}
+        if extra:
+            expect_plan_unverified(client, 'incomplete-record', question, pageObject=page)
+            assert not reads
+            return
+        waiting = ask(client, 'incomplete-record', question, pageObject=page)
+        assert waiting['status'] == 'clarification' and not reads
+        answer = ask(client, 'exact-title-for-record', reply, waiting, pageObject=page)
+
+    assert reads == ['/api/experiment/view', '/api/experiment/detail/77']
+    assert answer['status'] == 'answer'
+    assert answer['display']['columns'] == ['measurementName', 'value', 'unit', 'source']
+    assert [(f['recordId'], f['measureName'], f['value'], f['unit']) for f in answer['facts']] == [
+        ('RUN_B2', 'Readout', 0, '')]
+    assert [source['sourceId'] for source in answer['sources']] == ['experiment:77']
+
+
+@pytest.mark.parametrize('original,allowed,title_form', [
+    ('库里那条 1_2 记的是哪项测量？我想核对原数和单位，发我来源。', True, None),
+    ('请把记录 1_2 的测量值和 1_3 的测量值作比较。', False, None),
+    ('1_2 是对照标签，记录号还没给。我要核对记录的测量值。', False, None),
+    ('请核对记录 1_2 的测量值，并列出相关的元件名称。', False, None),
+    ('只查归属于样本 S77 的记录 1_2 的测量值。', False, None),
+    ('我要查记录 1_2 的测量值以及它所用的实验方法。', False, None),
+    ('请等我同意后才查记录 1_2 的测量值。', False, None),
+    ('请查记录 1_2 的测量值但现在暂时不要读取。', False, None),
+    ('查记录 1_2 的测量值。只列原值和单位。', False, None),
+    ('查记录 1_2 的测量值。', False, '{title}？'),
+    ('查记录 1_2 的测量值。', False, '也许是 {title}。'),
+    ('查记录 1_2 的测量值。', False, '不要查 {title}。'),
+    ('查记录 1_2 的测量值。', False, '{title}。另列所用方法。'),
+])
+def test_a_generic_clarification_reconstructs_the_original_request_after_the_title(original, allowed, title_form):
+    title = '2030.08.17 Lagoon-X9 Set B'
+    reply = title_form.format(title=title) if title_form else title + '。'
+    waiting_plan = {'action': {'tool': 'clarification', 'missingSlot': 'target', 'missingTarget': 'experiment'},
+                    'requirements': [{'role': 'target', 'path': 'action.recordId', 'quote': '1_2', 'source': 'current'}]}
+    reconstructed = {
+        'continuation': 'clarification',
+        'action': {'tool': 'record_measurements', 'recordId': '1_2',
+                   'target': {'type': 'experiment', 'mode': 'name', 'value': title}},
+        'presentation': {'columns': ['measurementName', 'value', 'unit', 'source']},
+        'requirements': [
+            {'role': 'target', 'path': 'action.recordId', 'quote': '1_2', 'source': 'context'},
+            {'role': 'target', 'path': 'action.target.value', 'quote': title, 'source': 'current'},
+        ],
+    }
+    if '只列原值和单位' in original:
+        reconstructed['presentation']['columns'] = ['name']
+    reply_plan = {'action': {'tool': 'clarification', 'missingSlot': 'condition'}}
+    reads = []
+
+    def lookup(request):
+        path = request.url.path
+        if path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(path)
+        if path == '/api/experiment/view':
+            assert request.url.params['filter'].split('#', 1)[1] == title
+            return httpx.Response(200, json={'items': [{'ID': 77, 'name': title}]})
+        return httpx.Response(200, json={'ID': 77, 'name': title, 'records': [
+            {'ID': '1_2', 'name': 'Readout', 'value': 0, 'unit': ''},
+            {'ID': '1_3', 'name': 'Other reading', 'value': 9, 'unit': 'AU'},
+        ]})
+
+    proposed = reconstructed if title_form else [reply_plan, reconstructed]
+    with scenario_client({original: waiting_plan, reply: proposed}, lookup) as client:
+        client.get('/assistant/capabilities')
+        waiting = ask(client, 'unplanned-parent', original)
+        assert waiting['status'] == 'clarification' and not reads
+        if not allowed:
+            response = client.post('/assistant/query', json={'requestId': 'title-reply', 'scopeKey': 'fixture',
+                'conversationId': waiting['conversationId'], 'message': reply})
+            assert response.json().get('status') == 'clarification' or response.json().get('code') == 'plan_unverified'
+            assert not reads
+            return
+        answer = ask(client, 'title-reply', reply, waiting)
+
+    assert reads == ['/api/experiment/view', '/api/experiment/detail/77']
+    assert answer['status'] == 'answer'
+    assert answer['display']['columns'] == ['measurementName', 'value', 'unit', 'source']
+    assert [(f['recordId'], f['measureName'], f['value'], f['unit']) for f in answer['facts']] == [
+        ('1_2', 'Readout', 0, '')]
+    assert [source['sourceId'] for source in answer['sources']] == ['experiment:77']
+
+
 @pytest.mark.parametrize('wording,slot,literal,allowed', [
     ('实验是 742 号，请继续查上一行。', 'experimentId', '742', True),
     ('实验是 742 号，请继续查刚才的那行。', 'experimentId', '742', True),
@@ -473,7 +610,7 @@ def test_parent_and_corrected_record_keep_the_original_requested_columns(reply, 
 @pytest.mark.parametrize('reply,expected', [
     ('2030.08.17 Lagoon-X9 Set B。', 'match'),
     ('2030.08.17 Lagoon-X9 Set C。', 'no-match'),
-    ('2030.08.17 Lagoon-X9 Set D。', 'unavailable-candidate'),
+    ('2030.08.17 Lagoon-X9 Set D。', 'ambiguous-title'),
     ('实验「Missing Lagoon」，记录更正为 DEMO-B。', 'corrected-no-match'),
     ('Maybe 2030.08.17 Lagoon-X9 Set B.', 'blocked'),
     ('Not 2030.08.17 Lagoon-X9 Set B.', 'blocked'),
@@ -500,8 +637,8 @@ def test_abstention_checks_only_a_complete_title_for_an_exact_match(reply, expec
                 {'ID': 80, 'name': '2030.08.17 Lagoon-X9 Set D'},
             ]
             return httpx.Response(200, json={'items': [item for item in names if needle in item['name']]})
-        if path == '/api/experiment/detail/79':
-            return httpx.Response(404)
+        if path == '/api/experiment/summaries':
+            return httpx.Response(404, json={'detail': 'Not Found'})
         assert path == '/api/experiment/detail/77'
         return httpx.Response(200, json={'ID': 77, 'name': title, 'records': [
             {'ID': 'DEMO-A', 'name': 'Readout', 'value': 0, 'unit': ''},
@@ -528,9 +665,11 @@ def test_abstention_checks_only_a_complete_title_for_an_exact_match(reply, expec
             return
         if expected != 'match':
             assert answer['status'] == 'clarification'
-            assert reads == (['/api/experiment/view', '/api/experiment/detail/79']
-                             if expected == 'unavailable-candidate' else ['/api/experiment/view'])
+            assert reads == (['/api/experiment/view', '/api/experiment/summaries']
+                             if expected == 'ambiguous-title' else ['/api/experiment/view'])
             assert not answer['facts'] and not answer['candidates']
+            if expected == 'ambiguous-title':
+                assert '实验编号' in answer['summary']
             reads.clear()
             answer = ask(client, 'supply-id', '77', answer)
     assert answer['status'] == 'answer' and attempts == [reply]

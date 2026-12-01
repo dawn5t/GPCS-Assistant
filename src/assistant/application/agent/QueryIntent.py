@@ -13,7 +13,7 @@ CONTEXT_ENTITY = r'(?:遗传|生物)背景|\bcontext\b'
 ENTITY = rf'校准|\bcalibration\b|{METHOD_ENTITY}|{CONTEXT_ENTITY}|元件|实验(?:数据集)?|\bpart\b|\bexperiment\b'
 
 QUOTED_NAME = re.compile(
-    r'「([^」]+)」|『([^』]+)』|“([^”]+)”|"([^"\r\n]+)"|‘([^’\r\n]+)’|'
+    r'「([^」]+)」|『([^』]+)』|“([^”]+)”|"([^"\r\n]+)"|‘([^’\r\n]+)’|《([^》\r\n]+)》|'
     r"(?<![A-Za-z0-9])'([^'\r\n]+)'(?![A-Za-z0-9])|" + r'\x60([^\x60\r\n]+)\x60',
 )
 _FORMAT_EXAMPLE = re.compile(r'(?:格式|表格)示例|\b(?:format(?:ting)?|table)\s+examples?\b', re.I)
@@ -99,6 +99,7 @@ _NON_RECORD_LABEL = re.compile(
 )
 _RECORD_END = re.compile(r'(?=$|\s|[\u3400-\u9fff，、。？！；：）】)]|[,.?!;:](?=\s|$))')
 _RECORD_TOKEN = re.compile(r'[A-Za-z0-9]+(?:[_.|-][A-Za-z0-9_-]+)*')
+_OPAQUE_RECORD_ID = r'[A-Za-z0-9]+(?:[_|.-][A-Za-z0-9_-]+)+'
 _RECORD_ALTERNATIVE = re.compile(r'\s*(?:[,，]\s*)?(?:或(?:者)?|\bor\b)', re.I)
 _RECORD_CONJUNCTION = re.compile(r'\s*(?:[、，,]\s*)?(?:以及|还有|和|与|及|\b(?:and|plus)\b)\s*|\s*[、，,]\s*', re.I)
 _PARENT_BEFORE_RECORD = re.compile(rf'\s*(?:{_RECORD_PARENT_LINK}|[,，:：])?\s*', re.I)
@@ -456,7 +457,8 @@ def record_operand_texts(question: str, identity: str) -> tuple[str, ...]:
                  if operand)
 
 
-def single_record_reference(question: str, identity: str, experiment_id: str | None) -> bool:
+def single_record_reference(question: str, identity: str, experiment_id: str | None,
+                            evidence: tuple[str, ...] = ()) -> bool:
     """A parent confirmation can proceed only for an original, selected record."""
     question = without_format_examples(question)
     masked = QUOTED_NAME.sub(lambda quote: ' ' * len(quote[0]), question)
@@ -482,7 +484,17 @@ def single_record_reference(question: str, identity: str, experiment_id: str | N
         value = operand[0] if operand.re is _RECORD_TOKEN else operand[0][1:-1]
         if start in spans or operand.re is QUOTED_NAME or any(ch.isdigit() or ch in '_.|-' for ch in value):
             selected.add(value)
-    return selected == {identity} and record_reference_matches(question, identity, experiment_id)
+    if evidence:
+        # A second opaque literal can name another record even when only the
+        # first literal had a record label or a model citation.
+        for token in _RECORD_TOKEN.finditer(masked):
+            if (not re.fullmatch(_OPAQUE_RECORD_ID, token[0]) or not _RECORD_END.match(question, token.end())
+                    or not _requested_record_operand(masked, token.start(), token.end(), unlabelled=True)):
+                continue
+            if _RECORD_ALTERNATIVE.match(masked, token.end()):
+                return False
+            selected.add(token[0])
+    return selected == {identity} and record_reference_matches(question, identity, experiment_id, evidence)
 
 
 def record_reference_matches(question: str, identity: str, experiment_id: str | None,
@@ -502,7 +514,7 @@ def record_reference_matches(question: str, identity: str, experiment_id: str | 
                 spans.append((quote.start(), quote.end(), ''))
         # An unquoted opaque ID must be complete and independently bound to
         # the record slot, not just a substring of a quoted label or example.
-        if re.fullmatch(r'[A-Za-z0-9]+(?:[_|.-][A-Za-z0-9_-]+)+', identity):
+        if re.fullmatch(_OPAQUE_RECORD_ID, identity):
             for match in re.finditer(r'(?<![A-Za-z0-9_.|+/-])' + re.escape(identity)
                                      + r'(?![A-Za-z0-9_|+/-]|\.(?!\s|$))', unquoted):
                 if (match.start() not in labelled and any(start <= match.start() and match.end() <= end for start, end in cited)

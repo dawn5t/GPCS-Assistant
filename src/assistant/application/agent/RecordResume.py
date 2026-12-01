@@ -73,6 +73,7 @@ _AFFIRMATION = re.compile(r"\s*(?:(?:它|这个|那个|编号|名称|名字|(?:�
                           r"(?:it(?:'s| is)|that(?:'s| is)|(?:the )?(?:name|ID) is|(?:the )?experiment (?:named|called)))", re.I)
 _EXPERIMENT_NAME = re.compile(
     r'(?:完整\s*)?(?:父|所属)?实验(?:(?:的)?(?:完整\s*)?(?:名称|标题|名))?(?:是|为|叫)?|'
+    r'(?:(?:实验(?:的)?)?完整\s*(?:名称|标题)|(?:实验(?:的)?)?全称)\s*(?:是|为|[:：])|'
     r'(?:(?:its|the|this|that|an?)\s+)?(?:parent\s+)?experiment(?:\s+(?:(?:is\s+)?(?:named|called)|name\s+is))?|'
     r'(?:the\s+)?(?:(?:full|complete|exact)\s+)?(?:parent\s+)?experiment\s+(?:title|name)\s+is|'
     r'(?:(?:I\s+)?(?:found|located)\s+)?(?:the\s+)?(?:full|complete|exact)\s+(?:experiment\s+)?(?:title|name)\s*[:：]',
@@ -106,6 +107,14 @@ _ORIGINAL_RECORD_RESTRICTION = re.compile(
     r'仅当|只在|前提|筛选|宿主(?:是|为)|'
     r'\b(?:only\s+if|provided\s+that|subject\s+to|criterion|filter(?:s|ed)?|host\s+(?:is|must|label))\b', re.I,
 )
+_MISSING_PARENT = re.compile(
+    r'action\.target(?:\.(?:id|value))?|'
+    r'(?:(?:所属|父)实验(?:的)?(?:编号|名称|全称)?|实验(?:的)?(?:编号|名称|全称))\s*'
+    r'(?:还没|尚未|未)\s*(?:给出?|提供|指定|抄过来)(?:\s*[（(]用于定位(?:记录)?所属实验[）)])?|'
+    r'(?:(?:parent|owning|source)\s+)?experiment(?:\s+(?:ID|name|title))?\s+'
+    r'(?:(?:is\s+)?missing|(?:was\s+)?not\s+(?:given|provided|specified))',
+    re.I,
+)
 _KEEP_RECORD_PRESENTATION = re.compile(
     r'(?:please\s+)?(?:keep|retain|leave)\s+(?:the\s+)?(?:(?:same|original|previous)\s+(?:columns|fields|format)|format)',
     re.I,
@@ -138,11 +147,38 @@ _ADDITIONAL_RECORD = re.compile(
 )
 _RECORD_ADDITIONAL_LOOKUP = re.compile(
     r'登记(?:的)?方法|方法(?:的)?(?:步骤|名称|编号|详情)|实验详情|记录总数|'
+    r'(?:关联|相关)(?:的)?(?:元件|遗传背景)(?:的)?(?:名称|编号|详情)|'
     r'\b(?:registered\s+method|method\s+(?:name|ID|steps)|experiment\s+details?|record\s+count)\b', re.I,
 )
 _CANCEL_RECORD_EDIT = re.compile(
     r'(?:(?:actually|please)\s+)?(?:never\s+mind|cancel\b|(?:do\s+not|don[’\x27]t)\s+(?:use|read)\b)|'
     r'(?:其实|那就)?(?:算了|取消|不要查|别查|不用查)', re.I,
+)
+_PARENT_NOTE = re.compile(
+    r'(?:我(?:们)?\s*)?(?:手[上头]\s*)?(?:(?:有|知道|记得)\s*)?'
+    r'(?:父|所属)?实验(?:的)?(?:完整\s*)?(?:编号|ID|全称|标题|名称)\s*'
+    r'(?:[,，]\s*)?(?:但(?:是)?\s*)?(?:我(?:们)?\s*)?'
+    r'(?:(?:还没|尚未|未)\s*(?:抄过来|找到|给出?|提供)|(?:稍后|之后|下一轮)\s*(?:再)?(?:给出?|发给你|提供|补充))|'
+    r'(?:I|we)\s+(?:(?:still\s+)?need\s+to|will)\s+(?:supply|provide|find|look\s+up)\s+'
+    r'(?:the|its)\s+(?:(?:parent|owning)\s+)?experiment\s+(?:ID|name|title)(?:\s+later)?',
+    re.I,
+)
+_RECORD_TASK_SENTENCE = re.compile(r'[。；;！？!?\n]|\.(?=\s|$)')
+_RECORD_TASK_CLAUSE = re.compile(r'[,，]|\band\s+(?=(?:also\s+)?(?:give|list|check|look\s+up|read)\b)', re.I)
+_RECORD_LOOKUP_HEAD = re.compile(
+    r'(?:(?:请|帮我|请帮我|我想|我要|想|要|能否)\s*)?(?:查(?:看|询)?|检查|核对|核实|看|读(?:取|出)?|给我)?\s*'
+    r'(?:(?:在)?(?:数据)?库里(?:的)?\s*)?(?:(?:该|这(?:一)?|那(?:一)?)(?:条|行)?\s*)?'
+    r'(?:原(?:始)?|测量)?(?:记录(?:号|编号)?|行号|数据行)?\s*[:：#]?\s*|'
+    r'(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?'
+    r'(?:read|cite|check|find|show(?:\s+me)?|look\s+up|verify|retrieve|what\s+(?:does|did))\s+'
+    r'(?:(?:the|this|that)\s+)?(?:(?:original|measurement)\s+)?(?:record|row)'
+    r'(?:\s+(?:ID|number))?\s*[:#]?\s*',
+    re.I,
+)
+_RECORD_FIELD_OWNER = re.compile(r'\s+(?:of|for|from|in)\s+(?:the\s+)?(?:record|row)\s*$', re.I)
+_RECORD_TAIL_LINK = re.compile(r"^(?:的|['’]s\s+|(?:with|including)\s+(?:the\s+|its\s+)?)", re.I)
+_ASK_MEASUREMENT_NAME = re.compile(
+    r'(?:记(?:载)?|测(?:量)?)(?:了|的)?(?:是)?(?:什么|哪(?:个|项)(?:测量|指标))|(?:measure|record|report)', re.I,
 )
 
 
@@ -188,14 +224,85 @@ def record_replacement_matches(question: str, identity: str, experiment_id: str 
                 and record_reference_matches(question, identity, experiment_id, evidence))
 
 
+def _has_other_record_requirements(question: str) -> bool:
+    original = QUOTED_NAME.sub(' ', without_format_examples(question))
+    return bool(_ORIGINAL_RECORD_RESTRICTION.search(original) or _RECORD_ADDITIONAL_LOOKUP.search(original)
+                or condition_mentions(question, []))
+
+
+def _covered_record_lookup(clause: str, record_id: str, columns: list[str]) -> bool:
+    operand = re.search(r'(?<![A-Za-z0-9_.|+/-])' + re.escape(record_id) + r'(?![A-Za-z0-9_.|+/-])', clause)
+    if operand is None:
+        return False
+    lead = clause[:operand.start()].rstrip(' \t「『“"《‘')
+    tail = clause[operand.end():].lstrip(' \t」』”"》’')
+    if not _RECORD_LOOKUP_HEAD.fullmatch(lead):
+        owner = _RECORD_FIELD_OWNER.search(lead)
+        if not owner or not only_record_projection(lead[:owner.start()], columns=columns):
+            return False
+    if _ASK_MEASUREMENT_NAME.fullmatch(tail):
+        return only_record_projection('measurement name', columns=columns)
+    return only_record_projection(_RECORD_TAIL_LINK.sub('', tail).strip(), columns=columns)
+
+
+def _complete_record_task(plan: QueryPlan, question: str, experiment_id: str | None) -> bool:
+    """Check the original lookup and each attached requirement before retaining it."""
+    wording = without_format_examples(question)
+    plain = QUOTED_NAME.sub(lambda match: ' ' * len(match[0]), wording)
+    evidence = tuple(item.quote for item in plan.requirements
+                     if item.path == 'action.recordId' and item.role in ('target', 'filter'))
+    record_id = plan.action.recordId
+    columns = plan.presentation.columns
+    if (_has_other_record_requirements(wording) or _CANCEL_RECORD_EDIT.search(plain)
+            or not single_record_reference(wording, record_id, experiment_id, evidence)):
+        return False
+    lookup = False
+    start = 0
+    for sentence_end in [match.start() for match in _RECORD_TASK_SENTENCE.finditer(plain)] + [len(plain)]:
+        sentence = plain[start:sentence_end].strip()
+        sentence_text = wording[start:sentence_end].strip()
+        if sentence and not (_PARENT_NOTE.fullmatch(sentence) or only_record_projection(sentence_text, columns=columns)):
+            clauses = [(match.start(), match.end()) for match in _RECORD_TASK_CLAUSE.finditer(plain, start, sentence_end)]
+            for end, next_start in clauses + [(sentence_end, sentence_end)]:
+                clause = wording[start:end].strip()
+                if (record_reference_matches(clause, record_id, experiment_id, evidence)
+                        and _covered_record_lookup(clause, record_id, columns)):
+                    lookup = True
+                elif not (_PARENT_NOTE.fullmatch(plain[start:end].strip()) or only_record_projection(clause, columns=columns)):
+                    return False
+                start = next_start
+        start = sentence_end + 1
+    return lookup
+
+
+def awaits_record_parent(plan: QueryPlan, question: str) -> bool:
+    """Verify that the record request can wait for only its experiment identity."""
+    action = plan.action
+    return bool(plan.continuation == 'new'
+                and isinstance(action, ObjectAction) and action.tool == 'record_measurements' and action.recordId
+                and action.target.type == 'experiment' and action.target.reference == 'demonstrative'
+                and len(plan.unresolvedRequirements) == 1
+                and _MISSING_PARENT.fullmatch(plan.unresolvedRequirements[0].strip())
+                and _complete_record_task(plan, question, None))
+
+
 def confirmed_record_parent(plan: QueryPlan, pending: PendingClarification, message: str) -> bool | None:
-    """An affirmative ID resolves the pending parent without changing its record."""
+    """An affirmative identity resolves the pending parent without changing its record."""
     action = plan.action
     if not (pending.missing == 'target' and pending.target == 'experiment'
             and isinstance(action, ObjectAction) and action.tool == 'record_measurements' and action.recordId
-            and action.target.type == 'experiment' and action.target.mode == 'id'):
+            and action.target.type == 'experiment' and action.target.mode in ('id', 'name')):
         return None
     wording = without_format_examples(message).strip()
+    if action.target.mode == 'name':
+        if pending.plan is not None:
+            return None
+        name = action.target.value
+        if not name or len(name) > 200:
+            return False
+        reply = ExperimentReply(decision='supply', experimentName=name, quote=name)
+        return (_confirmed_target(reply, message) == action.target
+                and _complete_record_task(plan, pending.question, None))
     affirmation = _CONFIRM_ID.match(wording)
     if affirmation is None:
         identity = action.target.id or ''
@@ -213,14 +320,24 @@ def confirmed_record_parent(plan: QueryPlan, pending: PendingClarification, mess
             return False
         if boundary and (boundary[0] in '？?' or not only_record_projection(reply[boundary.end():])):
             return False
-    if pending.plan is None:
-        original = QUOTED_NAME.sub(' ', without_format_examples(pending.question))
-        if (_ORIGINAL_RECORD_RESTRICTION.search(original) or _RECORD_ADDITIONAL_LOOKUP.search(original)
-                or condition_mentions(pending.question, [])):
-            return False
+    if pending.plan is None and _has_other_record_requirements(pending.question):
+        return False
     # Only the saved question can establish the original record. A new model
     # citation could otherwise turn a quoted column label into a record ID.
     return single_record_reference(pending.question, action.recordId, action.target.id)
+
+
+def literal_experiment_title(message: str) -> str | None:
+    """Recognize a standalone title supplied right after an experiment prompt."""
+    wording = without_format_examples(message)
+    plain = QUOTED_NAME.sub(' ', wording)
+    name = wording.strip().rstrip('。.!！').rstrip()
+    if (wording != message or not 0 < len(name) <= 200 or _RECORD_LABEL.search(plain)
+            or _CLAUSE_END.search(name) or _UNCERTAIN.search(plain) or _EXCLUDED.search(plain)
+            or _OTHER_SLOT.search(plain) or name.translate(ID_WIDTH).isdecimal() or numbered_mentions(message)
+            or _CHANGE_TOPIC.match(plain) or _QUESTION.search(plain)):
+        return None
+    return name
 
 
 def _confirmed_target(reply: ExperimentReply, message: str) -> Target | None:
@@ -277,9 +394,9 @@ def _confirmed_target(reply: ExperimentReply, message: str) -> Target | None:
             else:
                 return None
         elif value:
-            prefix = clause[:value.start()].strip(' 「『“"')
-            suffix = clause[value.end():].strip(' 」』”"')
-            standalone = wording.strip(' 。.!！?？「」『』“”"') == clause.strip(' 「」『』“”"') and not prefix
+            prefix = clause[:value.start()].strip(' 「『“"《')
+            suffix = clause[value.end():].strip(' 」』”"》')
+            standalone = wording.strip(' 。.!！?？「」『』“”"《》') == clause.strip(' 「」『』“”"《》') and not prefix
             typed_name = not reply.experimentId and _EXPERIMENT_NAME.fullmatch(_RECORD_ORIGIN.sub('', prefix, count=1))
             suffixes = ('', '那个', '这个', '号') if reply.experimentId else ('', '那个', '这个')
             if (standalone or typed_name or (_AFFIRMATION.fullmatch(prefix) and not _OTHER_SLOT.search(wording)
@@ -416,11 +533,8 @@ async def resume_record(model, message: str, pending: PendingClarification) -> P
                 continue
             # An abstention cannot supply a guessed identity. A complete literal
             # reply can still be checked against the visible catalog by exact name.
-            name = visible.strip().rstrip('。.!！').rstrip()
-            if (visible == message and 0 < len(name) <= 200
-                    and not _RECORD_LABEL.search(request) and not _CLAUSE_END.search(name)
-                    and not _UNCERTAIN.search(request) and not _EXCLUDED.search(request)
-                    and not _OTHER_SLOT.search(request) and not explicit):
+            name = literal_experiment_title(message)
+            if name:
                 reply = ExperimentReply(decision='supply', experimentName=name, quote=name)
             else:
                 return pending

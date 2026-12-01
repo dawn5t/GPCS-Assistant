@@ -184,7 +184,7 @@ class ExperimentSearch:
 
 
 
-DataIntent = Literal['overview','part_experiments','measurements','experiment_conditions','experiment_method','method_search','find']
+DataIntent = Literal['overview','part_experiments','measurements','record_measurements','experiment_conditions','experiment_method','method_search','find']
 
 class NameRef(QueryValue):
     type: Literal['part','experiment','method','context','calibration'] | None = None
