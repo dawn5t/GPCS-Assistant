@@ -18,7 +18,7 @@ from assistant.application.agent.ConditionFields import (
     FIELD_ALIASES, KEEP_FILTERS, UNSPECIFIED_REMOVAL, ambiguous_condition_value, check_conditions, condition_mentions, normalize_condition_fields,
     defer_condition_choice, defer_search_value, fill_search_value, prepare_misplaced_condition_value, requested_removals, standalone_bound,
 )
-from assistant.application.agent.Followups import remove_search_echoes, revise_query
+from assistant.application.agent.Followups import normalize_record_parent_echo, remove_search_echoes, revise_query
 from assistant.application.agent.RecordResume import (
     awaits_record_parent, confirmed_record_parent, literal_experiment_title, record_replacement_matches, resume_record,
 )
@@ -538,9 +538,10 @@ async def _propose(model, message, current, previous=None, *, language=None,
                     and not numbered_mentions(without_format_examples(message)) and not explicit_context_scope(message)):
                 proposal.continuation = 'revision'
             parent_confirmation = confirmed_record_parent(proposal, pending, message) if pending else None
-            if parent_confirmation is False:
+            parent_confirmed = parent_confirmation is not None and parent_confirmation.accepted
+            if parent_confirmation is not None and not parent_confirmed:
                 errors.append('The reply must confirm one experiment and retain the uniquely selected original record.')
-            supplied_target = parent_confirmation or bool(pending and isinstance(proposal.action, ObjectAction)
+            supplied_target = parent_confirmed or bool(pending and isinstance(proposal.action, ObjectAction)
                                    and pending.missing == 'target' and proposal.action.target.type == pending.target
                                    and standalone_target(message, proposal.action.target))
             if (edit_base and isinstance(edit_base.plan.action, SearchAction) and len(edit_base.plan.action.conditions) > 1
@@ -615,12 +616,7 @@ async def _propose(model, message, current, previous=None, *, language=None,
                                   and action.recordId and action.recordId in item.quote
                                   for item in proposal.requirements))):
                             errors.append('Keep the original pending tool and full record identifier, or ground a new record in this reply.')
-                    elif parent_confirmation and proposal.action.target.mode == 'id':
-                        proposal.presentation.columns = []
-                        record_projection(proposal, message)
-                        if not proposal.presentation.columns:
-                            record_projection(proposal, pending.question)
-                    elif supplied_target and not parent_confirmation and not any(item.quote in pending.question and item.role != 'presentation'
+                    elif supplied_target and not parent_confirmed and not any(item.quote in pending.question and item.role != 'presentation'
                             and not item.path.startswith('action.target') for item in proposal.requirements):
                         allowed.add('action')
                         errors.append('Reconstruct the original operation using pendingClarification.question. '
@@ -660,6 +656,8 @@ async def _propose(model, message, current, previous=None, *, language=None,
                     prior = last.plan.action
                     if isinstance(prior, SearchAction):
                         remove_search_echoes(proposal, prior, message)
+                    elif isinstance(prior, ObjectAction):
+                        normalize_record_parent_echo(proposal, prior, message)
             # Restore typographic quote delimiters to their exact original span.
             # Entity/filter values are never normalized by this operation.
             delimiters=str.maketrans({'“':'"','”':'"','「':'"','」':'"'})
@@ -691,7 +689,20 @@ async def _propose(model, message, current, previous=None, *, language=None,
                     mentions.remove(mention)
                     request = DialogueAction(tool='unsupported', reason='condition_combination')
                     verified_data = PlannedQuery(QueryPlan(action=request), question)
-            record_projection(proposal, question)
+            previous_display = None
+            if (parent_confirmed and pending.plan is None and proposal.continuation == 'clarification'
+                    and action.target.mode == 'id'):
+                proposal.presentation.columns = []
+                record_projection(proposal, message)
+                if not proposal.presentation.columns:
+                    record_projection(proposal, parent_confirmation.original_lookup)
+            else:
+                if (base is not None and base is last and isinstance(prior, ObjectAction) and isinstance(action, ObjectAction)
+                        and prior.tool == action.tool == 'record_measurements'
+                        and action.target.reference == 'previous' and action.recordId != prior.recordId
+                        and explicit_context_scope(question) == 'previous'):
+                    previous_display = base.plan.presentation
+                record_projection(proposal, question, previous=previous_display)
             method_content = (_method_evidence_content(question)
                               if isinstance(action, ObjectAction) and action.tool == 'experiment_method' else None)
             for requirement in proposal.requirements:
@@ -836,7 +847,8 @@ async def _propose(model, message, current, previous=None, *, language=None,
                 try:
                     changed = bool((intent and intent.explicit_scope) or quoted_scope)
                     revised = revise_query(base, proposal, question, requested_fields, relationship_changed=changed,
-                                           value_only=checked.verified_value_change)
+                                           value_only=checked.verified_value_change,
+                                           record_projection_resolved=previous_display is not None)
                     revised.plan.basis = proposal.basis
                     return revised
                 except ValueError as exc:

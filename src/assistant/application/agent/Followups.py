@@ -3,11 +3,12 @@ import re
 from typing import TypeVar
 
 from assistant.application.Query import Condition, Host
-from assistant.application.Query import CatalogAction, MethodAction, ObjectAction, PlannedQuery, QueryPlan, SearchAction
+from assistant.application.Query import CatalogAction, MethodAction, ObjectAction, PlannedQuery, QueryPlan, SearchAction, Target
 from assistant.application.agent.ConditionFields import (
     bound_ops, condition_change_evidence, condition_mentions, experiment_source_columns, referenced_value_mention, requested_removals,
     verified_value_change,
 )
+from assistant.application.agent.QueryIntent import explicit_context_scope
 from assistant.application.agent.RecordResume import record_replacement_matches
 from assistant.application.agent.Validation import SPECIES_ALIASES, host_change_operands, host_label_in
 
@@ -63,9 +64,21 @@ def _has_evidence(plan: QueryPlan, role: str, path: str) -> bool:
                for item in plan.requirements)
 
 
+def normalize_record_parent_echo(change: QueryPlan, previous: ObjectAction, message: str) -> None:
+    """Bind an echoed ID in a verified record revision to the prior read."""
+    action = change.action
+    if not (isinstance(action, ObjectAction) and action.tool == previous.tool == 'record_measurements'
+            and action.target == previous.target and previous.target.mode == 'id' and previous.target.type == 'experiment'
+            and action.recordId and action.recordId != previous.recordId and explicit_context_scope(message) == 'previous'):
+        return
+    action.target = Target(mode='reference', type='experiment', reference='previous')
+    change.requirements = [item for item in change.requirements
+                           if item.path.removeprefix('action.') not in ('target', 'target.id')]
+
+
 def revise_query(previous: PlannedQuery, change: QueryPlan, message: str,
                  requested_fields: tuple[str, ...], *, relationship_changed: bool = False,
-                 value_only: bool = False) -> PlannedQuery:
+                 value_only: bool = False, record_projection_resolved: bool = False) -> PlannedQuery:
     original = previous.plan.action
     update = change.action
     if type(original) is not type(update) or original.tool != update.tool:
@@ -173,15 +186,17 @@ def revise_query(previous: PlannedQuery, change: QueryPlan, message: str,
     elif isinstance(action, CatalogAction) and update != original:
         raise ValueError('A different catalog search is a new query.')
 
-    display = previous.plan.presentation.model_copy(deep=True)
-    if value_only:
-        columns = experiment_source_columns(message)
-        if columns is not None:
-            display.columns = columns
-    else:
-        for name, value in change.presentation.model_dump(exclude_unset=True).items():
-            if (_has_evidence(change, 'presentation', f'presentation.{name}')
-                    or _has_evidence(change, 'presentation', 'presentation')):
-                setattr(display, name, value)
+    display = change.presentation
+    if not record_projection_resolved:
+        display = previous.plan.presentation.model_copy(deep=True)
+        if value_only:
+            columns = experiment_source_columns(message)
+            if columns is not None:
+                display.columns = columns
+        else:
+            for name, value in change.presentation.model_dump(exclude_unset=True).items():
+                if (_has_evidence(change, 'presentation', f'presentation.{name}')
+                        or _has_evidence(change, 'presentation', 'presentation')):
+                    setattr(display, name, value)
     plan = change.model_copy(update={'action': action, 'presentation': display})
     return PlannedQuery(plan, message, tuple(fields))
