@@ -23,6 +23,8 @@ _UNCONFIRMED_CHOICE = re.compile(
     r'不(?:确定|清楚|知道)|(?:还)?没(?:有)?(?:决定|选定|确认|确定)|'
     r"\b(?:not\s+sure|unsure|undecided|(?:have\s+not|haven't)\s+decided)\b", re.I,
 )
+_MEASURED_PART = r'(?:(?:(?:this|that|the)(?:\s+(?:original|same|chosen))?\s+)?parts?|it)'
+_DIRECT_MEASURE = rf'\b(?:directly\s+measures?\s+{_MEASURED_PART}|measures?\s+{_MEASURED_PART}\s+directly)\b'
 _DIRECT = re.compile(
     r'直接\s*标(?:记了?|了|有)\s*(?=(?:该|这(?:个|项)|那(?:个|项))?\s*元件'
     r'(?!\s*(?:的\s*)?(?:名(?:称|字)?|编号|ID\b)))|'
@@ -33,7 +35,7 @@ _DIRECT = re.compile(
     r'\b(?:referenced|used|linked|associated)\s+directly\b|'
     r'\brecords?\s+(?:(?:that|which)\s+)?directly\s+(?:cites?|lists?|names?|mentions?)\b|'
     r'\bdirectly\s+(?:cites?|names?|mentions?|uses?)\s+(?:(?:this|that|the)\s+)?(?:parts?|it)\b'
-    r'(?!\s+(?:names?|titles?|IDs?|numbers?|labels?)\b)', re.I,
+    rf'(?!\s+(?:names?|titles?|IDs?|numbers?|labels?)\b)|{_DIRECT_MEASURE}', re.I,
 )
 _CONTEXT_LINK_TERM = (
     r'(?:(?:genetic|biological)[-\s]+context[-\s]+matches|'
@@ -49,7 +51,8 @@ _CONTEXT_LOOKUP_ZH = (
     rf'以\s*{_CONTEXT_TERM_ZH}\s*关系\s*(?:查询|查找|检索))'
 )
 _CONTEXT = re.compile(
-    r'(?:(?:经(?:由|过)?|通过|由)\s*)?(?:遗传|生物)?背景\s*(?:关联|联系)|(?:背景|间接)(?=的(?:[，。！？、,!?\s]|$))|\b(?:contextual|indirect)\s+ones?\b|'
+    r'(?:(?:经(?:由|过)?|通过|由)\s*)?(?:遗传|生物)?背景\s*(?:这(?:一)?[种类]\s*)?(?:关联|联系)|'
+    r'(?:背景|间接)(?=的(?:[，。！？、,!?\s]|$))|\b(?:contextual|indirect)\s+ones?\b|'
     rf'{_CONTEXT_LOOKUP_ZH}|'
     rf'\b{_THROUGH_CONTEXT}\b|'
     r'\b(?:context[-\s]+(?:records?|associat\w*|relat\w*|measurements?)|'
@@ -72,20 +75,27 @@ _COORDINATED_ROUTES_ZH = (
     rf'(?:{_MEASUREMENT_ROUTE_ZH}{_RELATION_JOIN_ZH}{_CONTEXT_ROUTE_ZH}|'
     rf'{_CONTEXT_ROUTE_ZH}{_RELATION_JOIN_ZH}{_MEASUREMENT_ROUTE_ZH})'
 )
+_COUNTED_ROUTES_ZH = (
+    rf'(?:{_DIRECT_TERM_ZH}{_RELATION_JOIN_ZH}{_CONTEXT_TERM_ZH}|'
+    rf'{_CONTEXT_TERM_ZH}{_RELATION_JOIN_ZH}{_DIRECT_TERM_ZH})\s*(?:都|均)\s*(?:算(?:上)?|计入)'
+)
 _BOTH_ASSOCIATION_KINDS = (
     rf'\bcount(?:ing)?\s+both\s+(?:{_MEASUREMENT_RELATION}\s+and\s+{_CONTEXT_TERM}|'
     rf'{_CONTEXT_TERM}\s+and\s+{_MEASUREMENT_RELATION})\b'
 )
+_RELATION_LABEL_TERM = rf'(?:{_CONTEXT_LINK_TERM}|{_DIRECT_MEASURE})'
+_LABEL_NOUN = r'(?:caption|column(?:\s+(?:heading|name|label))?|(?:table\s+)?(?:header|heading|title))'
 _RELATION_LABELS = re.compile(
     rf'(?:标明|标注|标清|注明|区分|说明)\s*(?:每(?:一)?(?:项|个(?:实验)?)\s*)?(?:'
     rf'是否\s*(?:为|属于)?\s*(?:直接(?:测量关联|关联|涉及)|{_CONTEXT_TERM_ZH}(?:关联)?)|'
     rf'(?:是)?(?:直接(?:关联)?\s*(?:还是|或)\s*{_CONTEXT_TERM_ZH}(?:关联)?|'
     rf'{_CONTEXT_TERM_ZH}(?:关联)?\s*(?:还是|或)\s*直接(?:关联)?)|{_COORDINATED_ROUTES_ZH})|'
     r'(?:表头|列名)\s*(?:写(?:成|为)?|设(?:成|为)?|用|叫|为|是|[:：])\s*'
-    rf'(?:直接\s*涉及|{_CONTEXT_LOOKUP_ZH}|{_INCLUSIVE_RELATIONS_ZH}|{_COORDINATED_ROUTES_ZH})|'
-    rf'{_COORDINATED_ROUTES_ZH}\s*(?:作为?|用作)\s*(?:表头|列名)|'
+    rf'(?:直接\s*涉及|{_CONTEXT_LOOKUP_ZH}|{_INCLUSIVE_RELATIONS_ZH}|{_COORDINATED_ROUTES_ZH}|{_COUNTED_ROUTES_ZH})|'
+    rf'(?:{_COORDINATED_ROUTES_ZH}|{_COUNTED_ROUTES_ZH})\s*(?:作为?|用作)\s*(?:表头|列名)|'
     rf'\b(?:(?:label|mark|flag|highlight)\s+(?:the\s+)?|'
-    rf'(?:column|header|heading)\s+(?:named|labelled|labeled|called|titled|as|to)\s+){_CONTEXT_LINK_TERM}\b|'
+    rf'{_LABEL_NOUN}\s+(?:is|reads?|named|labelled|labeled|called|titled|as|to)\s+){_RELATION_LABEL_TERM}\b|'
+    rf'{_RELATION_LABEL_TERM}\s+as\s+(?:(?:a|the)\s+)?{_LABEL_NOUN}\b|'
     rf'\b(?:{_CONTEXT_LINK_TERM}|{_THROUGH_CONTEXT})\s+as\s+(?:a|the)\s+'
     r'(?:(?:column|table)\s+)?(?:column|header|heading)\b|'
     r'\b(?:indicat(?:e|ing)|show(?:ing)?|label(?:ing|ling)?|mark(?:ing)?|tell\s+me)\s+whether\s+'
@@ -104,7 +114,7 @@ _SCOPE_PATH = re.compile(r'action\.relationshipKinds(?:\[[0-9]+\])?')
 _SHARED_RELATION = re.compile(
     rf'\b(?:direct\s+and\s+{_CONTEXT_LINK_KIND}|{_CONTEXT_LINK_KIND}\s+and\s+direct)[-\s]+(?:associat\w*|relation\w*|link\w*)\b|'
     rf'(?:直接\s*[和与及、]\s*{_CONTEXT_TERM_ZH}|{_CONTEXT_TERM_ZH}\s*[和与及、]\s*直接)\s*关联|'
-    rf'{_INCLUSIVE_RELATIONS_ZH}|{_COORDINATED_ROUTES_ZH}|'
+    rf'{_INCLUSIVE_RELATIONS_ZH}|{_COORDINATED_ROUTES_ZH}|{_COUNTED_ROUTES_ZH}|'
     rf'{_BOTH_ASSOCIATION_KINDS}',
     re.I,
 )
@@ -184,7 +194,7 @@ _ONLY = re.compile(r'(?:只|仅|唯)\s*(?:要|保留|查(?:询)?|看|列出?|算
 _EXCLUDE = re.compile(r'(?:不要|排除|不包括|不看|(?<!有)没有|未曾|未)\s*(?:看|列出|查找|查询)?\s*$|'
                       r'(?:不|勿)\s*$|'
                       r'\b(?:exclude|excluding|omit)\s+(?:(?:all|the)\s+)?experiments?\s+'
-                      r'(?:(?:with|having)\s+(?:(?:a|the)\s+)?|(?:associated|related|linked)\s+)$|'
+                      r'(?:(?:with|having)\s+(?:(?:a|the)\s+)?|(?:associated|related|linked|that|which)\s+)$|'
                       r"\b(?:exclude|excluding|without|not|(?:don|doesn|didn)['’]t)\s*$", re.I)
 _DISAVOWED_LOOKUP = re.compile(r'(?:不(?:是|用|需要)查|无需查|不查)[^。？！；\r\n]*')
 _SENTENCE = re.compile(r'[^。？！?!；;\r\n]+')

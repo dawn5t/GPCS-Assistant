@@ -8,6 +8,7 @@ import httpx
 from fastapi.testclient import TestClient
 from assistant.App import create_app
 from assistant.Settings import Settings
+from test_query_followups import ask, part_and_experiment, scenario_client
 
 
 def fixture(total=105, override=None, history_path=None, columns=None, kinds=None, proposals=None, requirements=None):
@@ -124,6 +125,45 @@ def test_choosing_same_name_part_preserves_measured_or_context_scope():
     assert state['model_calls'] == 1
 
 
+def test_both_association_routes_then_narrow_to_the_background_route():
+    first = '给元件 58 做一个关联实验编号清单，直接和背景都计入，带来源。'
+    narrow = '收窄到遗传背景这一种关联，沿用上面的编号和出处。'
+    target = {'mode': 'id', 'type': 'part', 'id': '58'}
+    first_plan = {'action': {'tool': 'part_experiments', 'target': target,
+                             'relationshipKinds': ['direct-records', 'context-records']},
+                  'presentation': {'columns': ['experimentId', 'source']},
+                  'requirements': [{'quote': '元件 58', 'role': 'target', 'path': 'action.target.id', 'source': 'current'},
+                                   {'quote': '直接和背景都计入', 'role': 'filter', 'path': 'action.relationshipKinds'}]}
+    revised = {'continuation': 'revision', 'basis': 'last',
+               'action': {'tool': 'part_experiments', 'target': target, 'relationshipKinds': ['context-records']},
+               'requirements': [{'quote': '遗传背景这一种关联', 'role': 'filter', 'path': 'action.relationshipKinds'}]}
+    actual = []
+    corrections = []
+
+    def lookup(req):
+        if req.url.path == '/api/part/58/experiments':
+            actual.append(req.url.params['relation'])
+            return scoped_rows(req, {'generation': 'g1'})
+        return part_and_experiment(req)
+
+    def propose(payload):
+        if payload.get('validationErrors'):
+            corrections.append(payload['validationErrors'])
+            return {'changes': []}
+        return first_plan if payload['message'] == first else revised
+
+    with scenario_client({first: propose, narrow: propose}, lookup) as client:
+        client.get('/assistant/capabilities')
+        previous = ask(client, 'both', first)
+        answer = ask(client, 'background', narrow, previous)
+    assert corrections == []
+    assert actual == ['all', 'context']
+    assert [row['experimentId'] for row in previous['partExperiments']['experiments']] == ['1', '3', '5']
+    assert [row['experimentId'] for row in answer['partExperiments']['experiments']] == ['3']
+    assert answer['display']['columns'] == ['experimentId', 'source']
+    assert {source['sourceId'] for source in answer['sources']} == {'part:58', 'experiment:3'}
+
+
 @pytest.mark.parametrize('message, relation, expected, first_kinds, fixed_kinds', [
     ('哪些实验的测量记录直接引用了元件 58？列出完整的实验编号和来源。',
      'direct', ['1', '5'], ['direct-records', 'context-records'], ['direct-records']),
@@ -182,6 +222,8 @@ def test_choosing_same_name_part_preserves_measured_or_context_scope():
                  'all', ['1', '3', '5'], ['direct-records'], ['direct-records', 'context-records'], id='inclusive-relations'),
     pytest.param('列出元件 58 经背景关联或者实测引用的实验，给编号和来源。',
                  'all', ['1', '3', '5'], ['context-records'], ['direct-records', 'context-records'], id='coordinated-routes'),
+    pytest.param('只列元件 58 的直接关联实验，表头写成直接和背景都计入。',
+                 'direct', ['1', '5'], ['direct-records'], ['direct-records'], id='counted-routes-as-heading'),
     pytest.param('只列元件 58 的直接关联实验，表头写成实测或背景关联。',
                  'direct', ['1', '5'], ['direct-records'], ['direct-records'], id='coordinated-routes-header'),
     pytest.param('只列元件 58 的背景关联实验，把实测或背景关联作为列名。',
@@ -222,6 +264,16 @@ def test_choosing_same_name_part_preserves_measured_or_context_scope():
      'all', ['1', '3', '5'], ['direct-records'], ['direct-records', 'context-records']),
     ('List associated experiments for part 58. Add a column indicating whether each has a direct association.',
      'all', ['1', '3', '5'], ['direct-records'], ['direct-records', 'context-records']),
+    pytest.param('List associated experiments for part 58, with a column named directly measures the part.',
+                 'all', ['1', '3', '5'], ['direct-records'], ['direct-records', 'context-records'],
+                 id='direct-measure-as-column-name'),
+    pytest.param('List associated experiments for part 58. Use directly measures the part as the column label.',
+                 'all', ['1', '3', '5'], ['direct-records'], ['direct-records', 'context-records'],
+                 id='direct-measure-as-column-label'),
+    pytest.param('List the associated experiments for part 58. Exclude experiments that directly measure the part.',
+                 'context', ['3'], ['context-records'], ['context-records'], id='exclude-direct-measure'),
+    pytest.param('List the associated experiments for part 58. Exclude experiments that measure the part directly.',
+                 'context', ['3'], ['direct-records'], ['context-records'], id='repair-excluded-direct-measure'),
     ('List experiments for part 58. Add a column showing whether each is linked through genetic context and keep only the directly associated ones.',
      'direct', ['1', '5'], ['direct-records', 'context-records'], ['direct-records']),
     ('List the experiments for part 58, with experiment IDs and sources.',

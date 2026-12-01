@@ -94,6 +94,12 @@ INSTRUCTION += (
 _REPLY_PUNCTUATION = ' \t\r\n.。，、?!？！'
 _AFTER_TABLE = re.compile(r'(?:来源|出处|链接)\s*(?:放|列|写|附|置)?(?:在|于|到)?\s*表(?:格)?(?:的)?(?:后|下)|(?:sources?|links?|references?)\s+(?:go\s+)?(?:after|below|beneath|under)\s+(?:the\s+)?table', re.I)
 _ID_NAME_COLUMNS = re.compile(r'(?:给|列出|显示|只列|只要)\s*(?:实验)?(?:编号|ID)\s*(?:和|、|及)\s*(?:实验)?名称(?=[，,。；;]|$)', re.I)
+_ID_NAME_WITH_SEPARATE_LINKS = re.compile(
+    r'(?:^|(?<=[.!?\r\n]))\s*(?:(?:I|we|please)\s+)?only\s+(?:need|want|list|show)\s+'
+    r'(?:(?:their|the)\s+)?(?:experiment\s+)?IDs?\s+and\s+(?:experiment\s+)?names?'
+    r'\s+in\s+(?:the\s+)?table\s*[,;]?\s*(?:then|followed\s+by)\s+(?:the\s+)?(?:source\s+links?|sources?)\s*[.!?]?\s*$',
+    re.I,
+)
 _EXPERIMENT_COLUMNS = {'名字':'name', '名称':'name', 'name':'name', 'names':'name',
                        '编号':'experimentId', 'id':'experimentId', 'ids':'experimentId',
                        '来源':'source', '链接':'source', 'source':'source', 'sources':'source', 'links':'source'}
@@ -631,7 +637,8 @@ async def _propose(model, message, current, previous=None, *, language=None,
             method_content = (_method_evidence_content(question)
                               if isinstance(action, ObjectAction) and action.tool == 'experiment_method' else None)
             for requirement in proposal.requirements:
-                if (pending and pending.missing == 'result_kind' and proposal.continuation == 'clarification'
+                if (pending and (pending.missing == 'result_kind' or association_choice)
+                        and proposal.continuation == 'clarification'
                         and isinstance(action, ObjectAction) and action.tool in ('part_experiments', 'measurements')
                         and requirement.path == 'action.resultKind' and requirement.role == 'range'
                         and requirement.source in (None, 'current') and requirement.quote in message):
@@ -710,6 +717,7 @@ async def _propose(model, message, current, previous=None, *, language=None,
                                                 prior=prior if isinstance(prior, ObjectAction) else None,
                                                 before_repair=earlier_scope)
             errors.extend(relation_errors)
+            query_wording = without_format_examples(question)
             if isinstance(action, ObjectAction) and intent and intent.tool in ('part_experiments', 'measurements'):
                 if action.tool != intent.tool:
                     allowed.update(('action.tool', 'presentation.columns'))
@@ -717,10 +725,15 @@ async def _propose(model, message, current, previous=None, *, language=None,
                     allowed.add('action.relationshipKinds')
                 if relation_errors and not intent.explicit_scope:
                     allowed.add('action.relationshipKinds')
-                if _ID_NAME_COLUMNS.search(question) and proposal.presentation.columns != ['experimentId', 'name']:
+                separate_links = action.tool == 'part_experiments' and _ID_NAME_WITH_SEPARATE_LINKS.search(query_wording)
+                id_name = ['experimentId', 'name']
+                if separate_links and proposal.presentation.columns in (id_name, id_name + ['source']):
+                    proposal.presentation.columns = id_name
+                    proposal.presentation.sourcePlacement = 'afterTable'
+                if (_ID_NAME_COLUMNS.search(query_wording) or separate_links) and proposal.presentation.columns != id_name:
                     allowed.add('presentation.columns')
                     errors.append('Use exactly the two requested data columns: experimentId, name.')
-            if _AFTER_TABLE.search(without_format_examples(question)) and proposal.presentation.sourcePlacement != 'afterTable':
+            if _AFTER_TABLE.search(query_wording) and proposal.presentation.sourcePlacement != 'afterTable':
                 allowed.add('presentation.sourcePlacement')
                 errors.append('List the verified sources after the table.')
             errors.extend(validate_plan(proposal, question, repair_fields=allowed, previous_action=prior,
@@ -744,7 +757,6 @@ async def _propose(model, message, current, previous=None, *, language=None,
                 fields = tuple(normalize_condition_fields(fallback, matched))
                 verified_data = PlannedQuery(fallback, question, fields, display_limited=True)
             if not errors:
-                query_wording = without_format_examples(question)
                 normalize_hosts(proposal,query_wording)
                 requested_fields = tuple(normalize_condition_fields(proposal, matched))
                 if waiting_field:

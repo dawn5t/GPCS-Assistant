@@ -74,6 +74,8 @@ def test_whole_experiment_measurements_do_not_become_part_associated_record_read
      'clarification', True, False),
     ('Use the experiment list with direct measurement links to the chosen part. Give experiment IDs and sources.',
      'clarification', True, True),
+    ('Use the list option: IDs and links of the experiments that directly measure the original part.',
+     'clarification', True, False),
     ('Stop at the directly linked experiment list, with experiment IDs and links.',
      'clarification', True, False),
 ])
@@ -82,6 +84,9 @@ def test_choosing_a_supported_association_list_replaces_the_unavailable_scope(ch
     if choice.startswith('Stop at'):
         question = ('Use part 84 to select experiments that directly mention it, then show every record '
                     'inside the selected experiments, including unrelated records.')
+    if choice.startswith('Use the list option'):
+        question = ('I need every row of every experiment that directly measures part 84, including rows '
+                    'for unrelated parts. Can you do that as one lookup?')
     if old_quote:
         question += ' Use the chosen part.'
     first = dict(action=dict(tool='clarification', missingSlot='relationship', reason='association_context_measurements'))
@@ -89,7 +94,13 @@ def test_choosing_a_supported_association_list_replaces_the_unavailable_scope(ch
         target=dict(type='part', mode='id', id='84'), relationshipKinds=['direct-records']),
         presentation=dict(columns=['experimentId', 'source']),
         requirements=[dict(role='filter', path='action.relationshipKinds', quote='直接关联')] if will_read else [])
-    if choice.startswith('Use'):
+    if choice.startswith('Use the list option'):
+        confirmed['requirements'] = [
+            dict(role='target', path='action.target.id', quote='the experiments that directly measure the original part',
+                 source='context'),
+            dict(role='filter', path='action.relationshipKinds', quote='directly measure', source='current'),
+        ]
+    elif choice.startswith('Use'):
         confirmed['requirements'] = [
             dict(role='target', path='action.target.id', quote='the chosen part', source='context'),
             dict(role='filter', path='action.relationshipKinds', quote='direct measurement links', source='current'),
@@ -119,6 +130,65 @@ def test_choosing_a_supported_association_list_replaces_the_unavailable_scope(ch
     assert answer['status'] == 'answer'
     assert answer['display']['columns'] == ['experimentId', 'source']
     assert any(source['sourceId'] == 'experiment:85' for source in answer['sources'])
+
+
+@pytest.mark.parametrize('role', ['range', 'presentation'])
+def test_a_confirmed_experiment_list_binds_to_the_association_tool(role):
+    prior = '元件 58 的直接关联实验，给编号和来源。'
+    question = '我还要元件 84 的关联数据，按实验还是按每条测量整理我还没选，先问一下我需要哪种。'
+    choice = '实验列表就好。'
+    first = dict(action=dict(tool='part_experiments', target=dict(mode='id', type='part', id='58'),
+                             relationshipKinds=['direct-records']))
+    ask_grain = dict(action=dict(tool='clarification', missingSlot='relationship', reason='association_context_measurements'))
+    selected = dict(continuation='clarification', action=dict(tool='part_experiments',
+                    target=dict(mode='id', type='part', id='84'), relationshipKinds=['direct-records', 'context-records']),
+                    presentation=dict(columns=['experimentId', 'source']),
+                    requirements=[dict(role=role, path='action.resultKind', quote='实验列表', source='current')])
+    reads = []
+
+    def lookup(req):
+        if req.url.path.endswith('/experiments'):
+            reads.append((req.url.path, req.url.params['relation']))
+        return part_and_experiment(req)
+
+    with scenario_client({prior: first, question: ask_grain, choice: [selected, {'changes': []}]}, lookup) as client:
+        client.get('/assistant/capabilities')
+        previous = ask(client, 'other-part', prior)
+        waiting = ask(client, 'grain', question, previous)
+        assert waiting['status'] == 'clarification' and reads == [('/api/part/58/experiments', 'direct')]
+        answer = ask(client, 'selected-grain', choice, waiting)
+    assert reads == [('/api/part/58/experiments', 'direct'), ('/api/part/84/experiments', 'all')]
+    assert answer['display']['columns'] == ['experimentId', 'source']
+    assert {source['sourceId'] for source in answer['sources']} == {'part:84', 'experiment:85'}
+
+
+@pytest.mark.parametrize('output,placement,expected_columns', [
+    ('I only need their IDs and names in the table, then the source links.', 'afterTable', ['experimentId', 'name']),
+    ('Give the experiment IDs, names and source links in the table.', 'default', ['experimentId', 'name', 'source']),
+    ('Include the source links in the table. It is incorrect that I only need their IDs and names in the table, then the source links.',
+     'default', ['experimentId', 'name', 'source']),
+    ("Don't only show IDs and names in the table, then the source links.", 'default', ['experimentId', 'name', 'source']),
+])
+def test_current_part_direct_list_distinguishes_columns_and_sources(output, placement, expected_columns):
+    question = 'The part on screen is the scope for this list. Which experiments measure it directly? ' + output
+    proposed = dict(action=dict(tool='part_experiments', target=dict(mode='reference', reference='page', type='part'),
+                                relationshipKinds=['direct-records']),
+                    presentation=dict(format='table', columns=['experimentId', 'name', 'source']),
+                    requirements=[dict(role='filter', path='action.relationshipKinds', quote='measure it directly', source='current'),
+                                  dict(role='presentation', path='presentation.columns', quote=output, source='current')])
+    reads = []
+
+    def lookup(req):
+        if req.url.path.endswith('/experiments'):
+            reads.append(req.url.params['relation'])
+        return part_and_experiment(req)
+
+    with planned_client([proposed, {'changes': []}], lookup) as client:
+        answer = send(client, question, pageObject={'type': 'part', 'id': '84'})
+    assert reads == ['direct']
+    assert answer['display']['columns'] == expected_columns
+    assert answer['display']['sourcePlacement'] == placement
+    assert {source['sourceId'] for source in answer['sources']} == {'part:84', 'experiment:85'}
 
 
 def test_an_explicit_measurement_list_cannot_run_as_an_experiment_summary():
