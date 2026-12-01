@@ -939,6 +939,59 @@ def test_all_search_reads_every_page_with_both_filters_and_keeps_projection():
     assert answer['display']['columns']==['experimentId','source']
 
 
+@pytest.mark.parametrize('comparison,operator,output,can_read', [
+    ('大于或等于', 'gte', '请列命中实验、记录号和来源。', True),
+    ('小于或等于', 'lte', '请列匹配的实验、记录号和来源。', True),
+    ('大于或等于', 'gte', '请列出每条测量记录的实验编号、值和来源。', False),
+    ('大于或等于', 'gte', '请列出匹配的实验记录，每条记录一行，给出记录号和来源。', False),
+    ('大于或等于', 'gte', '请列出匹配的实验，每条测量记录单独一行，给出记录号和来源。', False),
+])
+def test_matched_experiments_include_record_ids_without_changing_the_result_grain(comparison, operator, output, can_read):
+    question = ('精确宿主标签为 Host-X：同一条记录的 Condition 为 Active，'
+                f'且 BiologicalReplicate {comparison} 4。' + output)
+    reads = []
+
+    def upstream(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        assert request.url.path == '/api/experiment/search'
+        reads.append(request.url.params)
+        return httpx.Response(200, json={'items': [{'experimentId': 77, 'name': 'Fixture', 'methodId': None,
+            'contextIds': [], 'recordIds': ['R-A', 'R-B'], 'conditions': []}], 'total': 1, 'hasMore': False,
+            'nextCursor': None, 'generation': 'g1', 'conditionFieldChecks': [
+                {'field': 'Condition', 'state': 'present'}, {'field': 'BiologicalReplicate', 'state': 'present'},
+            ]})
+
+    proposal = {'action': {'tool': 'experiment_search', 'resultKind': 'records', 'hosts': [{'value': 'Host-X'}],
+                           'conditions': [{'field': 'Condition', 'op': 'eq', 'value': 'Active'},
+                                          {'field': 'BiologicalReplicate', 'op': operator, 'value': 4}]},
+                'presentation': {'columns': ['experimentId', 'recordId', 'source']},
+                'requirements': [
+                    {'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'Host-X'},
+                    {'role': 'filter', 'path': 'action.conditions[0].value', 'quote': 'Condition 为 Active'},
+                    {'role': 'filter', 'path': 'action.conditions[1].value',
+                     'quote': f'BiologicalReplicate {comparison} 4'},
+                ]}
+    correction = {'changes': [{'operation': 'set', 'field': 'action.resultKind',
+                               'value': 'experiments', 'quote': output}]}
+    with planned_client([proposal, correction], upstream) as client:
+        if not can_read:
+            client.get('/assistant/capabilities')
+            expect_plan_unverified(client, 'record-rows', question)
+            assert not reads
+            return
+        answer = send(client, question)
+    assert answer['status'] == 'answer', answer
+    assert answer['display']['columns'] == ['experimentId', 'matchingRecords', 'source']
+    assert answer['experimentSearch']['items'][0]['recordIds'] == ['R-A', 'R-B']
+    assert answer['appliedQuery']['resultKind'] == 'experiments'
+    assert [(item['field'], item['op'], item['value']) for item in answer['appliedQuery']['conditions']] == [
+        ('Condition', 'eq', 'Active'), ('BiologicalReplicate', operator, 4),
+    ]
+    assert len(reads) == 1 and reads[0].get_list('host') == ['Host-X']
+    assert [item['sourceId'] for item in answer['sources']] == ['experiment:77']
+
+
 def test_field_cursor_keeps_target_without_new_page_context_or_model_request():
     def upstream(req):
         if req.url.path=='/api/part/view': return httpx.Response(200,json={'items':[]})

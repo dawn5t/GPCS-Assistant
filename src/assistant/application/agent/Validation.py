@@ -8,6 +8,7 @@ from assistant.application.agent.QueryIntent import (
 )
 from assistant.application.agent.ConditionFields import previous_condition, requested_removals
 from assistant.application.agent.AssociationIntent import requests_record_listing, requests_record_rows
+from assistant.application.agent.RecordProjection import matched_experiment_rows
 from assistant.application.Query import CATALOG_FIELDS
 from assistant.application.query.Fields import FIELDS
 
@@ -273,7 +274,8 @@ def validate_plan(plan: QueryPlan, message: str, *, repair_fields: set[str],
             errors.append('Only AND on the same record is supported.')
         wording = QUOTED_NAME.sub(' ', message)
         if action.resultKind != 'experiments':
-            if _EXPERIMENT_ROWS.search(wording) and not requests_record_rows(wording):
+            if (not requests_record_listing(wording) and
+                    (matched_experiment_rows(wording) or (_EXPERIMENT_ROWS.search(wording) and not requests_record_rows(wording)))):
                 repair_fields.add('action.resultKind')
             errors.append('experiment_search returns experiments. If records only constrain the search, cite the requested experiments and set action.resultKind to experiments.')
         elif requests_record_listing(wording):

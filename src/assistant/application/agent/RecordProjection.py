@@ -2,6 +2,7 @@
 import re
 
 from assistant.application.Query import QueryPlan
+from assistant.application.agent.AssociationIntent import requests_record_listing
 from assistant.application.agent.QueryIntent import QUOTED_NAME, without_format_examples
 
 
@@ -14,6 +15,7 @@ _ALIASES: dict[str, tuple[str, ...]] = {
 }
 RECORD_COLUMNS = frozenset(_ALIASES)
 _CANONICAL = {alias.casefold(): name for name, aliases in _ALIASES.items() for alias in (name, *aliases)}
+_SEARCH_RECORD_COLUMNS = frozenset(('recordid', 'recordids', 'record ids', 'record identifiers', 'record numbers', *_ALIASES['recordId']))
 _PROJECTION_START = re.compile(
     r'\b(?:give|show|list|include|return|report|display|provide|attach)\s+(?:(?:me|just|only|the)\s+)*|'
     r'(?:请\s*)?(?:只|仅)?(?:列出|列|给出|显示|提供|输出|附(?:上)?)\s*', re.I,
@@ -25,10 +27,29 @@ _SOURCE_SUPPLEMENT = re.compile(
     r'\s*(?:(?:请\s*)?(?:另|并)?附(?:上)?\s*(?:来源|来源链接)|'
     r'(?:please\s+)?(?:also\s+)?(?:attach|add)\s+(?:the\s+)?(?:source|source\s+links?))\s*', re.I,
 )
+_MATCHED_EXPERIMENT_ROWS = re.compile(
+    r'(?:给出|列出?|返回|显示)\s*(?:命中(?:的)?|匹配(?:的)?|符合(?:筛选)?条件的)\s*实验(?!\s*(?:测量)?记录)|'
+    r'\b(?:one|a)\s+row\s+per\s+experiment\b|'
+    r'\b(?:list|show|return|give)\s+(?:the\s+)?(?:matching|matched|qualifying)\s+experiments?\b'
+    r'(?!\s+(?:measurement\s+)?records?\b)', re.I,
+)
+
+
+def matched_experiment_rows(wording: str) -> bool:
+    query = QUOTED_NAME.sub(' ', without_format_examples(wording))
+    if requests_record_listing(query):
+        return False
+    return any((match := _MATCHED_EXPERIMENT_ROWS.search(clause))
+               and not _NEGATED_PROJECTION.search(clause[:match.start()]) for clause in _CLAUSE_END.split(query))
 
 
 def record_projection(plan: QueryPlan, wording: str) -> None:
-    """Use canonical fields and keep the order of an explicit list of record columns."""
+    """Ground record columns for exact lookups and grouped experiment results."""
+    if plan.action.tool == 'experiment_search' and matched_experiment_rows(wording):
+        columns = ('matchingRecords' if column.strip().casefold() in _SEARCH_RECORD_COLUMNS else column
+                   for column in plan.presentation.columns)
+        plan.presentation.columns = list(dict.fromkeys(columns))
+        return
     if plan.action.tool != 'record_measurements':
         return
     existing = {column.strip().casefold(): column for column in plan.presentation.columns if column.strip()}

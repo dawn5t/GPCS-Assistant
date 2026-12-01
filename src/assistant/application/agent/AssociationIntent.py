@@ -95,7 +95,10 @@ _RECORD_LIST_REQUEST = re.compile(
     r'(?:^|[，,。；;？！?!\n]|\.(?=\s))\s*(?:请)?'
     r'(?:逐条(?:列出|返回|显示)?|(?:列出|返回|显示|给我)(?:逐条|每(?:一)?条|所有|全部)?)\s*(?:测量)?记录|'
     r'(?:^|[,.!?;\n])\s*(?:please\s+)?(?:list|show|return|give)\s+'
-    r'(?:(?:all|the|each|every)\s+)*(?:measurement\s+)?(?:records?|measurement\s+rows?)\b', re.I,
+    r'(?:(?:all|the|each|every)\s+)*(?:measurement\s+)?(?:records?|measurement\s+rows?)\b|'
+    r'(?:^|[，,。；;？！?!\n])\s*(?:请\s*)?每(?:一)?条(?:测量)?记录\s*'
+    r'(?:各|单独|分别)?\s*(?:为|占)?\s*(?:一|1)\s*行|'
+    r'(?:^|[,.!?;\n])\s*(?:please\s+)?(?:use\s+)?(?:one|a)\s+row\s+per\s+(?:measurement\s+)?record\b', re.I,
 )
 _MEASUREMENT_FACTS = re.compile(
     r'测量名(?:称)?|测量值|原始(?:测量)?(?:数)?值|原值|记录(?:号|编号)|单位|'
