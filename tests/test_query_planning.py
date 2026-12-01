@@ -259,6 +259,87 @@ def test_two_alternatives_for_one_condition_report_the_capability_limit(model_co
     assert all(path == '/api/part/view' for path in reads)
 
 
+@pytest.mark.parametrize('reply,proposed,expected', [
+    ('先单独查 Beta 这一种，宿主和输出列沿用前面。', 'Beta', 'Beta'),
+    ('先查 Alpha。', 'Alpha', 'Alpha'),
+    ('先选第二项。仍用原宿主和实验编号、来源。', 'Beta', 'Beta'),
+    ('Check only the first option. Keep the same host and columns.', 'Alpha', 'Alpha'),
+    ('先单独查 Beta。', 'Alpha', None),
+    ('Alpha 或 Beta 都可以。', 'Alpha', None),
+    ('Alpha 和 Beta 都查。', 'Alpha', None),
+    ('不要查 Beta。', 'Beta', None),
+    ('查 Gamma。', 'Gamma', None),
+    ('先查 Beta，同时改宿主为 Host-B。', 'Beta', None),
+    ('另外，请帮我保存新记录。', None, None),
+])
+@pytest.mark.parametrize('unresolved', ['', '只查我收藏的实验。'])
+def test_selecting_one_unsupported_alternative_continues_with_the_original_host_and_columns(reply, proposed, expected, unresolved):
+    initial = ('限定宿主 DemoHost，同一条记录的培养基等于 Alpha 或等于 Beta，任一都算。'
+               '同时 Condition = Active。请一次列出实验编号和来源。' + unresolved)
+    reads = []
+
+    def catalog(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(request)
+        conditions = [json.loads(item) for item in request.url.params.get_list('condition')]
+        value = next(item['value'] for item in conditions if item['field'] == 'Medium')
+        identity = 77 if value == 'Alpha' else 78
+        return httpx.Response(200, json={
+            'items': [{'experimentId': identity, 'name': 'Verified match', 'methodId': None, 'contextIds': [],
+                       'recordIds': [], 'conditions': []}],
+            'total': 1, 'hasMore': False, 'nextCursor': None, 'generation': 'fixture',
+        })
+
+    initial_plan = {
+        'action': {'tool': 'experiment_search', 'combination': 'or', 'hosts': [{'value': 'DemoHost'}],
+                   'conditions': [{'field': 'Medium', 'op': 'eq', 'value': value} for value in ('Alpha', 'Beta')]
+                   + [{'field': 'Condition', 'op': 'eq', 'value': 'Active'}]},
+        'presentation': {'columns': ['experimentId', 'source']},
+        'requirements': [
+            {'role': 'filter', 'path': 'action.hosts[0].value', 'quote': 'DemoHost'},
+            {'role': 'filter', 'path': 'action.conditions[0].value', 'quote': 'Alpha'},
+            {'role': 'filter', 'path': 'action.conditions[1].value', 'quote': 'Beta'},
+            {'role': 'filter', 'path': 'action.conditions[2].value', 'quote': 'Active'},
+        ],
+    }
+    if unresolved:
+        initial_plan['unresolvedRequirements'] = [unresolved]
+    selected = {
+        'continuation': 'clarification',
+        'action': {'tool': 'experiment_search', 'hosts': [{'value': 'WrongHost'}], 'resultRange': 'all',
+                   'conditions': [{'field': 'Medium', 'op': 'eq', 'value': proposed}]},
+        'presentation': {'columns': ['name']},
+    } if proposed else {'action': {'tool': 'unsupported', 'reason': 'readonly'}}
+    with planned_client([initial_plan, selected, {'changes': []}], catalog) as client:
+        client.get('/assistant/capabilities')
+        response = client.post('/assistant/query', json={
+            'requestId': 'alternatives', 'scopeKey': 'fixture', 'message': initial, 'locale': 'zh',
+        })
+        assert response.status_code == 200
+        waiting = response.json()
+        assert waiting['status'] == 'unsupported' and not reads
+        assert ('1. Alpha' in waiting['summary'] and '2. Beta' in waiting['summary']) == (not unresolved)
+        response = client.post('/assistant/query', json={
+            'requestId': 'choose-value', 'scopeKey': 'fixture', 'message': reply, 'locale': 'zh',
+            'conversationId': waiting['conversationId'],
+        })
+    assert response.status_code == 200
+    if expected is None or unresolved:
+        assert response.json()['status'] == 'unsupported' and not reads
+        if not proposed:
+            assert '只读' in response.json()['summary'] and 'Alpha' not in response.json()['summary']
+        return
+    assert len(reads) == 1 and reads[0].url.path == '/api/experiment/search'
+    assert reads[0].url.params.get_list('host') == ['DemoHost']
+    conditions = [json.loads(item) for item in reads[0].url.params.get_list('condition')]
+    assert [(condition['field'], condition['value'], condition['scope']) for condition in conditions] == [
+        ('Condition', 'Active', 'record'), ('Medium', expected, 'record'),
+    ]
+    assert response.json()['display']['columns'] == ['experimentId', 'source']
+    assert response.json()['sources'][0]['sourceId'] == ('experiment:77' if expected == 'Alpha' else 'experiment:78')
+
+
 def test_temporary_model_error_prompts_retry_without_asking_for_known_fields():
     def unavailable(request):
         raise httpx.ReadTimeout('fixture model timeout')

@@ -64,6 +64,7 @@ class PendingClarification:
     revision_base: PlannedQuery | None = None
     condition_field: str | None = None
     failed_target: Target | Literal['ambiguous'] | None = None
+    condition_options: tuple[str, str] | None = None
 
 
 @dataclass

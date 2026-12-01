@@ -232,6 +232,11 @@ class Assistant:
                 session.clarification = prepared
                 if prepared.plan and prepared.plan.continuation == 'new' and not prepared.failed_target:
                     session.failed_request = session.failed_plan = None
+                if prepared.condition_options:
+                    summary = text(options.language, 'condition_combination')
+                    labels = '\n'.join(f'{index}. {literal(value)}' for index, value in enumerate(prepared.condition_options, 1))
+                    result.update(status='unsupported', summary=f'{summary}\n\n{labels}')
+                    return result
                 summary = text(options.language, _target_prompt(prepared.target) if prepared.target else 'target')
                 if prepared.failed_target == 'ambiguous' and prepared.page:
                     summary = text(options.language, 'target_failed_ambiguous', page_id=prepared.page['id'])

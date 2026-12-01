@@ -16,7 +16,7 @@ from assistant.application.Query import (
 )
 from assistant.application.agent.ConditionFields import (
     FIELD_ALIASES, KEEP_FILTERS, UNSPECIFIED_REMOVAL, ambiguous_condition_value, check_conditions, condition_mentions, normalize_condition_fields,
-    defer_search_value, fill_search_value, prepare_misplaced_condition_value, requested_removals, standalone_bound,
+    defer_condition_choice, defer_search_value, fill_search_value, prepare_misplaced_condition_value, requested_removals, standalone_bound,
 )
 from assistant.application.agent.Followups import remove_search_echoes, revise_query
 from assistant.application.agent.RecordResume import confirmed_record_parent, resume_record
@@ -43,6 +43,7 @@ Use continuation="clarification" only when the new message fills the pending cla
 Use continuation="revision" to edit the last executed query, only if lastQuery exists. Keep its tool. For an object revision use target.reference="previous". For experiment_search supply only newly stated hosts or conditions, not unchanged filters. Copy newly supplied values verbatim. A change of a value keeps its previous comparison, unit and scope unless you cite explicit changes in the corresponding requirements. For new formatting or columns bind the request to presentation or its specific field. The server retains earlier settings that were not changed.
 After a verified host-and-medium search, "培养基换成新值，其他不变" revises only the Medium value. After a part question waiting for result_kind, "实验清单" completes that part's query, even if another part was retrieved previously.
 Use sourcePlacement=afterTable when sources are requested below or after the table. Set columns to the requested data columns in their original order. For a schema error, re-read the original request and return a valid first proposal.
+For two alternative text values of the same record field, provide the search as combination=or, with both literal operands, common filters and requested columns. The service can offer a choice before reading. Report separate unresolved requirements, not the disjunction itself. When pendingClarification.conditionOptions contains the alternatives and the user selects one, use clarification and supply its literal value in the pending field, including when the reply selects by position.
 answerLanguage is resolved by the server; preserve it and do not infer a replacement from question language.
 Separate presentation requirements (table, IDs, names, sources, language) from database target and filters.
 Use reference mode for current/this page, previous for the previously queried object. Explicit typed IDs override page context.
@@ -285,6 +286,8 @@ async def _propose(model, message, current, previous=None, *, language=None,
                                                target=pending.target, pageObject=pending.page)
         if pending.condition_field:
             payload['pendingClarification']['conditionField'] = pending.condition_field
+        if pending.condition_options:
+            payload['pendingClarification']['conditionOptions'] = pending.condition_options
         if pending.plan is not None:
             payload['pendingClarification']['verified'] = pending.plan.model_dump(include={
                 'action', 'presentation', 'requirements'})
@@ -371,7 +374,8 @@ async def _propose(model, message, current, previous=None, *, language=None,
             filled_condition = None
             pending_revision = None
             if pending and pending.condition_field and pending.plan and isinstance(pending.plan.action, SearchAction):
-                filled = fill_search_value(pending.plan, proposal, pending.condition_field, pending.question, message)
+                filled = fill_search_value(pending.plan, proposal, pending.condition_field, pending.question, message,
+                                           choices=pending.condition_options)
                 if filled:
                     if host_change_operands(message)[1] is not None:
                         # The user is editing the verified pending search as well as filling its value.
@@ -383,6 +387,9 @@ async def _propose(model, message, current, previous=None, *, language=None,
                     else:
                         proposal, filled_condition = filled
                 elif proposal.continuation == 'clarification' and isinstance(proposal.action, SearchAction):
+                    return pending
+                elif (pending.condition_options and isinstance(proposal.action, DialogueAction)
+                      and proposal.action.tool == 'unsupported' and proposal.action.reason == 'condition_combination'):
                     return pending
             # An edit of the previous result is still bound to its task when the
             # model labels the turn "new". This also applies after a failed read.
@@ -562,6 +569,15 @@ async def _propose(model, message, current, previous=None, *, language=None,
                 mentions.append(filled_condition)
             waiting_field = (defer_search_value(proposal, question, mentions)
                              if proposal.continuation == 'new' else None)
+            waiting_options = None
+            if proposal.continuation == 'new' and not waiting_field:
+                choice = defer_condition_choice(proposal, question, mentions)
+                if choice:
+                    mention, waiting_options = choice
+                    waiting_field = mention.field
+                    mentions.remove(mention)
+                    request = DialogueAction(tool='unsupported', reason='condition_combination')
+                    verified_data = PlannedQuery(QueryPlan(action=request), question)
             record_projection(proposal, question)
             method_content = (_method_evidence_content(question)
                               if isinstance(action, ObjectAction) and action.tool == 'experiment_method' else None)
@@ -662,7 +678,7 @@ async def _propose(model, message, current, previous=None, *, language=None,
                     and (proposal.action.conditions or proposal.action.hosts) and attempt == 0
                     and not checked.verified_value_change):
                 errors.append('Independently verify the requested changes and preserve all other verified filters.')
-            if (errors and prior is None and not isinstance(action, DialogueAction) and
+            if (errors and prior is None and not waiting_field and not isinstance(action, DialogueAction) and
                     all(error in ('Use exactly the two requested data columns: experimentId, name.',
                                   'List the verified sources after the table.') for error in errors)):
                 fallback = proposal.model_copy(deep=True)
@@ -676,7 +692,7 @@ async def _propose(model, message, current, previous=None, *, language=None,
                 if waiting_field:
                     proposal.unresolvedRequirements = []
                     return PendingClarification(question, 'condition', page=current, plan=proposal,
-                                                condition_field=waiting_field)
+                                                condition_field=waiting_field, condition_options=waiting_options)
                 if isinstance(action, ObjectAction) and action.target.mode == 'reference':
                     reference = typed_reference(query_wording)
                     if reference and reference.type == action.target.type and explicit_context_scope(query_wording) is None:

@@ -82,6 +82,19 @@ _UNSUPPLIED_VALUE = re.compile(
     r"\b(?:i\s+don[’']t\s+know|not\s+sure|undecided|never\s+mind|skip|cancel)\b", re.I)
 _ALTERNATIVE_FILTER = re.compile(r'或者?|\s+or\s+', re.I)
 _VALUE_ALTERNATIVE = re.compile(r'\s*[,，]?\s*(?:或者?|或是|\bor\b)\s*(?:恰好是|等于|为|是|exactly\b|=)?\s*', re.I)
+_OPTION_START = re.compile(
+    r'\s*(?:(?:那(?:就)?\s*)?(?:先\s*)?(?:单独|只|仅)?\s*(?:查询|查|选|用|看)\s*'
+    r'|(?:(?:then|please|just)\s+)*(?:check|search|use|try|select)\s+(?:only\s+)?)?', re.I,
+)
+_OPTION_END = re.compile(
+    r'\s*(?:这一种|这个|这项|\bonly\b|\bfirst\b)?\s*[。.!！]*\s*'
+    r'(?:(?:[,，。.]\s*)?(?:(?:仍用|沿用|保留)\s*(?:原(?:来的?)?)?'
+    r'(?:宿主(?:标签)?(?:(?:和|及|与)(?:原(?:有)?(?:输出|展示)列|实验编号、?来源|实验编号和来源))?|原列|输出列)'
+    r'|(?:原)?宿主(?:和|及|与)(?:输出列|展示列|原列)\s*沿用(?:前面|上次|原样)'
+    r'|(?:keep|retain)\s+(?:the\s+)?(?:same|original)\s+(?:host(?:\s+and\s+(?:the\s+)?(?:columns|output))?|columns))'
+    r'\s*[。.!！]*)?', re.I,
+)
+_OPTION_ORDER = re.compile(r'(?:第\s*(?P<zh>[一二12])\s*(?:个|项|种)|(?:the\s+)?(?P<en>first|second)(?:\s+(?:one|option|value))?)', re.I)
 
 
 @dataclass(frozen=True)
@@ -156,25 +169,61 @@ def defer_search_value(plan: QueryPlan, message: str, mentions: list[ConditionMe
         if (placeholder.value != '' or placeholder.op != 'eq' or placeholder.scope != 'record'
                 or placeholder.unit is not None):
             return None
-        del action.conditions[index]
-        retained = []
-        for requirement in plan.requirements:
-            path = _CONDITION_PATH.fullmatch(requirement.path)
-            if path:
-                position = int(path[1])
-                if position == index:
-                    continue
-                if position > index:
-                    requirement.path = f'action.conditions[{position - 1}]{path[2]}'
-            elif not action.conditions and requirement.path in ('conditions', 'action.conditions'):
-                continue
-            retained.append(requirement)
-        plan.requirements = retained
+        _omit_conditions(plan, action, {index})
     return field
 
 
+def _omit_conditions(plan: QueryPlan, action: SearchAction, positions: set[int]) -> None:
+    indices = [index for index in range(len(action.conditions)) if index not in positions]
+    action.conditions = [action.conditions[index] for index in indices]
+    remaining = {index: new for new, index in enumerate(indices)}
+    requirements = []
+    for item in plan.requirements:
+        path = _CONDITION_PATH.fullmatch(item.path)
+        if path:
+            index = int(path[1])
+            if index in positions:
+                continue
+            if index in remaining:
+                item.path = f'action.conditions[{remaining[index]}]{path[2]}'
+        elif not action.conditions and item.path in ('conditions', 'action.conditions'):
+            continue
+        requirements.append(item)
+    plan.requirements = requirements
+
+
+def _chosen_value(condition: Condition, question: str, reply: str,
+                  choices: tuple[str, str]) -> tuple[str, int, int, int] | None:
+    """Locate the selected operand, using old literal evidence for a reply by position."""
+    if condition.value not in choices:
+        return None
+    mask = without_format_examples(reply)
+    first = _OPTION_START.match(mask)
+    # A leading verb can be omitted, including when the selected value is a
+    # word that also appears in selection instructions.
+    for start in dict.fromkeys((first.end(), len(mask) - len(mask.lstrip()))):
+        literal = _text_operand(mask, start)
+        if literal and literal[0] == condition.value and _OPTION_END.fullmatch(mask, literal[1]):
+            quoted = QUOTED_NAME.match(mask, start) is not None
+            return 'current', start, start + int(quoted), literal[1] - int(quoted)
+        order = _OPTION_ORDER.match(mask, start)
+        if order and _OPTION_END.fullmatch(mask, order.end()):
+            index = 0 if (order['zh'] in ('一', '1') or (order['en'] or '').casefold() == 'first') else 1
+            if condition.value != choices[index]:
+                continue
+            for mention in condition_mentions(question, [condition]):
+                alternatives = _alternative_operands(without_format_examples(question), mention)
+                if alternatives and mention.field.casefold() == condition.field.casefold():
+                    start = alternatives[index][1]
+                    span = _value_span(condition, question, start)
+                    if span:
+                        return 'context', start, *span
+    return None
+
+
 def fill_search_value(saved: QueryPlan, proposal: QueryPlan, field: str,
-                      question: str, reply: str) -> tuple[QueryPlan, ConditionMention] | None:
+                      question: str, reply: str, *, choices: tuple[str, str] | None = None
+                      ) -> tuple[QueryPlan, ConditionMention] | None:
     """Append the literal reply to a verified non-executed search."""
     if not isinstance(saved.action, SearchAction) or not isinstance(proposal.action, SearchAction):
         return None
@@ -185,6 +234,9 @@ def fill_search_value(saved: QueryPlan, proposal: QueryPlan, field: str,
     condition = supplied[0]
     if condition.op != 'eq' or condition.scope != 'record' or condition.unit is not None:
         return None
+    if choices is not None:
+        selected = _chosen_value(condition.model_copy(update={'field': field}), question, reply, choices)
+        return _complete_value(saved, condition, field, question, reply, *selected) if selected else None
     labels = {field, *(label for label, key in (FIELD_ALIASES | _FIELD_DESCRIPTIONS).items() if key == field)}
     name = '(?:' + '|'.join(re.escape(label) for label in sorted(labels, key=len, reverse=True)) + ')'
     value = str(condition.value)
@@ -239,16 +291,23 @@ def fill_search_value(saved: QueryPlan, proposal: QueryPlan, field: str,
         if span is None:
             return None
         start, end = span
-    value_start = len(question) + 1 + start
+    return _complete_value(saved, condition, field, question, reply, 'current', start, start, end)
+
+
+def _complete_value(saved: QueryPlan, condition: Condition, field: str, question: str, reply: str,
+                    source: str, position: int, start: int, end: int) -> tuple[QueryPlan, ConditionMention]:
+    offset = len(question) + 1 if source == 'current' else 0
+    original = reply if source == 'current' else question
+    literal_end = end + int(position != start)
     index = len(saved.action.conditions)
     completed = saved.model_copy(deep=True)
     completed.action.conditions.append(condition.model_copy(update={'field': field}))
     completed.continuation = 'clarification'
     completed.requirements = [item.model_copy(update={'source': 'context'}) for item in completed.requirements]
     completed.requirements.append(Requirement(role='filter', path=f'action.conditions[{index}].value',
-                                              quote=wording[start:end], source='current', start=start))
-    mention = ConditionMention(field, field, 'eq', value_start, 'record', None,
-                               True, False, '', False, len(question) + 1 + end)
+                                              quote=original[start:end], source=source, start=start))
+    mention = ConditionMention(field, field, 'eq', offset + position, 'record', None,
+                               True, False, '', False, offset + literal_end)
     return completed, mention
 
 
@@ -625,17 +684,47 @@ def _matched_conditions(plan: QueryPlan, message: str, mentions: list[ConditionM
     return matched
 
 
-def _has_alternative_operand(message: str, mention: ConditionMention) -> bool:
+def _alternative_operands(message: str, mention: ConditionMention) -> tuple[tuple[str, int], tuple[str, int]] | None:
     if not mention.explicit or mention.op not in ('eq', None):
-        return False
-    first = QUOTED_NAME.match(message, mention.value_start) or _BARE_VALUE.match(message, mention.value_start)
+        return None
+    first = _text_operand(message, mention.value_start)
     if first is None:
-        return False
-    alternative = _VALUE_ALTERNATIVE.match(message, first.end())
-    if alternative is None:
-        return False
-    second = QUOTED_NAME.match(message, alternative.end()) or _BARE_VALUE.match(message, alternative.end())
-    return bool(second and _PREDICATE_END.match(message, second.end()))
+        return None
+    alternative = _VALUE_ALTERNATIVE.match(message, first[1])
+    if alternative is None or (mention.operand_end is not None and alternative.end() >= mention.operand_end):
+        return None
+    second = _text_operand(message, alternative.end())
+    if second and _PREDICATE_END.match(message, second[1]):
+        return (first[0], mention.value_start), (second[0], alternative.end())
+    return None
+
+
+def defer_condition_choice(plan: QueryPlan, message: str, mentions: list[ConditionMention]
+                           ) -> tuple[ConditionMention, tuple[str, str]] | None:
+    """Remove the unchosen operands so the remaining draft can be validated."""
+    action = plan.action
+    if (not isinstance(action, SearchAction) or plan.unresolvedRequirements
+            or action.removeConditions or not action.sameRecord):
+        return None
+    wording = without_format_examples(message)
+    alternatives = [(mention, operands) for mention in mentions if (operands := _alternative_operands(wording, mention))]
+    if len(alternatives) != 1:
+        return None
+    mention, (first, second) = alternatives[0]
+    values = (first[0], second[0])
+    outside_choice = QUOTED_NAME.sub(' ', wording[:first[1]] + ' ' + wording[second[1]:])
+    if (mention.scope not in (None, 'record') or values[0] == values[1] or _ALTERNATIVE_FILTER.search(outside_choice)
+            or any(item is not mention and item.field.casefold() == mention.field.casefold() for item in mentions)):
+        return None
+    positions = {index for index, item in enumerate(action.conditions)
+                 if FIELD_ALIASES.get(item.field, item.field).casefold() == mention.field.casefold()}
+    if (len(action.conditions) - len(positions) >= MAX_SEARCH_CONDITIONS
+            or any((condition := action.conditions[index]).value not in values or condition.op != 'eq'
+                   or condition.scope != 'record' or condition.unit is not None for index in positions)):
+        return None
+    _omit_conditions(plan, action, positions)
+    action.combination = 'and'
+    return mention, values
 
 
 def _only_replaces_value(condition: Condition, mention: ConditionMention, message: str) -> bool:
@@ -689,7 +778,7 @@ def check_conditions(plan: QueryPlan, message: str, mentions: list[ConditionMent
         repair_fields.add(f'action.conditions[{i}]')
     errors.extend(f'Retain the original {mention.requested} condition with its value and comparison.' for mention in missing)
     wording = QUOTED_NAME.sub(lambda quote: ' ' * len(quote[0]), without_format_examples(message))
-    if any(_has_alternative_operand(without_format_examples(message), mention) for mention in mentions):
+    if any(_alternative_operands(without_format_examples(message), mention) for mention in mentions):
         return ConditionCheck(errors, matched, unsupported_combination=True)
     host_terms = [item for item in re.finditer(r'宿主|\bhosts?\b', wording, re.I)
                   if not re.search(r'(?:表头|列名|显示|展示|输出|\b(?:display|show|output)\s+(?:the\s+)?)\s*$',
