@@ -196,8 +196,11 @@ def validate_plan(plan: QueryPlan, message: str, *, repair_fields: set[str],
     action=plan.action
     if isinstance(action,ObjectAction):
         target=action.target
-        mentions=numbered_mentions(message)
         scope = explicit_context_scope(message)
+        target_evidence = tuple(item.quote for item in plan.requirements if item.role == 'target'
+                                and item.path.removeprefix('action.') in ('target', 'target.id'))
+        reference_kind = target.type if target.mode == 'reference' and scope is None else None
+        mentions = numbered_mentions(message, target_evidence=target_evidence, reference_kind=reference_kind)
         if scope and len(mentions) == len(excluded_object_mentions(mentions)):
             mentions = []
         previous_object = previous_action if isinstance(previous_action, ObjectAction) else None

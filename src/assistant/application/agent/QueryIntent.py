@@ -75,6 +75,12 @@ _PART_ASSOCIATION_ID_TAIL = re.compile(
     rf'(?:(?:genetic|biological)\s+)?(?:contexts?|backgrounds?)|{MEASUREMENT_LOCATION}|'
     r'to\s+(?:select|identify|find|filter|locate)\s+(?:the\s+)?experiments?)\b', re.I,
 )
+_NUMBER_VALUE_TAIL = re.compile(
+    r'\s*(?:[0-9%°]|(?:[munμµ]?[lgm]|s|h|min|mmol|rpm|'
+    r'milli(?:meters?|liters?|grams?)|seconds?|minutes?|hours?|days?|years?|copies|samples?|replicates?)\b|'
+    r'毫[升克米]|秒|分钟|小时|天|年|个样本)', re.I,
+)
+_TITLE_WORDS_TAIL = re.compile(r'[ \t]+[A-Z][a-z]+\b')
 
 ID_WIDTH = str.maketrans('０１２３４５６７８９＃：＝', '0123456789#:=')
 
@@ -194,40 +200,71 @@ def _identifier_digits(token: str, *, labelled: bool) -> str | None:
     return str(total + section + (digit or 0)).lstrip('0')
 
 
-def numbered_mentions(question: str) -> list[tuple[ObjectRef, re.Match[str]]]:
+def _request_operand(text: str, match: re.Match[str], prefix: str) -> bool:
+    end = _TARGET_CLAUSE_END.search(text, match.end())
+    clause = text[match.start() - len(prefix):end.start() if end else len(text)]
+    if not ((end and end[0] in ('?', '？')) or _REQUEST_CLAUSE.match(clause)):
+        return False
+    return not (_NUMBER_VALUE_TAIL.match(text, match.end()) or _TITLE_WORDS_TAIL.match(text, match.end())
+                or NON_ENTITY_NUMBER.search(prefix))
+
+
+def numbered_mentions(question: str, *, target_evidence: tuple[str, ...] = (),
+                      reference_kind: TargetKind | None = None) -> list[tuple[ObjectRef, re.Match[str]]]:
     question = without_format_examples(question)
     text = QUOTED_NAME.sub(lambda match: ' ' * len(match[0]), question).translate(ID_WIDTH)
-    mentions = []
+    cited_spans = [span.span() for quote in target_evidence if quote for span in re.finditer(re.escape(quote), question)]
+    cited_kinds: set[EntityKind] = set()
+    mentions: list[tuple[ObjectRef, re.Match[str]]] = []
+    without_known_tail: list[tuple[ObjectRef, re.Match[str]]] = []
     for pattern in (REVERSE_ID, NUMBERED_ENTITY, FORWARD_ID):
         for match in pattern.finditer(text):
             if pattern is not FORWARD_ID and NON_ENTITY_NUMBER.search(text[:match.start()]):
                 continue
-            if pattern is REVERSE_ID and _DISPLAY_TARGET.search(_TARGET_CLAUSE_END.split(text[:match.start()])[-1]):
+            prefix = _TARGET_CLAUSE_END.split(text[:match.start()])[-1]
+            if _DISPLAY_ID_PREFIX.search(prefix):
+                continue
+            if _NAME_OPERAND.search(prefix):
                 continue
             if (_QUANTITY_PREFIX.search(text[:match.start('id')])
                     or _QUANTITY_SUFFIX.match(text, match.end('id'))):
                 continue
             kind = entity_kind(match['kind'])
             tail = text[match.end():]
-            if _DISPLAY_ID_TAIL.match(tail) and _DISPLAY_TARGET.search(_TARGET_CLAUSE_END.split(tail, maxsplit=1)[0]):
-                continue
-            if pattern is FORWARD_ID and not (
+            tail_clause = _TARGET_CLAUSE_END.split(tail, maxsplit=1)[0]
+            display = _DISPLAY_ID_TAIL.search(tail_clause)
+            if display:
+                between = tail_clause[:display.start()].strip()
+                if not between or (_DISPLAY_VALUE_PREFIX.search(prefix) and not _NEW_DISPLAY_ACTION.search(between)):
+                    continue
+            known_mention = pattern is not FORWARD_ID or (
                 match['label'] or match['hash'] or ENGLISH_ID_TAIL.match(tail)
                 or (kind == 'part' and _PART_ASSOCIATION_ID_TAIL.match(tail))
                 or (_ID_TOPIC_TAIL.match(tail) and _ID_TOPIC_PREFIX.search(text, 0, match.start()))
-            ):
+            )
+            if not known_mention and (not (cited_spans or kind == reference_kind)
+                                      or not _request_operand(text, match, prefix)):
                 continue
             labelled = pattern is REVERSE_ID or (pattern is FORWARD_ID and bool(match['label'] or match['hash']))
             identity = _identifier_digits(match['id'], labelled=labelled)
             if identity is None:
                 continue
             if not identity or len(identity) > 20:
-                raise QueryError('number_invalid')
-            mentions.append((ObjectRef(type=kind, id=identity), match))
+                if known_mention:
+                    raise QueryError('number_invalid')
+                continue
+            if any(start <= match.start() and match.end() <= end for start, end in cited_spans):
+                cited_kinds.add(kind)
+            target_mentions = mentions if known_mention else without_known_tail
+            target_mentions.append((ObjectRef(type=kind, id=identity), match))
+    # A quote can establish a typed operand without classifying its next verb.
+    # Keep unquoted alternatives of that type visible to conflict detection.
+    mentions.extend((ref, span) for ref, span in without_known_tail
+                    if ref.type in cited_kinds or ref.type == reference_kind)
     return mentions
 
 
-_QUERY_VERB = r'(?:查(?:看|询)?|看|(?:look\s+up|check|query)\s+)'
+_QUERY_VERB = r'(?:查(?:看|询)?|看|(?:look\s+(?:up|at)|check|query|read|show|find|use)\s+(?:the\s+)?)'
 _EXCLUDE_OBJECT = re.compile(
     r'(?:(?:不要|别|不用|无需|\bdo\s+not\s+|\bdon[’\x27]t\s+)\s*' + _QUERY_VERB
     + r'|(?:而)?不是|\b(?:not|skip|exclude))\s*$', re.I,
@@ -235,15 +272,31 @@ _EXCLUDE_OBJECT = re.compile(
 _REJECT_OBJECT = re.compile(r"\s*(?:is\s+not|isn['’]t)\s+(?:the\s+)?(?:right|correct)\s+(?:one|experiment|part)\b", re.I)
 _SELECT_OBJECT = re.compile(r'\s*(?:请|please\s+)?(?:改(?:为)?|只|instead\s+)?' + _QUERY_VERB + r'\s*$', re.I)
 _TARGET_CLAUSE_END = re.compile(r'[，,。；;！？!?\n]|\.(?=\s|$)')
+_REQUEST_CLAUSE = re.compile(
+    r'^\s*(?:(?:请|帮我|给(?:我|出)?|列出?|查|找|核实|确认|告诉我)|'
+    r'(?:(?:please|now|(?:can|could|would)\s+you)\s+)*(?:which|what|how|where|list|give|show|read|'
+    r'find|check|retrieve|report|verify|look\s+(?:up|at))\b)', re.I,
+)
+_NAME_OPERAND = re.compile(r'(?:名称为|名为|叫做|\b(?:named|called|titled))\s*[:：]?\s*$', re.I)
 _TARGET_NAME_PREFIX = re.compile(
     rf'(?P<kind>{ENTITY})\s*(?:(?:名称|名字|名为|叫|named|called|with\s+name)\s*[:：]?)?\s*$', re.I,
 )
 _COORDINATED_TARGET = re.compile(r'\s*(?:[、和及,，]|或(?:者)?|and|or)\s*', re.I)
 _UNQUOTED_ALTERNATIVE = re.compile(r'\s*(?:[、和及]|或(?:者)?|\b(?:and|or)\b)\s*[^\s，,。；;！？!?]', re.I)
 _DISPLAY_TARGET = re.compile(
-    r'表头|列名|\b(?:header|column\s+(?:name|label|heading|title)|table\s+(?:heading|title|caption))\b', re.I,
+    r'表头|列名|\b(?:header|caption|column\s+(?:name|label|heading|title)|table\s+(?:heading|title))\b', re.I,
 )
-_DISPLAY_ID_TAIL = re.compile(r'\s*(?:作为|用作|\b(?:as|for|in)\b)', re.I)
+_DISPLAY_ID_PREFIX = re.compile(
+    rf'{_DISPLAY_TARGET.pattern}\s*(?:(?:为|是|写(?:成|作|为)?|叫|[:=])|'
+    r'\b(?:(?:should|must)\s+be|is|reads?|called|named)\b)?\s*$', re.I,
+)
+_DISPLAY_ID_TAIL = re.compile(
+    rf'(?:(?:作为?|用作)\s*|\b(?:as|for|in)\s+(?:(?:a|the)\s+)?)(?:{_DISPLAY_TARGET.pattern})', re.I,
+)
+_DISPLAY_VALUE_PREFIX = re.compile(r'(?:把|用|以|\b(?:use|put|write|set)\s+(?:the\s+)?)\s*$', re.I)
+_NEW_DISPLAY_ACTION = re.compile(
+    r'\b(?:and|then|but)\s+(?:also\s+)?(?:use|put|write|set|show)\b|(?:然后|并且|再)\s*(?:用|把|显示|写)', re.I,
+)
 _NON_LOOKUP_CLAUSE = re.compile(
     r'不(?:要|用|必|能)?查|别查|无需|忽略|表头\s*(?:写|叫|用)|列名\s*(?:写|叫|用)|'
     r"\b(?:do\s+not|don[’']t|skip|ignore|label\s+the\s+column)\b", re.I,
@@ -267,7 +320,7 @@ def postposed_target_names(question: str) -> set[tuple[EntityKind, str]]:
 
 
 def failed_request_target(message: str, kind: TargetKind,
-                          *, named_draft: bool = False) -> Target | Literal['ambiguous'] | None:
+                          *, explicit_draft: bool = False) -> Target | Literal['ambiguous'] | None:
     """Recover a unique lookup identity from a failed request without consulting the catalog."""
     wording = without_format_examples(message)
     mentions = [(ref, match) for ref, match in numbered_mentions(wording) if ref.type == kind]
@@ -296,9 +349,8 @@ def failed_request_target(message: str, kind: TargetKind,
         return Target(type=kind, mode='id', id=identities.pop())
     if len(selected) == 1 and not identities and not open_alternative:
         return Target(type=kind, mode='name', value=selected.pop())
-    # A model-supplied name in an unverified draft signals a possible prior
-    # referent. It does not prove which name the earlier user meant.
-    if mentions or selected or named_draft or has_named_target(wording):
+    # An unverified explicit draft can signal an unresolved earlier target.
+    if mentions or selected or has_named_target(wording) or (explicit_draft and explicit_context_scope(wording) is None):
         return 'ambiguous'
     return None
 

@@ -132,12 +132,20 @@ _RECORD_LIST_REQUEST = re.compile(
 _MEASUREMENT_FACTS = re.compile(
     r'测量名(?:称)?|测量值|原始(?:测量)?(?:数)?值|原值|记录(?:号|编号)|单位|'
     r'\b(?:measurement\s+(?:names?|values?)|measurements?|raw\s+values?|record\s+IDs?|'
-    r'saved\s+values?|units?)\b(?!\s+records?\b)|\b(?:include|give|show|list)\s+(?:the\s+)?values?\b', re.I,
+    r'saved\s+values?|units?|numerical\s+(?:results?|readings?|values?))\b(?!\s+records?\b)|'
+    r'\b(?:include|give|show|list)\s+(?:the\s+)?values?\b|'
+    r'\bnumbers?\s+(?:(?:was|were)\s+)?recorded\s+(?:per|for\s+each)\s+replicate\b', re.I,
 )
 _MEASUREMENT_RELATION_LABEL = re.compile(
     r'\b(?:direct|contextual)\s+measurement\s+(?=(?:associations?|links?|relationships?|references?)\b)|'
     rf'\bmeasurement-(?=(?:linked|associated|related)\s+experiments?\b)|'
     rf'{MEASUREMENT_LOCATION}|{_BOTH_ASSOCIATION_KINDS}', re.I,
+)
+_DIRECT_MEASUREMENT_LINK = re.compile(r'\b(?:as|via|through)\s+(?:a\s+|the\s+)?direct\s+measurement\b', re.I)
+_EXPERIMENT_LIST_OUTPUT = re.compile(
+    r'\b(?:which\s+experiments|(?:one|a)\s+row\s+per\s+experiment)\b|'
+    r'\b(?:list|show|give|return|provide|need|want|report|include)\s+(?:(?:me|only|the|their|each|matching)\s+)*'
+    r'(?:experiments\b|experiment\s+(?:IDs?|identifiers?|names?|titles?)\b)', re.I,
 )
 _RECORD_IN_EXPERIMENT_SET = re.compile(
     r'(?:仅|只)(?:经|由|通过)?(?:遗传|生物)?背景关联(?:的)?实验'
@@ -214,8 +222,10 @@ def _association_text(message: str) -> str:
 
 
 def requests_record_rows(wording: str) -> bool:
-    return bool(requests_record_listing(wording) or _RECORD_GRAIN.search(wording) or
-                _MEASUREMENT_FACTS.search(_MEASUREMENT_RELATION_LABEL.sub(' ', wording)))
+    facts = _MEASUREMENT_RELATION_LABEL.sub(' ', wording)
+    if _EXPERIMENT_LIST_OUTPUT.search(wording):
+        facts = _DIRECT_MEASUREMENT_LINK.sub(' ', facts)
+    return bool(requests_record_listing(wording) or _RECORD_GRAIN.search(wording) or _MEASUREMENT_FACTS.search(facts))
 
 
 def requests_record_listing(wording: str) -> bool:

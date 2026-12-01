@@ -254,8 +254,8 @@ async def plan(model, message, current, previous=None, *, language=None,
                 r'它|这(?:个|项)|那(?:个|项)|\b(?:its?|this|that)\b', message, re.I))):
         base = failed_plan.plan if failed_plan else failed_draft.proposal if failed_draft else None
         suggestion = base.action.target if base and isinstance(base.action, ObjectAction) else None
-        named_draft = bool(suggestion and suggestion.type == target.type and suggestion.mode == 'name')
-        alternative = failed_request_target(failed_request.message, target.type, named_draft=named_draft)
+        explicit_draft = bool(suggestion and suggestion.type == target.type and suggestion.mode in ('id', 'name'))
+        alternative = failed_request_target(failed_request.message, target.type, explicit_draft=explicit_draft)
         if alternative and (alternative == 'ambiguous' or alternative.id != page['id']):
             return PendingClarification(message, 'target', target.type, page, proposal,
                                         failed_target=alternative)

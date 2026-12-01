@@ -99,6 +99,87 @@ def test_registered_method_for_an_explicit_experiment_overrides_the_page():
     assert {item['sourceId'] for item in answer['sources']} == {'experiment:77', 'method:42'}
 
 
+@pytest.mark.parametrize('question,quote,allowed', [
+    ('Which method does experiment 77 have on file? Include a source I can open.', 'experiment 77', True),
+    ('Which registered method does experiment 77 rely on? Include the source.', 'experiment 77 rely on', True),
+    ('Please retrieve the registered method for experiment 77 filed here.', 'experiment 77', True),
+    ('实验 77 填报了什么方法？给我来源。', '实验 77', True),
+    ('Which method does experiment ７７ have on file?', 'experiment ７７', True),
+    ('Which method does experiment 78 have on file?', 'experiment 78', False),
+    ('Which method does experiment 177 have on file?', '77', False),
+    ('Which methods do experiment 77 rely on and experiment 78 carry?', 'experiment 77', False),
+    ('Do not check experiment 77 or read its registered method.', 'experiment 77', False),
+    ('Check the method for the experiment on this page. Format example: experiment 77 have on file?',
+     'experiment 77', False),
+    ('Keep the table heading experiment 77 saved method.', 'experiment 77', False),
+    ('Which method does experiment 77 milliliters refer to?', 'experiment 77', False),
+    ('Show experiment 77 Blue Run in the directory.', 'experiment 77', False),
+    ('For this experiment 77 samples were tested. Which method is registered for the experiment on this page?',
+     'experiment 77', False),
+    ('Which method does the current experiment use? Do not look at experiment 77 for this.', 'experiment 77', False),
+    ('Find the registered method for the experiment named Experiment 77 Pilot.', 'Experiment 77', False),
+    ('Find the registered method for the experiment named Experiment 77.', 'Experiment 77', False),
+    ('Which method is registered on this page? Use experiment 77 registered method as the caption.',
+     'experiment 77', False),
+])
+def test_id_cited_in_the_query_is_independent_of_the_following_verb(question, quote, allowed):
+    reads = []
+
+    def upstream(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(request.url.path)
+        if request.url.path == '/api/experiment/detail/77':
+            return httpx.Response(200, json={'ID': 77, 'name': 'Fixture', 'records': [], 'methodID': 42})
+        assert request.url.path == '/api/method/detail/42'
+        return httpx.Response(200, json={'ID': 42, 'name': 'Fixture Method', 'operations': []})
+
+    proposal = {'action': {'tool': 'experiment_method', 'target': {'type': 'experiment', 'mode': 'id', 'id': '77'}},
+                'presentation': {'columns': ['methodId', 'source'], 'includeSources': True},
+                'requirements': [{'path': 'action.target.id', 'role': 'target', 'quote': quote, 'source': 'current'}]}
+    with planned_client([proposal, {'changes': []}], upstream) as client:
+        page = {'type': 'experiment', 'id': '78'}
+        if not allowed:
+            expect_plan_unverified(client, 'typed-experiment-id', question, pageObject=page)
+            assert reads == []
+            return
+        answer = send(client, question, pageObject=page)
+    assert reads == ['/api/experiment/detail/77', '/api/method/detail/42']
+    assert answer['status'] == 'answer'
+    assert answer['experimentMethod']['methodId'] == '42'
+    assert answer['display']['columns'] == ['methodId', 'source']
+    assert {item['sourceId'] for item in answer['sources']} == {'experiment:77', 'method:42'}
+
+
+@pytest.mark.parametrize('message,read_page', [
+    ('Which method does experiment 77 have on file?', False),
+    ('For this experiment 77 samples were tested. Which method is registered for the experiment on this page?', True),
+    ('Which method is registered on this page? Use experiment 77 registered method as the caption.', True),
+    ('Read the registered method for experiment ID 77 and use its name as the caption.', False),
+    ('Read the registered method for experiment 77 and put the method name in the header.', False),
+])
+def test_page_plan_is_checked_against_the_requested_experiment(message, read_page):
+    reads = []
+
+    def upstream(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(request.url.path)
+        return httpx.Response(200, json={'ID': 78, 'name': 'Current page', 'records': [], 'methodID': None})
+
+    wrong_page = {'action': {'tool': 'experiment_method',
+                             'target': {'type': 'experiment', 'mode': 'reference', 'reference': 'page'}}}
+    with planned_client([wrong_page, {'changes': []}], upstream) as client:
+        page = {'type': 'experiment', 'id': '78'}
+        if not read_page:
+            expect_plan_unverified(client, 'explicit-experiment', message, pageObject=page)
+            assert reads == []
+            return
+        answer = send(client, message, pageObject=page)
+    assert reads == ['/api/experiment/detail/78']
+    assert [source['sourceId'] for source in answer['sources']] == ['experiment:78']
+
+
 @pytest.mark.parametrize('question,quote,registered', [
     ('实验号 77；请帮我确认方法登记这一栏究竟是有条目还是空的，给我出处。',
      '方法登记这一栏究竟是有条目还是空的', False),

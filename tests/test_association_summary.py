@@ -10,7 +10,7 @@ from assistant.App import create_app
 from assistant.Settings import Settings
 
 
-def fixture(total=105, override=None, history_path=None, columns=None, kinds=None, proposals=None):
+def fixture(total=105, override=None, history_path=None, columns=None, kinds=None, proposals=None, requirements=None):
     calls=[]
     state={'generation':'g1','summary_status':200,'model_calls':0}
     def upstream(req):
@@ -33,6 +33,8 @@ def fixture(total=105, override=None, history_path=None, columns=None, kinds=Non
         p={'action':{'tool':'part_experiments','target':{'mode':'id','type':'part','id':'58'},'relationshipKinds':kinds or ['direct-records','context-records']},'presentation':{'columns':columns or ['experimentId','name','source']}}
         if proposals:
             p['action'].update(proposals[min(state['model_calls']-1, len(proposals)-1)])
+        if requirements:
+            p['requirements'] = requirements
         return httpx.Response(200,json={'choices':[{'message':{'content':model_content(req, p)},'finish_reason':'stop'}]})
     config=Settings(_env_file=None,access_mode='shared',scope_confirmed=True,scope_key='fixture',gpcs_url='http://fixture',model_url='http://model/v1',model_name='fixture', **({'history_path':history_path} if history_path else {}))
     return TestClient(create_app(config,gpcs_transport=httpx.MockTransport(upstream),model_transport=httpx.MockTransport(model))),calls,state
@@ -51,6 +53,37 @@ def scoped_rows(req, state):
     return httpx.Response(200, json=dict(partId=58, generation=state['generation'], items=selected,
         total=len(selected), counts=dict(directExperiments=2, contextExperiments=1, allExperiments=3),
         partial=False, hasMore=False, nextCursor=None))
+
+
+@pytest.mark.parametrize('display,expected', [
+    ('Check and give me the experiment IDs with sources if there are matches.', True),
+    ('List the individual measurement records with their units and values.', False),
+    ('Report the numerical result for each replicate, with the original precision.', False),
+    ('What number was recorded for each replicate?', False),
+    ('Give me the experiment IDs and the numerical readings for each replicate.', False),
+])
+def test_direct_measurement_can_describe_why_an_experiment_is_on_the_list(display, expected):
+    message = 'Does part 58 occur in any experiment as a direct measurement? ' + display
+    client, calls, _ = fixture(override=scoped_rows, kinds=['direct-records'], columns=['experimentId', 'source'],
+        requirements=[{'quote': 'part 58', 'role': 'target', 'path': 'action.target.id', 'source': 'current'},
+                      {'quote': 'as a direct measurement', 'role': 'filter', 'path': 'action.relationshipKinds',
+                       'source': 'current'}])
+    with client:
+        client.get('/assistant/capabilities')
+        response = client.post('/assistant/query', json=dict(requestId='experiment-list', scopeKey='fixture', message=message))
+    if not expected:
+        assert_plan_unverified(response, 'experiment-list')
+        assert all(path == '/api/part/view' for path, _ in calls)
+        return
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result['status'] == 'answer'
+    assert result['display']['columns'] == ['experimentId', 'source']
+    assert [row['experimentId'] for row in result['partExperiments']['experiments']] == ['1', '5']
+    assert {source['sourceId'] for source in result['sources']} == {'part:58', 'experiment:1', 'experiment:5'}
+    assert [(path, dict(params)['relation']) for path, params in calls if path.endswith('/experiments')] == [
+        ('/api/part/58/experiments', 'direct'),
+    ]
 
 
 def test_choosing_same_name_part_preserves_measured_or_context_scope():
