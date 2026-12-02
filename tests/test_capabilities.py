@@ -43,6 +43,7 @@ def test_configured_endpoints_do_not_grant_access(monkeypatch):
 
 @pytest.mark.parametrize("name,value", [
     ("ACCESS_MODE", "admin"),
+    ("QUERY_ORCHESTRATOR_MODE", "unregistered"),
     ("GPCS_URL", "not-an-http-url"),
     ("MODEL_URL", "file:///private"),
     ("TURN_TIMEOUT_SECONDS", "0"),
