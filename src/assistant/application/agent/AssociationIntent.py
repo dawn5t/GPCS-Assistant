@@ -24,7 +24,10 @@ _UNCONFIRMED_CHOICE = re.compile(
     r"\b(?:not\s+sure|unsure|undecided|(?:have\s+not|haven't)\s+decided)\b", re.I,
 )
 _MEASURED_PART = r'(?:(?:(?:this|that|the)(?:\s+(?:original|same|chosen))?\s+)?parts?|it)'
-_DIRECT_MEASURE = rf'\b(?:directly\s+measures?\s+{_MEASURED_PART}|measures?\s+{_MEASURED_PART}\s+directly)\b'
+_DIRECT_MEASURE = (
+    rf'\b(?:directly\s+measures?\s+{_MEASURED_PART}|measures?\s+{_MEASURED_PART}\s+directly|'
+    rf'directly\s+on\s+(?:(?:this|that|the)\s+)?parts?\b)'
+)
 _DIRECT = re.compile(
     r'直接\s*标(?:记了?|了|有)\s*(?=(?:该|这(?:个|项)|那(?:个|项))?\s*元件'
     r'(?!\s*(?:的\s*)?(?:名(?:称|字)?|编号|ID\b)))|'
@@ -110,7 +113,7 @@ _SCOPE_TERMS = re.compile(
     r'直接|间接|背景|本身|自身|\b(?:direct(?:ly)?|indirect(?:ly)?|contextual(?:ly)?|'
     r'(?:genetic|biological)[-\s]+(?:contexts?|backgrounds?)|(?:their|its)\s+own\s+(?:components?|records?))\b', re.I,
 )
-_SCOPE_PATH = re.compile(r'action\.relationshipKinds(?:\[[0-9]+\])?')
+SCOPE_PATH = re.compile(r'action\.relationshipKinds(?:\[[0-9]+\])?')
 _SHARED_RELATION = re.compile(
     rf'\b(?:direct\s+and\s+{_CONTEXT_LINK_KIND}|{_CONTEXT_LINK_KIND}\s+and\s+direct)[-\s]+(?:associat\w*|relation\w*|link\w*)\b|'
     rf'(?:直接\s*[和与及、]\s*{_CONTEXT_TERM_ZH}|{_CONTEXT_TERM_ZH}\s*[和与及、]\s*直接)\s*关联|'
@@ -151,9 +154,15 @@ _MEASUREMENT_RELATION_LABEL = re.compile(
     rf'\bmeasurement-(?=(?:linked|associated|related)\s+experiments?\b)|'
     rf'{MEASUREMENT_LOCATION}|{_BOTH_ASSOCIATION_KINDS}', re.I,
 )
-_DIRECT_MEASUREMENT_LINK = re.compile(r'\b(?:as|via|through)\s+(?:a\s+|the\s+)?direct\s+measurement\b', re.I)
+_DIRECT_MEASUREMENT_LINK = re.compile(
+    r'\b(?:as|via|through)\s+(?:a\s+|the\s+)?direct\s+measurement\b|'
+    r'\b(?:with(?:\s+no)?|having(?:\s+no)?|only\s+(?:counting|including))\s+(?:(?:all|the|any)\s+)?'
+    r'(?:direct\s+measurements?\b|measurements?\s+(?:made|recorded|taken)\s+directly\b)|'
+    r'\b(?:excluding|omitting|except)\s+(?:(?:all|the|any)\s+)?(?:direct\s+)?'
+    r'measurements?(?:\s+(?:made|recorded|taken))?(?=\s+directly\b|\s+on\b|\s*[,.;!?]|$)', re.I,
+)
 _EXPERIMENT_LIST_OUTPUT = re.compile(
-    r'\b(?:which\s+experiments|(?:one|a)\s+row\s+per\s+experiment)\b|'
+    r'\b(?:which\s+experiments|(?:one|a)\s+row\s+per\s+experiment|each\s+experiment)\b|'
     r'\b(?:list|show|give|return|provide|need|want|report|include)\s+(?:(?:me|only|the|their|each|matching)\s+)*'
     r'(?:experiments\b|experiment\s+(?:IDs?|identifiers?|names?|titles?)\b)', re.I,
 )
@@ -190,12 +199,22 @@ _DIRECT_RECORD_RESTRICTION = re.compile(
     rf'\s+(?:that|which)\s+directly\s+{_DIRECT_RECORD_VERB}\s+part\s*#?\s*(?P<id>[0-9]{{1,20}})'
     r'\s*[,.;]\s*(?:exclude|omit)\s+unrelated\s+(?:measurements?|records?|rows?)\s*[.!?]?\s*', re.I,
 )
-_ONLY = re.compile(r'(?:只|仅|唯)\s*(?:要|保留|查(?:询)?|看|列出?|算)?\s*$|\b(?:only|solely)\s*$', re.I)
-_EXCLUDE = re.compile(r'(?:不要|排除|不包括|不看|(?<!有)没有|未曾|未)\s*(?:看|列出|查找|查询)?\s*$|'
-                      r'(?:不|勿)\s*$|'
-                      r'\b(?:exclude|excluding|omit)\s+(?:(?:all|the)\s+)?experiments?\s+'
-                      r'(?:(?:with|having)\s+(?:(?:a|the)\s+)?|(?:associated|related|linked|that|which)\s+)$|'
-                      r"\b(?:exclude|excluding|without|not|(?:don|doesn|didn)['’]t)\s*$", re.I)
+_ONLY = re.compile(r'(?:只|仅|唯)\s*(?:要|保留|查(?:询)?|看|列出?|算)?\s*$|\b(?:only|solely)\s+(?:(?:the|those)\s+)?$', re.I)
+_EXCLUDE = re.compile(
+    r'(?:不要|排除|剔除|不包括|不看|(?<!有)没有|未曾|未)\s*(?:看|列出|查找|查询|'
+    r'(?:(?:该|这(?:个)?|那(?:个)?)?元件\s*#?\s*[0-9０-９]*\s*的))?\s*$|'
+    r'(?:不|勿|非)\s*$|'
+    r'\b(?:exclude|excluding|omit|omitting|except)\s+(?:(?:all|the|any)\s+)?'
+    r'(?:experiments?|measurements?|records?|rows?)'
+    r'(?:[，,][^,，.!?。；！？\n]{1,25}[，,])?\s+'
+    r'(?:(?:with|having)\s+(?:(?:a|the)\s+)?|(?:made|recorded|taken|associated|related|linked|that|which)\s+)$|'
+    r"\b(?:exclude|excluding|omit|omitting|except|without|not|(?:don|doesn|didn)['’]t)\s*$|\bnon-$", re.I,
+)
+DOUBLE_NEGATION_PREFIX = re.compile(
+    r"(?:不要|别|不用|不必|无需|不能|不可|不得|非|不|"
+    r"\b(?:do\s+not|don['’]t|cannot|can['’]t|never|not|without))\s*(?:把|将)?\s*$", re.I,
+)
+POSTPOSED_EXCLUDE_ZH = re.compile(r'^(?:的\s*)?(?:排除(?:掉)?|剔除(?:掉)?|不要|不算|不计入|除去)')
 _DISAVOWED_LOOKUP = re.compile(r'(?:不(?:是|用|需要)查|无需查|不查)[^。？！；\r\n]*')
 _SENTENCE = re.compile(r'[^。？！?!；;\r\n]+')
 _KINDS = ('direct-records', 'context-records')
@@ -217,7 +236,8 @@ def _without_relation_labels(message: str) -> str:
     return question
 
 
-def _association_text(message: str) -> str:
+def association_wording(message: str) -> str:
+    """Return query text with format examples, relation column labels and display verbs masked."""
     question = _without_relation_labels(message)
 
     def keep_quoted_predicate(quote: re.Match[str]) -> str:
@@ -254,7 +274,7 @@ def _requests_whole_experiment_records(question: str) -> bool:
 
 
 def association_intent(message: str, *, assumed_part: bool = False) -> AssociationIntent | None:
-    question = _association_text(message)
+    question = association_wording(message)
     question = _DISAVOWED_LOOKUP.sub('', question)
     included: list[re.Match[str]] = []
     excluded_union = False
@@ -280,12 +300,19 @@ def association_intent(message: str, *, assumed_part: bool = False) -> Associati
     for kind, occurrences in zip(_KINDS, (direct, context), strict=True):
         for match in occurrences:
             prefix = question[:match.start()]
-            if _EXCLUDE.search(prefix):
-                excluded.add(kind)
+            exclude = _EXCLUDE.search(prefix)
+            if exclude:
+                if not DOUBLE_NEGATION_PREFIX.search(prefix[:exclude.start()]):
+                    excluded.add(kind)
+            elif POSTPOSED_EXCLUDE_ZH.match(question[match.end():]):
+                if not DOUBLE_NEGATION_PREFIX.search(prefix):
+                    excluded.add(kind)
             else:
-                positive.add(kind)
                 only = _ONLY.search(prefix)
-                if only and not _EXCLUDE.search(prefix, 0, only.start()):
+                if only and _EXCLUDE.search(prefix, 0, only.start()):
+                    continue
+                positive.add(kind)
+                if only:
                     exclusive[kind] = match.start()
     # A later explicit restriction may refine a list that started with both routes.
     narrows_union = (len(exclusive) == 1 and positive == exclusive.keys() and bool(included)
@@ -314,7 +341,7 @@ def association_intent(message: str, *, assumed_part: bool = False) -> Associati
 
 def confirmed_association_intent(original: str, reply: str) -> AssociationIntent | None:
     """Validate a supported replacement for a pending experiment-wide measurement request."""
-    wording = _association_text(reply)
+    wording = association_wording(reply)
     if _UNCONFIRMED_CHOICE.search(wording):
         return None
     choice = association_intent(reply, assumed_part=True)
@@ -338,8 +365,8 @@ def quoted_relationship_kinds(plan: QueryPlan, message: str) -> tuple[str, ...] 
     if not (isinstance(action, ObjectAction) and action.target.type == 'part'
             and action.tool in ('part_experiments', 'measurements')):
         return None
-    question = _association_text(message)
-    if any(item.role == 'filter' and _SCOPE_PATH.fullmatch(item.path)
+    question = association_wording(message)
+    if any(item.role == 'filter' and SCOPE_PATH.fullmatch(item.path)
            and _SCOPE_TERMS.search(item.quote) and item.quote in question for item in plan.requirements):
         return tuple(action.relationshipKinds)
     return None

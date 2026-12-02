@@ -13,7 +13,9 @@ from assistant.application.agent.QueryIntent import (
     ID_WIDTH, QUOTED_NAME, excluded_object_mentions, explicit_context_scope, has_named_target, numbered_mentions,
     record_reference_matches, single_record_reference, standalone_target, without_format_examples,
 )
-from assistant.application.agent.RecordProjection import keeps_record_presentation, only_record_projection, record_reading_request
+from assistant.application.agent.RecordProjection import (
+    RECORD_FIELD_OWNER, keeps_record_presentation, only_record_projection, record_operand, record_reading_request,
+)
 from assistant.application.agent.Validation import validate_plan
 from assistant.contracts.Failure import Failure
 
@@ -62,7 +64,11 @@ Use new only for an independent question. Return the compact decision, not a que
 _UNCERTAIN = re.compile(
     r"不(?:确定|知道|清楚)|可能|也许|要么|或者|"
     r"\b(?:maybe|perhaps|either|unsure|uncertain|not sure|(?:don['’]t|do not) know|or)\b", re.I)
-_EXCLUDED = re.compile(r'不是|不对|排除|(?:先)?(?:别|不要|不用|暂缓|暂停)查|\b(?:not|never|exclude\w*)\b', re.I)
+_EXCLUDED = re.compile(
+    r"不是|不对|排除|(?:先)?(?:别|不要|不用|暂缓|暂停)查|"
+    r"\b(?:not|never|exclude\w*|(?:don|doesn|didn|isn|aren|won)['’]t)\b",
+    re.I,
+)
 _CLAUSE_END = re.compile(r'[,，;；。!?！？\n]|\.(?=\s|$)')
 _CONFIRM_ID = re.compile(
     r"\s*(?:补(?:上|充)\s*(?=(?:所属|父)?实验\s*(?:号|编号|ID)\s*[:：])|"
@@ -72,6 +78,15 @@ _CONFIRM_ID = re.compile(
 )
 _CONFIRM_CONCLUSION = re.compile(r'\s+is\s+(?:the\s+)?(?:right|correct)\s+(?:one|experiment)\s*$', re.I)
 _PARENT_SELECTION = re.compile(r'^\s*(?:use|select|choose)\s+', re.I)
+_POLITE_VERB = r'(?:use|select|choose|check|read)'
+_POLITE_QUESTION = re.compile(rf'^\s*(?:could|can|would)\s+you\s+(?:please\s+)?{_POLITE_VERB}\s+', re.I)
+_POLITE_SELECTION = re.compile(
+    rf'^\s*(?:(?:could|can|would)\s+you\s+(?:please\s+)?|please\s+){_POLITE_VERB}\s+', re.I,
+)
+_POLITE_ASK_TAIL = re.compile(r'^please$', re.I)
+_POLITE_ASIDE = re.compile(r'^(?:please|thanks|thank\s+you)$', re.I)
+_TRAILING_PLEASE = re.compile(r'\s+please$', re.I)
+_COLUMN_REQUIREMENT_PATH = re.compile(r'presentation\.columns(?:\[[0-9]+\])?')
 _AFFIRMATION = re.compile(r"\s*(?:(?:它|这个|那个|编号|名称|名字|(?:父|所属)?实验)?(?:就是|是|叫|叫做|名为)|"
                           r"(?:it(?:'s| is)|that(?:'s| is)|(?:the )?(?:name|ID) is|(?:the )?experiment (?:named|called)))", re.I)
 _EXPERIMENT_NAME = re.compile(
@@ -201,7 +216,6 @@ _RECORD_LOOKUP_HEAD = re.compile(
     r'(?:\s+(?:ID|number))?\s*[:#]?\s*',
     re.I,
 )
-_RECORD_FIELD_OWNER = re.compile(r'\s+(?:of|for|from|in)\s+(?:the\s+)?(?:record|row|entry)\s*$', re.I)
 _RECORD_NOTE_PREFIX = re.compile(
     r'(?:我(?:的)?\s*)?(?:(?:手上|手头|手边|手里)(?:的)?\s*)?'
     r'(?:抄录|笔记|手记|工作表|表上)(?:中|里|上)?\s*(?:只有|只(?:记|写|抄)(?:了|有)?)'
@@ -277,10 +291,6 @@ def _record_clauses(wording: str, masked: str) -> list[tuple[str, str]]:
     return clauses
 
 
-def _record_operand(clause: str, identity: str) -> re.Match[str] | None:
-    return re.search(r'(?<![A-Za-z0-9_.|+/-])' + re.escape(identity) + r'(?![A-Za-z0-9_.|+/-])', clause)
-
-
 @dataclass(frozen=True)
 class RecordReplacement:
     record_id: str
@@ -308,7 +318,7 @@ def verified_record_replacement(question: str, identity: str, experiment_id: str
                 or not single_record_reference(question, identity, experiment_id, evidence)):
             return None
         records = [(index, match) for index, (clause, _) in enumerate(clauses)
-                   if (match := _record_operand(clause, identity))]
+                   if (match := record_operand(clause, identity))]
         if len(records) != 1:
             return None
         record_index, record = records[0]
@@ -373,13 +383,13 @@ def _has_other_record_requirements(question: str) -> bool:
 
 
 def _covered_record_lookup(clause: str, record_id: str, columns: list[str], *, current_evidence: bool = False) -> bool:
-    operand = _record_operand(clause, record_id)
+    operand = record_operand(clause, record_id)
     if operand is None:
         return False
-    lead = clause[:operand.start()].rstrip(' \t「『“"《‘')
-    tail = clause[operand.end():].lstrip(' \t」』”"》’')
+    lead = clause[:operand.start()].rstrip(' \t「『“"《‘\'`')
+    tail = clause[operand.end():].lstrip(' \t」』”"》’\'`')
     if not _RECORD_LOOKUP_HEAD.fullmatch(lead):
-        owner = _RECORD_FIELD_OWNER.search(lead)
+        owner = RECORD_FIELD_OWNER.search(lead)
         if not owner:
             return False
         head = lead[:owner.start()]
@@ -392,7 +402,7 @@ def _covered_record_lookup(clause: str, record_id: str, columns: list[str], *, c
 
 
 def _record_identity_note(clause: str, record_id: str) -> bool:
-    operand = _record_operand(clause, record_id)
+    operand = record_operand(clause, record_id)
     if operand is None:
         return False
     prefix = clause[:operand.start()].rstrip(' \t「『“"')
@@ -469,7 +479,8 @@ def awaits_record_parent(plan: QueryPlan, question: str) -> bool:
         any(requirement.path == 'action.recordId' and requirement.role in ('target', 'filter')
             and record_reference_matches(requirement.quote, action.recordId, None, (requirement.quote,))
             for requirement in current_requirements)
-        and any(requirement.path == 'presentation.columns' and requirement.role == 'presentation'
+        and any(_COLUMN_REQUIREMENT_PATH.fullmatch(requirement.path)
+                and requirement.role == 'presentation'
                 and only_record_projection(requirement.quote, columns=plan.presentation.columns, require_field=True)
                 for requirement in current_requirements)
     )
@@ -619,13 +630,17 @@ def _confirmed_target(reply: ExperimentReply, message: str, *, choices: tuple[st
     stated_by_order = False
     selected_by_order = False
     boundaries = QUOTED_NAME.sub(lambda m: ' ' * len(m[0]), wording)
-    if '?' in boundaries or '？' in boundaries:
-        return None
-    start = 0
-    for end in [m.start() for m in _CLAUSE_END.finditer(boundaries)] + [len(wording)]:
-        clause = wording[start:end].strip()
-        start = end + 1
+    polite_question_open = False
+    for clause, ending in _record_clauses(wording, boundaries):
         plain = QUOTED_NAME.sub(' ', clause)
+        is_polite_question = bool(_POLITE_QUESTION.match(plain))
+        allows_question = (
+            is_polite_question
+            or (polite_question_open and (bool(_POLITE_ASK_TAIL.fullmatch(plain)) or keeps_record_presentation(clause)))
+        )
+        if ending in ('?', '？') and not allows_question:
+            return None
+        polite_question_open = (is_polite_question or polite_question_open) and ending in (',', '，')
         references = [(ref, span) for ref, span in numbered_mentions(clause) if ref.type == 'experiment']
         mentions = {ref.id for ref, _ in references}
         value = operand.search(clause.translate(ID_WIDTH) if reply.experimentId else clause)
@@ -639,8 +654,8 @@ def _confirmed_target(reply: ExperimentReply, message: str, *, choices: tuple[st
             if value or not excluded or mentions != excluded:
                 return None
             continue
-        prefix = clause[:value.start()].strip(' 「『“"《') if value else clause
-        suffix = clause[value.end():].strip(' 」』”"》') if value else ''
+        prefix = clause[:value.start()].strip(' 「『“"《‘\'`') if value else clause
+        suffix = clause[value.end():].strip(' 」』”"》’\'`') if value else ''
         suffixes = ('', '那个', '这个', '号') if reply.experimentId else ('', '那个', '这个')
         if choices and (position := _PARENT_CHOICE_ORDER.fullmatch(prefix)):
             if (choices[0 if position['first'] else 1] != reply.experimentId
@@ -667,26 +682,44 @@ def _confirmed_target(reply: ExperimentReply, message: str, *, choices: tuple[st
             # Check whether this phrase actually supplies the slot. An experiment
             # appearing as the object of a request for something else is insufficient.
             assertion = re.sub(r'^(?:但是|但|不过|but\b)\s*', '', clause, flags=re.I)
-            assertion = _CONFIRM_CONCLUSION.sub('', assertion)
-            prefix = _CONFIRM_ID.match(assertion) or _AFFIRMATION.match(assertion)
-            if prefix is None and choices:
-                prefix = _PARENT_CHOICE_ASSERTION.match(assertion)
-            if prefix:
-                assertion = assertion[prefix.end():]
-            if standalone_target(_PARENT_SELECTION.sub('', assertion), target):
+            polite = _POLITE_SELECTION.match(assertion)
+            if polite:
+                assertion = _TRAILING_PLEASE.sub('', assertion[polite.end():]).strip()
+            else:
+                if ending not in ('?', '？'):
+                    assertion = _CONFIRM_CONCLUSION.sub('', assertion)
+                prefix = _CONFIRM_ID.match(assertion) or _AFFIRMATION.match(assertion)
+                if prefix is None and choices:
+                    prefix = _PARENT_CHOICE_ASSERTION.match(assertion)
+                if prefix:
+                    assertion = assertion[prefix.end():]
+                selected_prefix = _PARENT_SELECTION.match(assertion)
+                if selected_prefix:
+                    assertion = _TRAILING_PLEASE.sub('', assertion[selected_prefix.end():]).strip()
+            if standalone_target(assertion, target):
                 confirmed = True
             else:
                 return None
         elif value:
             standalone = wording.strip(' 。.!！?？「」『』“”"《》') == clause.strip(' 「」『』“”"《》') and not prefix
-            typed_name = not reply.experimentId and _EXPERIMENT_NAME.fullmatch(_RECORD_ORIGIN.sub('', prefix, count=1))
+            raw_prefix = clause[:value.start()].rstrip('「『“"《‘\'`')
+            polite_or_select = bool(_POLITE_SELECTION.match(raw_prefix) or _PARENT_SELECTION.match(raw_prefix))
+            cleaned_prefix = _PARENT_SELECTION.sub(
+                '', _POLITE_SELECTION.sub('', _RECORD_ORIGIN.sub('', raw_prefix, count=1), count=1), count=1,
+            ).strip()
+            cleaned_suffix = _TRAILING_PLEASE.sub('', ' ' + suffix).strip() if polite_or_select else suffix
+            typed_name = not reply.experimentId and (
+                _EXPERIMENT_NAME.fullmatch(cleaned_prefix)
+                or (polite_or_select and not cleaned_prefix and bool(QUOTED_NAME.search(clause)))
+            )
             choice = choices and reply.experimentId and _PARENT_CHOICE_ASSERTION.fullmatch(prefix)
             if (standalone or typed_name or choice or (_AFFIRMATION.fullmatch(prefix) and not _OTHER_SLOT.search(wording)
-                                            and not _RECORD_LABEL.search(clause))) and suffix in suffixes:
+                                            and not _RECORD_LABEL.search(clause))) and cleaned_suffix in suffixes:
                 confirmed = True
             else:
                 return None
         elif clause and not (_VERIFICATION_ASIDE.fullmatch(clause) or _CONTINUE_LOOKUP.fullmatch(clause)
+                             or keeps_record_presentation(clause) or _POLITE_ASIDE.fullmatch(clause)
                              or (choices and (_PARENT_CHOICE_NOTE.fullmatch(clause) or only_record_projection(clause)))):
             # A second substantive clause must be accounted for as a record
             # correction. Its new value and evidence are validated before execution.

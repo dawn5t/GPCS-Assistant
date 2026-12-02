@@ -1,6 +1,9 @@
 import httpx
 import pytest
 
+from assistant.application.agent.RecordProjection import matched_experiment_rows, record_projection
+from assistant.application.agent.Validation import validate_plan
+from assistant.application.query.QueryPlan import QueryPlan
 from QueryErrors import assert_plan_unverified, expect_plan_unverified
 from test_query_followups import ask, scenario_client
 
@@ -1406,3 +1409,228 @@ def test_abstention_checks_only_a_complete_title_for_an_exact_match(reply, expec
     assert [(item['recordId'], item['value']) for item in answer['facts']] == (
         [('DEMO-B', 2)] if expected == 'corrected-no-match' else [('DEMO-A', 0)])
     assert [item['sourceId'] for item in answer['sources']] == ['experiment:77']
+
+
+@pytest.mark.parametrize('mode', ['legacy', 'v2'])
+@pytest.mark.parametrize('variant,reply,allowed', [
+    ('indexed-all-columns', 'Could you use experiment 17, please? Keep the columns I asked for.', True),
+    ('indexed-missing-value', 'Could you use experiment 17, please? Keep the columns I asked for.', True),
+    ('quoted-record-missing-value', 'Could you use experiment 17, and keep the columns I asked for?', True),
+    ('single-quoted-record-missing-value', 'Could you use experiment 17, please? Keep the columns I asked for.', True),
+    ('missing-exp-note-missing-value', 'Use experiment 17 please.', True),
+    ('indexed-all-columns', 'Could you check experiment 17 is the right one?', False),
+    ('indexed-all-columns', 'Could you use experiment 17, thanks?', False),
+    ('indexed-all-columns', "Please don't use experiment 17.", False),
+    ('indexed-all-columns', 'Could it be experiment 17?', False),
+    ('indexed-all-columns', 'Experiment 17, please?', False),
+], ids=[
+    'indexed-all-polite', 'indexed-missing-value-polite', 'quoted-record-and-keep',
+    'single-quoted-record-polite', 'missing-exp-note-use-please', 'check-is-right-one-rejected',
+    'polite-thanks-question-rejected', 'contraction-dont-rejected', 'uncertain-could-it-be',
+    'bare-please-question',
+])
+def test_record_missing_experiment_accepts_indexed_column_quotes_and_polite_reply(monkeypatch, mode, variant, reply, allowed):
+    monkeypatch.setenv('GPCS_ASSISTANT_QUERY_ORCHESTRATOR_MODE', mode)
+    first = 'What’s the exact reading saved for record 4_2? I need the measurement name, original unit and a source link.'
+    record_quote = 'record 4_2'
+    if variant == 'quoted-record-missing-value':
+        first = 'What’s the exact reading saved for record "4_2"? I need the measurement name, original unit and a source link.'
+        record_quote = 'record "4_2"'
+    elif variant == 'single-quoted-record-missing-value':
+        first = "What’s the exact reading saved for record '4_2'? I need the measurement name, original unit and a source link."
+        record_quote = "record '4_2'"
+    elif variant == 'missing-exp-note-missing-value':
+        first = 'I will supply the experiment ID later. What’s the exact reading saved for record 4_2? I need the measurement name, original unit and a source link.'
+    if variant in ('indexed-missing-value', 'quoted-record-missing-value', 'single-quoted-record-missing-value', 'missing-exp-note-missing-value'):
+        columns = ['measurementName', 'unit', 'source']
+        requirements = [
+            {'quote': record_quote, 'role': 'target', 'path': 'action.recordId', 'source': 'current'},
+            {'quote': 'measurement name', 'role': 'presentation', 'path': 'presentation.columns[0]', 'source': 'current'},
+            {'quote': 'original unit', 'role': 'presentation', 'path': 'presentation.columns[1]', 'source': 'current'},
+            {'quote': 'source link', 'role': 'presentation', 'path': 'presentation.columns[2]', 'source': 'current'},
+        ]
+    else:
+        columns = ['measurementName', 'value', 'unit', 'source']
+        requirements = [
+            {'quote': 'record 4_2', 'role': 'target', 'path': 'action.recordId', 'source': 'current'},
+            {'quote': 'measurement name', 'role': 'presentation', 'path': 'presentation.columns[0]', 'source': 'current'},
+            {'quote': 'original unit', 'role': 'presentation', 'path': 'presentation.columns[2]', 'source': 'current'},
+            {'quote': 'source link', 'role': 'presentation', 'path': 'presentation.columns[3]', 'source': 'current'},
+        ]
+    draft = {
+        'action': {'tool': 'record_measurements', 'recordId': '4_2',
+                   'target': {'mode': 'reference', 'reference': 'demonstrative', 'type': 'experiment'}},
+        'presentation': {'columns': columns, 'includeSources': True},
+        'requirements': requirements,
+        'unresolvedRequirements': ['Owning experiment not identified'],
+        'continuation': 'new',
+    }
+    reads = []
+
+    def catalog(request):
+        path = request.url.path
+        if path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(path)
+        assert path == '/api/experiment/detail/17'
+        return httpx.Response(200, json={'ID': 17, 'name': '2022.10.12 MG1655 M9-glu 11h', 'records': [
+            {'ID': '4_2', 'name': 'FLUO500/530', 'value': 10140, 'unit': ''},
+            {'ID': '4_20', 'name': 'OD600', 'value': 0.5, 'unit': ''},
+        ]})
+
+    def second_turn(payload):
+        assert 'missingExperiment' in payload
+        assert payload['missingExperiment']['recordId'] == '4_2'
+        return {'decision': 'supply', 'experimentId': '17', 'experimentName': None, 'quote': 'experiment 17'}
+
+    with scenario_client({first: [draft, {'changes': []}], reply: second_turn}, catalog) as client:
+        client.get('/assistant/capabilities')
+        common = {'scopeKey': 'fixture', 'locale': 'en'}
+        first_resp = client.post('/assistant/query', json=common | {'requestId': 'record-resume-t1', 'message': first})
+        assert first_resp.status_code == 200, first_resp.text
+        waiting = first_resp.json()
+        assert waiting['status'] == 'clarification' and 'experiment' in waiting['summary'].casefold()
+        assert not waiting['facts'] and not waiting['sources'] and reads == []
+        second_resp = client.post('/assistant/query', json=common | {
+            'requestId': 'record-resume-t2', 'message': reply, 'conversationId': waiting['conversationId'],
+        })
+        assert second_resp.status_code == 200, second_resp.text
+        answer = second_resp.json()
+
+    if not allowed:
+        assert answer['status'] == 'clarification' and reads == []
+        assert not answer['facts'] and not answer['sources']
+        return
+    assert reads == ['/api/experiment/detail/17']
+    assert answer['status'] == 'answer'
+    assert answer['display']['columns'] == ['measurementName', 'value', 'unit', 'source']
+    assert [(f['experimentId'], f['recordId'], f['measureName'], f['value'], f['unit'])
+            for f in answer['facts']] == [('17', '4_2', 'FLUO500/530', 10140, '')]
+    assert [s['sourceId'] for s in answer['sources']] == ['experiment:17']
+
+
+@pytest.mark.parametrize('reply,allowed', [
+    ('Could you use "Growth assay", please? Keep the columns I asked for.', True),
+    ('Could you use "Growth assay" please?', True),
+    ("Could you use 'Growth assay', please?", True),
+    ('Could you check "Growth assay" is the right one?', False),
+    ('Please don\'t use "Growth assay".', False),
+], ids=['quoted-title-comma-please', 'quoted-title-please', 'single-quoted-title-please', 'quoted-title-check-right', 'quoted-title-dont'])
+def test_record_missing_experiment_polite_quoted_title_reply(reply, allowed):
+    first = 'What’s the exact reading saved for record 4_2? I need the measurement name, original unit and a source link.'
+    draft = {
+        'action': {'tool': 'record_measurements', 'recordId': '4_2',
+                   'target': {'mode': 'reference', 'reference': 'demonstrative', 'type': 'experiment'}},
+        'presentation': {'columns': ['measurementName', 'unit', 'source'], 'includeSources': True},
+        'requirements': [
+            {'quote': 'record 4_2', 'role': 'target', 'path': 'action.recordId', 'source': 'current'},
+            {'quote': 'measurement name', 'role': 'presentation', 'path': 'presentation.columns[0]', 'source': 'current'},
+            {'quote': 'original unit', 'role': 'presentation', 'path': 'presentation.columns[1]', 'source': 'current'},
+            {'quote': 'source link', 'role': 'presentation', 'path': 'presentation.columns[2]', 'source': 'current'},
+        ],
+        'unresolvedRequirements': ['Owning experiment not identified'],
+        'continuation': 'new',
+    }
+    reads = []
+
+    def catalog(request):
+        path = request.url.path
+        if path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        reads.append(path)
+        if path == '/api/experiment/view':
+            return httpx.Response(200, json={'items': [{'ID': 17, 'name': 'Growth assay'}]})
+        return httpx.Response(200, json={'ID': 17, 'name': 'Growth assay', 'records': [
+            {'ID': '4_2', 'name': 'FLUO500/530', 'value': 10140, 'unit': ''},
+        ]})
+
+    supply = {'decision': 'supply', 'experimentName': 'Growth assay', 'quote': 'Growth assay'}
+    with scenario_client({first: [draft, {'changes': []}], reply: supply}, catalog) as client:
+        client.get('/assistant/capabilities')
+        waiting = ask(client, 'title-t1', first)
+        assert waiting['status'] == 'clarification' and reads == []
+        answer = ask(client, 'title-t2', reply, waiting)
+    if not allowed:
+        assert answer['status'] == 'clarification' and reads == []
+        return
+    assert reads == ['/api/experiment/view', '/api/experiment/detail/17']
+    assert answer['status'] == 'answer'
+    assert answer['display']['columns'] == ['measurementName', 'value', 'unit', 'source']
+
+
+@pytest.mark.parametrize('message,initial_columns,quotes,expected_columns', [
+    ("What's the exact reading saved for record 4_2 in experiment 17? Omit the value; show the measurement name and unit.",
+     ['measurementName', 'unit'], [('measurement name', 0), ('unit', 1)], ['measurementName', 'unit']),
+    ("What's the exact reading saved for record 4_2 in experiment 17? Limit the output to measurement name and unit.",
+     ['measurementName', 'unit'], [('measurement name', 0), ('unit', 1)], ['measurementName', 'unit']),
+    ("What's the exact reading saved for record 4_2 in experiment 17? No values needed; show measurement name and unit.",
+     ['measurementName', 'unit'], [('measurement name', 0), ('unit', 1)], ['measurementName', 'unit']),
+    ("What's the exact reading saved for record 4_2 in experiment 17? Leave out the value; show measurement name and unit.",
+     ['measurementName', 'unit'], [('measurement name', 0), ('unit', 1)], ['measurementName', 'unit']),
+    ("What's the exact reading saved for record 4_2 in experiment 17? Hide the value; show measurement name and unit.",
+     ['measurementName', 'unit'], [('measurement name', 0), ('unit', 1)], ['measurementName', 'unit']),
+    ('查实验 17 中记录 4_2 的读数。去掉数值，只给测量名和单位。',
+     ['measurementName', 'unit'], [('测量名', 0), ('单位', 1)], ['measurementName', 'unit']),
+    ("What's the exact reading and saved value for record 4_2 in experiment 17? I need the measurement name, unit and source link.",
+     ['measurementName', 'unit', 'source'], [('measurement name', 0), ('unit', 1), ('source link', 2)],
+     ['measurementName', 'value', 'unit', 'source']),
+    ("I don't know the experiment for record ID 4_2. What's the exact reading saved for record 4_2 in experiment 17? I need the measurement name, unit, and source link.",
+     ['measurementName', 'unit', 'source'], [('measurement name', 0), ('unit', 1), ('source link', 2)],
+     ['measurementName', 'value', 'unit', 'source']),
+    ("I don't have the experiment ID, only the record ID 4_2. What's the exact reading saved for record 4_2 in experiment 17? I need the measurement name, unit, and source link.",
+     ['measurementName', 'unit', 'source'], [('measurement name', 0), ('unit', 1), ('source link', 2)],
+     ['measurementName', 'value', 'unit', 'source']),
+], ids=[
+    'omit-value', 'limit-output', 'no-values-plural', 'leave-out-value', 'hide-value', 'zh-drop-value',
+    'duplicate-value-synonym-index-shift', 'dont-know-exp-keeps-value', 'dont-have-only-record-id-keeps-value',
+])
+def test_record_projection_respects_explicit_value_omission_and_column_index_alignment(
+        message, initial_columns, quotes, expected_columns):
+    target_quote = '实验 17' if '实验 17' in message else 'experiment 17'
+    record_quote = '记录 4_2' if '记录 4_2' in message else 'record 4_2'
+    draft = {
+        'action': {'tool': 'record_measurements', 'recordId': '4_2',
+                   'target': {'mode': 'id', 'type': 'experiment', 'id': '17'}},
+        'presentation': {'columns': initial_columns, 'includeSources': 'source' in expected_columns},
+        'requirements': [
+            {'quote': target_quote, 'role': 'target', 'path': 'action.target.id', 'source': 'current'},
+            {'quote': record_quote, 'role': 'target', 'path': 'action.recordId', 'source': 'current'},
+            *[{'quote': quote, 'role': 'presentation', 'path': f'presentation.columns[{index}]', 'source': 'current'}
+              for quote, index in quotes],
+        ],
+    }
+    plan = QueryPlan.model_validate(draft)
+    record_projection(plan, message)
+    assert plan.presentation.columns == expected_columns
+    expected_paths = ['action.target.id', 'action.recordId'] + (
+        ['presentation.columns[0]', 'presentation.columns[2]', 'presentation.columns[3]']
+        if 'value' in expected_columns else
+        ['presentation.columns[0]', 'presentation.columns[1]']
+    )
+    assert [item.path for item in plan.requirements] == expected_paths
+    assert validate_plan(plan, message, repair_fields=set()) == []
+
+    def catalog(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        assert request.url.path == '/api/experiment/detail/17'
+        return httpx.Response(200, json={'ID': 17, 'name': 'Exp 17', 'records': [
+            {'ID': '4_2', 'name': 'FLUO500/530', 'value': 10140, 'unit': ''},
+        ]})
+
+    with scenario_client({message: draft}, catalog) as client:
+        client.get('/assistant/capabilities')
+        answer = ask(client, 'proj-public', message)
+    assert answer['status'] == 'answer'
+    assert answer['display']['columns'] == expected_columns
+
+
+@pytest.mark.parametrize('message,expected', [
+    ('排除空值，列出命中的实验。', True),
+    ('去掉冗余列，给出命中实验编号和匹配记录号。', True),
+    ('Omit the source column, list the matching experiments.', True),
+    ("Don't list the matching experiments.", False),
+    ('don’t list the matching experiments.', False),
+])
+def test_matched_experiment_rows_ignores_omitted_field_in_earlier_comma_clause(message, expected):
+    assert matched_experiment_rows(message) is expected

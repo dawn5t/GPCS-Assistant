@@ -1,7 +1,10 @@
 """Bind proposed part association reads to their target, scope and requested rows."""
 import re
 
-from assistant.application.agent.AssociationIntent import association_intent, requests_record_listing
+from assistant.application.agent.AssociationIntent import (
+    DOUBLE_NEGATION_PREFIX, POSTPOSED_EXCLUDE_ZH, SCOPE_PATH, association_intent, association_wording,
+    requests_record_listing,
+)
 from assistant.application.agent.QueryIntent import (
     QUOTED_NAME, display_operand, explicit_context_scope, numbered_mentions, requested_object_ids,
     without_format_examples,
@@ -11,20 +14,136 @@ from assistant.application.query.QueryPlan import ObjectAction, SessionObject, V
 
 BOTH = {'direct-records', 'context-records'}
 _EACH_RECORD = re.compile(r'逐条|每(?:一)?条(?:测量|记录)|\b(?:each|every|per)\s+(?:measurement|record|reading)\b', re.I)
-_EXPERIMENT_ROWS = re.compile(r'每(?:一)?个实验|按实验(?:去重|分组|归)|\b(?:per experiment|experiment IDs?|IDs? (?:of|for) experiments)\b', re.I)
+_EXPERIMENT_ROWS = re.compile(
+    r'每(?:一)?个实验|按实验(?:去重|分组|归)|哪些实验|'
+    r'\b(?:which\s+experiments?|per\s+experiment|experiment\s+IDs?|IDs?\s+(?:of|for)\s+experiments?)\b', re.I,
+)
 _ALL = re.compile(r'(?:所有|全部|完整)(?:的)?(?:关联)?(?:实验|记录|清单)|\b(?:all|every)\s+(?:linked\s+|associated\s+)?(?:experiments?|records?)\b|\bcomplete\s+(?:list|set)\b', re.I)
-_DIRECT = re.compile(r'直接(?:测|关联|引用)|只算直接|实测|\bdirect(?:ly)?\s+(?:measure\w*|link\w*|associat\w*)|\bmeasur\w* directly\b', re.I)
+_DIRECT_TERM = re.compile(
+    r'(?:非|不|未)直接|直接(?:测|关联|联系|引用|涉及|标记|作用|记录|连接|连到|对应|的)|实测|'
+    r'\bdirect(?:ly)?(?:\s+(?:on|against|targeting|measur\w*|link\w*|associat\w*|relat\w*|referenc\w*|'
+    r'cit\w*|record\w*|connected|ones?|'
+    r'us(?:e[sd]?|ing)\s+(?:(?:this|that|the)\s+)?(?:parts?(?!\s+(?:names?|titles?|ids?|numbers?|labels?|headers?|headings?|columns?)\b)|it)\b)'
+    r'|[-\s]+(?:records?|measurements?|links?|associations?|relationships?|matches?|experiments?)\b)|'
+    r'\bdirect(?=\s+(?:and|or)\s+(?:(?:genetic|biological)[-\s]+)?(?:background|context)\b)|'
+    r'\b(?:measur\w*|recorded|linked|associated|referenced|used)\s+directly\b|\bnon-direct\b', re.I,
+)
+_CONTEXT_TERM = re.compile(
+    r'(?:(?:经|通过|沿|由)\s*)?(?:遗传|生物)?背景(?:关联|联系|关系|匹配|记录|测量|实验|的|连)|'
+    r'(?:遗传|生物)背景|间接(?:关联|联系|记录|测量|实验|的)|'
+    r'\b(?:(?:via|through)\s+(?:(?:a|the|its)\s+)?(?:(?:genetic|biological)\s+)?(?:contexts?|backgrounds?)|'
+    r'(?:genetic|biological)[-\s]+(?:contexts?|backgrounds?)|'
+    r'context(?:ual)?[-\s]+(?:only|records?|measurements?|links?|associations?|relationships?|matches?|experiments?|ones?)|'
+    r'contextually\s+(?:associated|related|linked)|'
+    r'background[-\s]+(?:only|records?|measurements?|links?|associations?|relationships?|matches?|experiments?)|'
+    r'indirect(?:ly)?[-\s]+(?:associated|related|linked|records?|measurements?|ones?)|non-context)\b', re.I,
+)
 _BACKGROUND = re.compile(r'(?:经|通过|沿)(?:遗传|生物)?背景|背景关联|\b(?:genetic background|via (?:the )?context|context.only)\b', re.I)
-_UNION = re.compile(r'(?:直接|实测)[^，。；;.!?]{0,35}(?:还是|和|与|及|或|、)[^，。；;.!?]{0,12}背景|\b(?:direct\w*|measurement)\b[^,.!?;]{0,48}\b(?:and|or)\b[^,.!?;]{0,25}\b(?:context|background)\b', re.I)
+_UNION = re.compile(
+    r'(?:直接|实测)[^，。；;.!?]{0,35}(?:还是|和|与|及|或|、)[^，。；;.!?]{0,12}(?:遗传|生物)?背景|'
+    r'(?:遗传|生物)?背景[^，。；;.!?]{0,20}(?:还是|和|与|及|或|、)[^，。；;.!?]{0,16}(?:直接|实测)|'
+    r'不仅[^。；;！？!?\n]{0,30}(?:直接|实测)[^。；;！？!?\n]{0,20}[也还][^。；;！？!?\n]{0,20}(?:遗传|生物)?背景|'
+    r'\b(?:direct\w*|measurement)\b[^,.!?;]{0,48}\b(?:and|or)\b[^,.!?;]{0,25}\b(?:context|background)\b|'
+    r'\b(?:context|background)\b[^,.!?;]{0,35}\b(?:and|or)\b[^,.!?;]{0,35}\bdirect(?:ly)?\b|'
+    r'\bnot\s+(?:only|just)\b[^.!?;]{0,40}\bdirect\w*\b[^.!?;]{0,30}\balso\b[^.!?;]{0,30}\b(?:context|background)\b', re.I,
+)
 _FILTER = re.compile(r'(?:宿主|培养基|温度|浓度|\b(?:host|medium|temperature|concentration))\s*(?:等于|大于|小于|限定为|为|[=<>]|\b(?:equals?|above|below|greater|less)\b)', re.I)
 _WRITE = re.compile(r'(?:请|帮我|现在)\s*(?:删除|上传|写入|修改数据库)|^\s*(?:please\s+)?(?:delete|upload|overwrite|insert)\b', re.I)
 _NEGATED = re.compile(r'(?:例如|举例|示例|不是|不要|排除|\b(?:not|ignore|exclude|example))\s*[:：]?\s*$', re.I)
-_EXCLUDED_SCOPE = re.compile(r'(?:排除|剔除|不要|不包括|\b(?:exclud(?:e|es|ing)|omit(?:ting)?|except))'
-                             r'\s*([^,;.!?，。；！？\n]{1,80})', re.I)
+_PAREN_INTERJECTION = re.compile(
+    r'[，,]\s*(?:in\s+fact|actually|specifically|that\s+is|i\.e\.|namely|indeed|事实上|实际上|也就是说|即)\s*[，,]', re.I,
+)
+_INTERNAL_NEG_TERM = re.compile(r'(?:非|不|未)直接|\bnon-(?:direct|context)\b', re.I)
+_DOUBLE_NEGATION_PHRASE = re.compile(
+    r"(?:不要|别|不用|不必|无需|不能|不可|不得|非|不|"
+    r"\b(?:do\s+not|don['’]t|cannot|can['’]t|never|not|without))\s*"
+    r"(?:把|将)?\s*(?:排除|剔除|忽略|省略|去掉|除去|\b(?:exclud\w*|omit\w*)\b)", re.I,
+)
+_NEGATED_ONLY_CLAUSE = re.compile(r'(?:不要|并非|不是|不)\s*(?:只|仅)|\bnot\s+(?:only|just)\b', re.I)
+_POSTPOSED_EXCLUDE_ZH_TAIL = re.compile(
+    r'^[^,，;.!?。；！？\n]{0,12}?' + POSTPOSED_EXCLUDE_ZH.pattern[1:],
+)
+_POSTPOSED_EXCLUDE_EN_TAIL = re.compile(
+    r'^[^,，;.!?。；！？\n]{0,40}\b(?:is|are|were|should\s+be|must\s+be|be)\s+'
+    r'(?:excluded|omitted|dropped|left\s+out)\b', re.I,
+)
+_POSTPOSED_DOUBLE_NEG = re.compile(
+    r'^[^,，;.!?。；！？\n]{0,40}\b(?:is|are|were|should\s+be|must\s+be|be)\s+'
+    r'(?:not|never)\s+(?:excluded|omitted|dropped|left\s+out)\b', re.I,
+)
+_NO_SCOPE_NEG = (
+    r'\bno\b(?=\s*(?:$|'
+    r'(?:(?:non-)?(?:direct\w*|indirect\w*|context\w*|background\w*|genetic|biological|'
+    r'other|such|further|more|associated|linked|related)\b|'
+    r'(?:records?|measurements?|experiments?|associations?|links?|matches?|rows?|ones?)\b)))'
+)
+_SCOPE_NEGATION_TOKEN = re.compile(
+    r'排除|剔除|不要|不包括|不能|不可|不得|非|不是|不算|不含|不计入|除去|没有|未曾|'
+    r'(?:不|未)\s*(?=直接|实测|经|通过|背景|间接)|'
+    r"\b(?:exclud\w*|omit\w*|except|without|not|never|cannot|can['’]t|"
+    rf"(?:don|doesn|didn|isn|aren|wasn|weren|won)['’]t)\b|{_NO_SCOPE_NEG}|\bnon-",
+    re.I,
+)
+_DIRECT_PREFIX_NEG = re.compile(r'(?:\bnon-|(?:非|不|未)\s*)$', re.I)
+_LOCAL_SCOPE_NEGATION = re.compile(
+    r'排除|剔除|不要|不包括|不能|不可|不得|不是|不算|不含|不计入|除去|没有|未曾|'
+    r"\b(?:exclud(?:e|es|ing)|omit(?:ting)?|except|without|not|never|cannot|can['’]t|"
+    rf"(?:don|doesn|didn|isn|aren|wasn|weren|won)['’]t)\b|{_NO_SCOPE_NEG}", re.I,
+)
+_SCOPE_CLAUSE_END = re.compile(r'[，,。；;！？!?\n]|\.(?=\s|$)')
+_REQUEST_VERBS = frozenset({
+    'show', 'give', 'list', 'return', 'want', 'need', 'include', 'display', 'report', 'provide', 'keep',
+})
+_CONTRAST_SPLIT = re.compile(
+    r'\b(?:but|rather|instead)\b|而是|但是?|不过|'
+    r'(?:(?P<prev>\b[A-Za-z]+)\s+)?\band\s+(?=(?:show|give|list|return|want|need|include|display|report|provide|keep|only)\b)',
+    re.I,
+)
+_DISPLAY_CONTEXT = re.compile(
+    r'表头|列名|列标题|'
+    r'\b(?:column\s+(?:label|header|heading|name|title|named|called|labeled|labelled)|'
+    r'table\s+(?:header|heading|title)|as\s+(?:a|the)\s+(?:column|header|heading|label))\b', re.I,
+)
+_V2_DISPLAY_VERBS = re.compile(
+    r'(?P<drop>直接)\s*(?=把[^，,。；;！？!?\n]{0,24}(?:列(?:出来?|给(?:我)?)|给(?:出|我)|展示|显示|输出|返回))|'
+    r'(?P<drop2>直接\s*标(?:出|记))\s*(?=(?:(?:该|这(?:个|项)|那(?:个|项))?\s*(?:元件|实验|记录|方法)'
+    r'(?:[和与及、]\s*(?:元件|实验|记录|方法))*)\s*(?:的\s*)?(?:名(?:称|字)?|编号|ID\b))|'
+    r'直接\s*(?:列(?:出来?|给(?:我)?)|给(?:出|我)|展示|显示|输出|返回)|'
+    r'\bdirectly\s+(?:list|show|display|give|return)\b'
+    r'(?=\s+(?:(?:all|every|each|the|associated|linked|related)\s+)*(?:experiments?|measurements?|records?|IDs?|sources?|results?|them)\b)|'
+    r'\b(?:list|show|display|give|return)\b'
+    r'(?:(?!\b(?:measur\w*|referenc\w*|cit\w*|us(?:e[sd]?|ing)|made)\b)[^,.!?;]){0,60}'
+    r'\b(?P<drop3>directly)\b(?=\s*(?:[,.;!?]|$))', re.I,
+)
+_V2_LABEL_PHRASE = (
+    r'(?:(?:genetic|biological)[-\s]+)?(?:direct|background|context)'
+    r'(?:[-\s]+(?:only|associations?|links?|relations?|records?|measurements?))?'
+)
+_V2_BARE_LABELS = re.compile(
+    r'(?:表头|列名)\s*(?:写(?:成|为)?|设(?:成|为)?|用|叫|为|是|标注|标明|标清|[:：])\s*(?:直接|背景|间接)(?:关联|联系|测量|记录)?|'
+    rf'\b(?:{_V2_LABEL_PHRASE}\s+as\s+(?:(?:a|the)\s+)?(?:caption|column(?:\s+(?:heading|name|label))?|(?:table\s+)?(?:header|heading|title))|'
+    rf'(?:label|mark|name|title)\s+(?:the\s+)?(?:(?:column|table)\s+)?(?:column|header|heading|label|title)\s+(?:as\s+)?{_V2_LABEL_PHRASE}|'
+    rf'(?:column|header|heading|field)\s+(?:named|called|labeled|labelled|titled)\s+{_V2_LABEL_PHRASE})\b',
+    re.I,
+)
 _OMITTED_COLUMN = re.compile(
-    r'\b(?:omit|exclude|remove|skip)\s+(?:the\s+)?(?:(?:genetic|biological)\s+)?'
-    r'(?:background|context|direct|relationship)(?:\s+(?:association|type))?\s+(?:column|label|header)s?\b|'
-    r'(?:排除|删除|去掉|不要)(?:显示)?(?:遗传|生物)?(?:背景|直接|关联)(?:类别|类型)?(?:这(?:一)?列|列名|列|栏|字段)', re.I)
+    r"\b(?:omit(?:ting)?|exclud(?:e|es|ing)|remov(?:e|es|ing)|skip(?:ping)?|drop(?:ping)?|hid(?:e|ing)|"
+    r"(?:do\s+not|don['’]t)\s+(?:show|include|display)|without(?:\s+showing)?)\s+(?:the\s+)?"
+    r'(?:(?:genetic|biological)\s+)?(?:background|context|direct|relationship)'
+    r'(?:\s+(?:associations?|links?|records?|measurements?|type|info|information|status|kind))?\s+(?:column|label|header|heading|field)s?\b|'
+    r'(?:排除|删除|去掉|去除|省略|忽略|不(?:要|用|必)?(?:显示|展示|列出|包含)?)(?:显示)?'
+    r'(?:遗传|生物)?(?:背景|直接|关联)(?:类别|类型|信息|关系)?(?:这(?:一)?列|列名|表头|列|栏|字段)', re.I,
+)
+_ONLY_SCOPE = re.compile(
+    r'(?:仅|只)(?:要|看|收|算|查|列出?|保留)?\s*(?:直接|实测|(?:经|通过)?(?:遗传|生物)?背景)|'
+    r'\b(?:only|solely)\s+(?:(?:the|those)\s+)?(?:direct\w*|context\w*|background\w*|(?:via|through)\s+(?:the\s+)?(?:genetic\s+)?(?:context|background))\b',
+    re.I,
+)
+_ONLY_PREFIX = re.compile(
+    r'(?:仅|只)(?:要|看|收|算|查|列出?|保留)?\s*$|'
+    r'\b(?:only|solely)\s+(?:(?:the|those|experiments?|records?|measurements?)\s+){0,2}$', re.I,
+)
+_QUOTE_PAIRS = (('「', '」'), ('『', '』'), ('“', '”'), ('"', '"'), ('‘', '’'), ("'", "'"), ('《', '》'), ('`', '`'))
 _NAME_FRAGMENT = re.compile(r'(?:名(?:字|称)?[^，。；]{0,12}(?:包含|含有)|\bnames?\s+(?:(?:that|which)\s+)?contain\w*|\bname fragment\b)', re.I)
 _DEICTIC = re.compile(r'本页|这页|当前|该元件|这个元件|它|上一|刚才|\b(?:this|current|previous|that|it|its|above)\b', re.I)
 
@@ -73,6 +192,140 @@ def _target_issue(proposal: V2Proposal, wording: str, page: SessionObject | None
     return None
 
 
+def _mask_display_span(match: re.Match[str]) -> str:
+    for group in ('drop', 'drop2', 'drop3'):
+        if match.group(group) is not None:
+            start = match.start(group) - match.start()
+            end = match.end(group) - match.start()
+            text = match[0]
+            return text[:start] + ' ' * (end - start) + text[end:]
+    return ' ' * len(match[0])
+
+
+def _scope_wording(message: str) -> str:
+    return _V2_DISPLAY_VERBS.sub(_mask_display_span, association_wording(message))
+
+
+def _scope_quotes(proposal: V2Proposal) -> tuple[str | None, list[str]]:
+    req_quotes = [
+        item.quote for item in proposal.requirements
+        if item.role == 'filter' and SCOPE_PATH.fullmatch(item.path)
+    ]
+    if proposal.scopeQuote is not None:
+        return proposal.scopeQuote, req_quotes
+    return (req_quotes[0] if req_quotes else None), req_quotes
+
+
+def _unwrap_quote(text: str) -> str:
+    value = text.strip()
+    for left, right in _QUOTE_PAIRS:
+        if len(value) >= 2 and value.startswith(left) and value.endswith(right):
+            return value[1:-1].strip()
+    return value
+
+
+def _local_before(prefix: str) -> str:
+    start = 0
+    for match in _CONTRAST_SPLIT.finditer(prefix):
+        prev = match.group('prev')
+        if prev and prev.casefold() in _REQUEST_VERBS:
+            continue
+        start = match.end()
+    return prefix[start:]
+
+
+def _scope_polarity(clause: str, local_before: str, clause_after: str) -> str:
+    if _DISPLAY_CONTEXT.search(clause):
+        return 'display'
+    if _NEGATED_ONLY_CLAUSE.search(clause) or _DOUBLE_NEGATION_PHRASE.search(local_before) or _POSTPOSED_DOUBLE_NEG.match(clause_after):
+        return 'inclusive'
+    negated_after = bool(_POSTPOSED_EXCLUDE_ZH_TAIL.match(clause_after) or _POSTPOSED_EXCLUDE_EN_TAIL.match(clause_after))
+    if negated_after and DOUBLE_NEGATION_PREFIX.search(local_before):
+        return 'inclusive'
+    negated_before = bool(_DIRECT_PREFIX_NEG.search(local_before) or _LOCAL_SCOPE_NEGATION.search(local_before))
+    return 'negated' if (negated_before or negated_after) else 'positive'
+
+
+def _analyze_scope(scope_semantic: str) -> tuple[set[str], set[str], set[str], set[str], set[str]]:
+    positive: set[str] = set()
+    negated: set[str] = set()
+    exclusive: set[str] = set()
+    inclusive: set[str] = set()
+    display: set[str] = set()
+    normalized = _PAREN_INTERJECTION.sub(lambda m: ' ' * len(m[0]), scope_semantic)
+    for clause in _SCOPE_CLAUSE_END.split(normalized):
+        if not clause.strip():
+            continue
+        for kind, term in (('direct-records', _DIRECT_TERM), ('context-records', _CONTEXT_TERM)):
+            for match in term.finditer(clause):
+                local_before = _local_before(clause[:match.start()])
+                clause_after = clause[match.end():]
+                polarity = _scope_polarity(clause, local_before, clause_after)
+                internal_neg = bool(_INTERNAL_NEG_TERM.search(match[0]))
+                other = 'context-records' if kind == 'direct-records' else 'direct-records'
+                if polarity == 'display':
+                    display.add(other if internal_neg else kind)
+                    continue
+                if polarity == 'inclusive':
+                    inclusive.add(other if internal_neg else kind)
+                    continue
+                external_neg = polarity == 'negated'
+                if internal_neg and external_neg:
+                    negated.add(other)
+                    positive.add(kind)
+                elif internal_neg or external_neg:
+                    negated.add(kind)
+                else:
+                    positive.add(kind)
+                    if _ONLY_PREFIX.search(local_before):
+                        exclusive.add(kind)
+    return positive, negated, exclusive, inclusive, display
+
+
+def _grounded_scope(quote: str | None, scope_semantic: str, kind: str) -> bool:
+    if not quote or not quote.strip():
+        return False
+    probe = _unwrap_quote(quote)
+    if not probe or _DISPLAY_CONTEXT.search(probe) or _NEGATED_ONLY_CLAUSE.search(probe) or _DOUBLE_NEGATION_PHRASE.search(probe):
+        return False
+    has_direct = bool(_DIRECT_TERM.search(probe))
+    has_context = bool(_CONTEXT_TERM.search(probe))
+    if has_direct == has_context:
+        return False
+    internal_neg_in_quote = bool(_INTERNAL_NEG_TERM.search(probe))
+    external_neg_in_quote = bool(_SCOPE_NEGATION_TOKEN.search(_INTERNAL_NEG_TERM.sub(' ', probe)))
+    normalized = _PAREN_INTERJECTION.sub(lambda m: ' ' * len(m[0]), scope_semantic)
+    left = r'(?<![A-Za-z0-9_])' if probe[0].isascii() and (probe[0].isalnum() or probe[0] == '_') else ''
+    right = r'(?![A-Za-z0-9_])' if probe[-1].isascii() and (probe[-1].isalnum() or probe[-1] == '_') else ''
+    pattern = re.compile(left + re.escape(probe) + right)
+    for match in pattern.finditer(scope_semantic):
+        before = scope_semantic[:match.start()]
+        after = scope_semantic[match.end():]
+        if display_operand(before, after):
+            continue
+        norm_before = normalized[:match.start()]
+        norm_after = normalized[match.end():]
+        clause_start = 0
+        for sep in _SCOPE_CLAUSE_END.finditer(norm_before):
+            clause_start = sep.end()
+        tail_end = _SCOPE_CLAUSE_END.search(norm_after)
+        clause_after = norm_after[:tail_end.start()] if tail_end else norm_after
+        clause = normalized[clause_start:match.end() + len(clause_after)]
+        local_before = _local_before(normalized[clause_start:match.start()])
+        polarity = _scope_polarity(clause, local_before, clause_after)
+        if polarity in ('display', 'inclusive'):
+            continue
+        negated_before = polarity == 'negated'
+        if external_neg_in_quote and (negated_before or DOUBLE_NEGATION_PREFIX.search(local_before)):
+            continue
+        negated = internal_neg_in_quote ^ external_neg_in_quote ^ negated_before
+        if kind == 'direct-records' and ((has_direct and not negated) or (has_context and negated)):
+            return True
+        if kind == 'context-records' and ((has_context and not negated) or (has_direct and negated)):
+            return True
+    return False
+
+
 def check(proposal: V2Proposal, message: str, page: SessionObject | None,
           previous: SessionObject | None, *, selected: bool = False) -> dict[str, str]:
     action = proposal.action
@@ -89,38 +342,55 @@ def check(proposal: V2Proposal, message: str, page: SessionObject | None,
             issues[field] = f'{field} is incompatible with this association read. Preserve the other verified fields.'
     if _WRITE.search(semantic) or _FILTER.search(semantic):
         issues['capacity'] = 'This operation cannot perform writes or apply the requested data filter.'
-    semantic = _OMITTED_COLUMN.sub(' ', semantic)
-    intent = association_intent(semantic, assumed_part=True)
+    cleaned_message = _V2_BARE_LABELS.sub(
+        lambda m: ' ' * len(m[0]), _OMITTED_COLUMN.sub(lambda m: ' ' * len(m[0]), message),
+    )
+    semantic = _OMITTED_COLUMN.sub(lambda m: ' ' * len(m[0]), semantic)
+    scope_semantic = _scope_wording(cleaned_message)
+    intent = association_intent(cleaned_message, assumed_part=True)
     if intent and intent.clarification:
         issues['capacity'] = 'Clarify the executable relationship or experiment-wide measurement scope.'
     kinds = set(action.relationshipKinds)
     if not kinds or len(kinds) != len(action.relationshipKinds):
         issues['relationshipKinds'] = 'Use a nonempty set of distinct relationship kinds.'
     else:
+        positive, negated, exclusive, inclusive, display = _analyze_scope(scope_semantic)
+        skipped = inclusive | display
         expected = None
-        if intent and intent.explicit_scope:
-            expected = set(intent.kinds)
-        for clause in _EXCLUDED_SCOPE.findall(semantic):
-            direct = bool(_DIRECT.search(clause))
-            context = bool(_BACKGROUND.search(clause) or re.search(r'背景|\bcontext\b', clause, re.I))
-            if direct != context:
-                expected = {'direct-records'} if context else {'context-records'}
-                break
-        if _UNION.search(semantic) and not re.search(r'仅|排除|只(?:要|看|收|算)|\b(?:only|except|exclude)\b', semantic, re.I):
+        if negated == BOTH or (positive & negated) or len(exclusive) > 1:
+            issues['capacity'] = 'Clarify the executable relationship or experiment-wide measurement scope.'
+        elif len(negated) == 1:
+            expected = BOTH - negated
+        elif len(exclusive) == 1:
+            expected = set(exclusive)
+        elif (positive | inclusive) == BOTH or (_UNION.search(scope_semantic) and not _ONLY_SCOPE.search(scope_semantic)):
             expected = BOTH
-        if expected is None and _BACKGROUND.search(semantic) and not _DIRECT.search(semantic):
+        elif intent and intent.explicit_scope:
+            intent_kinds = set(intent.kinds)
+            if not (skipped and len(intent_kinds) == 1 and intent_kinds <= skipped and not positive) and not (inclusive - intent_kinds):
+                expected = intent_kinds
+        elif positive == {'context-records'} and not skipped and _BACKGROUND.search(scope_semantic):
             expected = {'context-records'}
         if expected is not None and kinds != expected:
             issues['relationshipKinds'] = 'Retain the relationship limit or exclusion in the original request.'
-        elif len(kinds) == 1 and expected is None and not selected:
-            quote = proposal.scopeQuote
-            marker = _DIRECT if 'direct-records' in kinds else _BACKGROUND
-            if not quote or quote not in semantic or not marker.search(quote):
+        elif len(kinds) == 1 and not selected:
+            kind = next(iter(kinds))
+            primary, req_quotes = _scope_quotes(proposal)
+            invalid_quotes = any(not _grounded_scope(extra, scope_semantic, kind) for extra in req_quotes)
+            if expected is None:
+                if not _grounded_scope(primary, scope_semantic, kind) or invalid_quotes:
+                    issues['relationshipKinds'] = 'Ground the narrower scope in the request. Display instructions do not narrow the rows.'
+            elif invalid_quotes or (proposal.scopeQuote is not None and not _grounded_scope(proposal.scopeQuote, scope_semantic, kind)):
                 issues['relationshipKinds'] = 'Ground the narrower scope in the request. Display instructions do not narrow the rows.'
-    records = requests_record_listing(semantic) or bool(_EACH_RECORD.search(semantic))
+    records = (requests_record_listing(scope_semantic) or bool(_EACH_RECORD.search(scope_semantic))
+               or (intent is not None and intent.tool == 'measurements'))
+    experiment_rows = not records and (
+        bool(_EXPERIMENT_ROWS.search(scope_semantic))
+        or (intent is not None and intent.tool == 'part_experiments')
+    )
     if records and action.tool != 'measurements':
         issues['tool'] = 'Return the requested individual measurements, not a deduplicated experiment list.'
-    elif action.tool == 'measurements' and not records and _EXPERIMENT_ROWS.search(semantic):
+    elif action.tool == 'measurements' and experiment_rows:
         issues['tool'] = 'Use experiment rows. A measurement can describe the relationship instead of the requested output.'
     if _ALL.search(semantic) and action.resultRange != 'all':
         issues['resultRange'] = 'The request asks for the complete set. Preserve coverage and continuation.'
