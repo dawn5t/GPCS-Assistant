@@ -235,7 +235,8 @@ def _cited_spans(text: str, evidence: tuple[str, ...]) -> list[tuple[int, int]]:
 
 
 def numbered_mentions(question: str, *, target_evidence: tuple[str, ...] = (),
-                      reference_kind: TargetKind | None = None) -> list[tuple[ObjectRef, re.Match[str]]]:
+                      reference_kind: TargetKind | None = None,
+                      literal_operands: bool = False) -> list[tuple[ObjectRef, re.Match[str]]]:
     question = without_format_examples(question)
     text = QUOTED_NAME.sub(lambda match: ' ' * len(match[0]), question).translate(ID_WIDTH)
     cited_spans = _cited_spans(question, target_evidence)
@@ -259,6 +260,11 @@ def numbered_mentions(question: str, *, target_evidence: tuple[str, ...] = (),
                 or (kind == 'part' and _PART_ASSOCIATION_ID_TAIL.match(tail))
                 or (_ID_TOPIC_TAIL.match(tail) and _ID_TOPIC_PREFIX.search(text, 0, match.start()))
             )
+            if literal_operands and not known_mention:
+                # In a typed proposal the noun and complete number anchor the operand.
+                # Quantities, title fragments and display examples still cannot bind it.
+                known_mention = not (_NUMBER_VALUE_TAIL.match(tail) or _TITLE_WORDS_TAIL.match(tail)
+                                     or NON_ENTITY_NUMBER.search(prefix))
             selected_operand = known_mention
             if not known_mention:
                 if (not (cited_spans or kind == reference_kind) or _NUMBER_VALUE_TAIL.match(tail)

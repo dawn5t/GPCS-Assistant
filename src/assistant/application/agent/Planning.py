@@ -4,6 +4,7 @@ from dataclasses import replace
 from time import perf_counter
 from typing import Literal
 from assistant.application.conversation.Conversation import PendingClarification
+from assistant.application.agent import AgentLoop
 from assistant.application.query.QueryPlan import MAX_SEARCH_CONDITIONS
 from assistant.application.conversation.Reply import text
 from assistant.contracts.Contracts import Query
@@ -279,7 +280,8 @@ async def plan(model, message, current, previous=None, *, language=None,
                last: PlannedQuery | None = None, failed_request: Query | None = None,
                failed_plan: PlannedQuery | None = None,
                selected_scope: Literal['page','previous'] | None = None,
-               failed_draft: UnverifiedDraft | None = None) -> PlannedQuery | PendingClarification:
+               failed_draft: UnverifiedDraft | None = None,
+               proposal_context: AgentLoop.ProposalContext | None = None) -> PlannedQuery | PendingClarification:
     if pauses_lookup(message):
         return PlannedQuery(QueryPlan(action=DialogueAction(tool='conversation', reason='query_paused')), message)
     if pending and pending.failed_target and pending.plan and isinstance(pending.plan.action, ObjectAction):
@@ -315,7 +317,7 @@ async def plan(model, message, current, previous=None, *, language=None,
     if prepared is None:
         prepared = await _propose(model, message, current, previous, language=language, pending=pending,
                                   last=last, failed_request=failed_request, failed_plan=failed_plan,
-                                  selected_scope=selected_scope, failed_draft=failed_draft)
+                                  selected_scope=selected_scope, failed_draft=failed_draft, proposal_context=proposal_context)
     if selected_scope:
         return replace(prepared, page=current, bound_target=current if selected_scope == 'page' else previous)
     if isinstance(prepared, PendingClarification):
@@ -385,7 +387,8 @@ async def _propose(model, message, current, previous=None, *, language=None,
                last: PlannedQuery | None = None, failed_request: Query | None = None,
                failed_plan: PlannedQuery | None = None,
                selected_scope: Literal['page','previous'] | None = None,
-               failed_draft: UnverifiedDraft | None = None) -> PlannedQuery | PendingClarification:
+               failed_draft: UnverifiedDraft | None = None,
+               proposal_context: AgentLoop.ProposalContext | None = None) -> PlannedQuery | PendingClarification:
     payload={'message':message,'pageObject':current,'previousObject':previous,'answerLanguage':language,
              'publicFields':{kind:['ID','name',*fields] for kind,fields in FIELDS.items()}}
     if selected_scope:
@@ -434,8 +437,16 @@ async def _propose(model, message, current, previous=None, *, language=None,
                            previousPlan=repair_draft.model_dump())
             if evidence_paths:
                 payload['evidenceOnly'] = sorted(evidence_paths)
+    first_proposal = None
+    if proposal_context is not None and not pending and not selected_scope and not failed_draft:
+        first_proposal = await AgentLoop.propose(model, message, payload, INSTRUCTION, current, previous, proposal_context)
+        if isinstance(first_proposal, (PlannedQuery, PendingClarification)):
+            return first_proposal
+        model.call_limit = min(model.call_limit, model.config.model_calls)
+        if model.calls > model.call_limit:
+            raise PlanUnverified()
     for attempt in range(int(saved_draft is not None), 2):
-        if model.calls >= model.config.model_calls:
+        if first_proposal is None and model.calls >= model.config.model_calls:
             raise PlanUnverified(saved_draft)
         remaining=model.deadline-perf_counter()-model.config.gpcs_timeout-model.config.response_reserve_seconds
         if remaining<=0:
@@ -463,6 +474,8 @@ async def _propose(model, message, current, previous=None, *, language=None,
                 if verified_data is not None:
                     return verified_data
                 raise PlanUnverified(saved_draft) from None
+        elif first_proposal is not None:
+            proposal, first_proposal = first_proposal, None
         else:
             proposal=await model.structured(INSTRUCTION,payload,QueryPlan,max_output_tokens=limit,
                                            timeout_seconds=min(model.config.model_timeout,remaining))

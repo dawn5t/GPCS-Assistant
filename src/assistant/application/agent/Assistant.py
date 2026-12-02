@@ -14,6 +14,8 @@ from assistant.application.conversation.Conversation import PendingChoice, Pendi
 from assistant.infrastructure.GPCSClient import CatalogMatch, GPCS
 from assistant.infrastructure.ModelClient import Model
 from assistant.application.agent.Planning import name_selection, plan
+from assistant.application.agent.AgentLoop import explicit_part_request, project_context
+from assistant.application.conversation.Conversation import AssociationTurn
 from assistant.application.agent.RecordResume import retain_record_correction
 from assistant.application.agent.RecordProjection import RECORD_COLUMNS
 from assistant.application.agent.AssociationIntent import association_intent
@@ -146,7 +148,7 @@ class Assistant:
         self.config,self.gpcs_transport,self.model_transport=config,gpcs_transport,model_transport
         self.gpcs_semaphore=asyncio.Semaphore(config.gpcs_concurrency)
 
-    async def execute(self, body, cid, session: QueryState, *, gpcs=None):
+    async def execute(self, body, cid, session: QueryState, *, gpcs=None, verify_access=None):
         options = reply_options(body.message, body.locale)
         result = empty_result(body,cid)
         result.update(answerLanguage=options.language,responseStyle=options.style)
@@ -224,10 +226,23 @@ class Assistant:
             if dialogue:
                 result.update(status='answer',summary=text(options.language,dialogue)[:self.config.chat_reply_chars])
                 return result
+            context = None
+            last_action = session.last_query.plan.action if session.last_query else None
+            existing_task = last_action and not (
+                isinstance(last_action, ObjectAction) and last_action.target.type == 'part'
+                and last_action.tool in ('part_experiments', 'measurements'))
+            if (self.config.query_orchestrator_mode == 'v2' and not clarification
+                    and (not existing_task or explicit_part_request(body.message))
+                    and not session.failed_request and verify_access is not None):
+                model.call_limit = self.config.max_model_calls or self.config.model_calls
+                context = await project_context(gpcs, session, body.message, verify_access)
+                if context.needs_choice:
+                    result.update(status='clarification', summary=text(options.language, 'choose'))
+                    return result
             prepared = await plan(model, body.message, page, session.current, language=options.language,
                                   pending=clarification, last=session.last_query,
                                   failed_request=session.failed_request, failed_plan=session.failed_plan,
-                                  failed_draft=session.failed_draft)
+                                  failed_draft=session.failed_draft, proposal_context=context)
             if isinstance(prepared, PendingClarification):
                 session.pending = session.pending_page = None
                 session.clarification = prepared
@@ -263,6 +278,9 @@ class Assistant:
                 result.update(status='clarification', summary=summary)
                 return result
             proposal, question = prepared.plan, prepared.question
+            if proposal.continuation == 'new' and not (isinstance(proposal.action, ObjectAction)
+                    and proposal.action.target.type == 'part' and proposal.action.tool in ('part_experiments', 'measurements')):
+                session.association_turns.clear()
             if prepared.display_limited:
                 result['notices'].append(dict(code='display_limited', text=text(options.language, 'display_limited')))
             page, selected_obj = prepared.page, prepared.bound_target
@@ -451,6 +469,13 @@ class Assistant:
             return result
         session.pending=None
         session.current,session.page=obj,page
+        if (self.config.query_orchestrator_mode == 'v2' and obj['type'] == 'part'
+                and action.tool in ('part_experiments', 'measurements') and not body.pageCursor
+                and result['status'] in ('answer', 'empty', 'partial', 'sources_only')):
+            if session.association_turns and session.association_turns[-1].part_id != obj['id']:
+                session.association_turns.clear()
+            session.association_turns.append(AssociationTurn(obj['id'], action.tool))
+            del session.association_turns[:-6]
         self._limit_continuation(session,result)
         if not body.pageCursor:
             _remember_query(session, result, proposal, question, obj=obj)

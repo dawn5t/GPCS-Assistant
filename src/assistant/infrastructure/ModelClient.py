@@ -10,9 +10,10 @@ from pydantic import ValidationError
 logger = logging.getLogger('uvicorn.error')
 
 class Model:
-    def __init__(self,config,transport=None,deadline=None,*,request_id=None):
+    def __init__(self,config,transport=None,deadline=None,*,request_id=None,call_limit=None):
         self.config,self.transport=config,transport
         self.calls=0
+        self.call_limit = config.model_calls if call_limit is None else call_limit
         self.deadline=deadline or perf_counter()+config.turn_timeout_seconds
         self.request_id = request_id
         self.last_failure = None
@@ -21,7 +22,7 @@ class Model:
     async def structured(self, instruction, payload, schema, *, max_output_tokens: int | None = None, timeout_seconds: float | None = None):
         self.last_failure = None
         self.validation_errors: list[str] = []
-        if not self.config.model_url or not self.config.model_name or self.calls>=self.config.model_calls:
+        if not self.config.model_url or not self.config.model_name or self.calls>=self.call_limit:
             return None
         self.calls+=1
         started = perf_counter()

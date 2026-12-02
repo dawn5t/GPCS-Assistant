@@ -149,7 +149,8 @@ def register_routes(app, config, assistant, conversations, history, *, gpcs_tran
             async def execute(query_body: Query, cid: str, session: QueryState) -> Answer:
                 await gpcs.probe()
                 conversations.verify_authorization(epoch)
-                return Answer.model_validate(await assistant.execute(query_body, cid, session, gpcs=gpcs))
+                return Answer.model_validate(await assistant.execute(query_body, cid, session, gpcs=gpcs,
+                    verify_access=lambda: conversations.verify_authorization(epoch)))
             async def verify_cached(answer: Answer | None) -> None:
                 # A public directory can remain readable after one source is revoked.
                 # Rechecks use this request's deadline and HTTP budget, never cache permission.

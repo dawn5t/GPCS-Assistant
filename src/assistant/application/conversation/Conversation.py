@@ -69,6 +69,12 @@ class PendingClarification:
 
 
 @dataclass
+class AssociationTurn:
+    part_id: str
+    tool: Literal['part_experiments', 'measurements']
+
+
+@dataclass
 class QueryState:
     pending: PendingChoice | None = None
     related: list[SessionObject] = field(default_factory=list)
@@ -81,6 +87,7 @@ class QueryState:
     failed_plan: PlannedQuery | None = None
     failed_draft: UnverifiedDraft | None = None
     attempting_plan: PlannedQuery | None = None
+    association_turns: list[AssociationTurn] = field(default_factory=list)
 
 
 @dataclass

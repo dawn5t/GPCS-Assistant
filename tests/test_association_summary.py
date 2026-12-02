@@ -56,6 +56,47 @@ def scoped_rows(req, state):
         partial=False, hasMore=False, nextCursor=None))
 
 
+def test_v2_display_wording_does_not_require_a_second_scope_proposal(monkeypatch):
+    monkeypatch.setenv('GPCS_ASSISTANT_QUERY_ORCHESTRATOR_MODE', 'v2')
+    client, reads, state = fixture(override=scoped_rows, columns=['experimentId', 'source'],
+        requirements=[dict(path='action.relationshipKinds', role='filter', quote='直接列给我')])
+    with client:
+        client.get('/assistant/capabilities')
+        response = client.post('/assistant/query', json=dict(requestId='display-scope', scopeKey='fixture',
+            message='把 58 号元件关联的实验直接列给我，给实验编号和来源。'))
+    assert response.status_code == 200, response.text
+    assert state['model_calls'] == 1
+    assert response.json()['display']['columns'] == ['experimentId', 'source']
+    assert [dict(params)['relation'] for path, params in reads if path.endswith('/experiments')] == ['all']
+
+
+@pytest.mark.parametrize('instruction,scope', [
+    ('Omit the genetic background column from the table.', 'all'),
+    ('Exclude experiments associated only through context.', 'direct'),
+])
+def test_v2_distinguishes_omitted_column_from_excluded_experiments(monkeypatch, instruction, scope):
+    monkeypatch.setenv('GPCS_ASSISTANT_QUERY_ORCHESTRATOR_MODE', 'v2')
+    client, reads, _ = fixture(override=scoped_rows, columns=['experimentId', 'source'],
+        proposals=[{}, {'relationshipKinds': ['direct-records']}])
+    with client:
+        client.get('/assistant/capabilities')
+        response = client.post('/assistant/query', json=dict(requestId='omission', scopeKey='fixture',
+            message='List experiments linked to part 58. ' + instruction))
+    assert response.status_code == 200, response.text
+    assert [dict(params)['relation'] for path, params in reads if path.endswith('/experiments')] == [scope]
+
+
+def test_v2_explicit_experiment_cannot_bind_to_visible_part(monkeypatch):
+    monkeypatch.setenv('GPCS_ASSISTANT_QUERY_ORCHESTRATOR_MODE', 'v2')
+    client, reads, _ = fixture(proposals=[{'target': {'mode': 'reference', 'type': 'part', 'reference': 'page'}}])
+    with client:
+        client.get('/assistant/capabilities')
+        response = client.post('/assistant/query', json=dict(requestId='wrong-page', scopeKey='fixture',
+            pageObject={'type':'part','id':'58'}, message='For experiment 23, give its registered method.'))
+    assert response.status_code == 500
+    assert all(path == '/api/part/view' for path, _ in reads)
+
+
 @pytest.mark.parametrize('display,expected', [
     ('Check and give me the experiment IDs with sources if there are matches.', True),
     ('List the individual measurement records with their units and values.', False),
