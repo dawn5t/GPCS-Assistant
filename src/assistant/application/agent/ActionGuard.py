@@ -13,10 +13,17 @@ from assistant.application.query.QueryPlan import ObjectAction, SessionObject, V
 
 
 BOTH = {'direct-records', 'context-records'}
-_EACH_RECORD = re.compile(r'逐条|每(?:一)?条(?:测量|记录)|\b(?:each|every|per)\s+(?:measurement|record|reading)\b', re.I)
+_EACH_RECORD = re.compile(
+    r'逐条|每(?:一)?条(?:测量|记录)|'
+    r'\b(?:each|every|per)\s+(?:measurement|record|reading)\b|'
+    r"(?<!\bnot\s)(?<!n't\s)(?<!n’t\s)\b(?:show|list|return|give)\s+(?:(?:me|all|every|each|the)\s+)*measurements?\b|"
+    r'\b(?:record\s+IDs?|raw\s+values?|saved\s+values?|numerical\s+(?:results?|readings?|values?))\b|'
+    r'\bwith\s+measurements\s*[.!?]?\s*$', re.I,
+)
 _EXPERIMENT_ROWS = re.compile(
     r'每(?:一)?个实验|按实验(?:去重|分组|归)|哪些实验|'
-    r'\b(?:which\s+experiments?|per\s+experiment|experiment\s+IDs?|IDs?\s+(?:of|for)\s+experiments?)\b', re.I,
+    r'\b(?:which\s+experiments?|any\s+experiments?|each\s+experiment|per\s+experiment|'
+    r'experiment\s+IDs?|IDs?\s+(?:of|for)\s+experiments?)\b', re.I,
 )
 _ALL = re.compile(r'(?:所有|全部|完整)(?:的)?(?:关联)?(?:实验|记录|清单)|\b(?:all|every)\s+(?:linked\s+|associated\s+)?(?:experiments?|records?)\b|\bcomplete\s+(?:list|set)\b', re.I)
 _DIRECT_TERM = re.compile(
@@ -282,6 +289,13 @@ def _analyze_scope(scope_semantic: str) -> tuple[set[str], set[str], set[str], s
     return positive, negated, exclusive, inclusive, display
 
 
+def _resolves_combined_scope(text: str, kind: str) -> bool:
+    pos, neg, excl, incl, disp = _analyze_scope(text)
+    if neg == BOTH or (pos & neg) or len(excl) > 1 or incl or disp:
+        return False
+    return neg == BOTH - {kind} or excl == {kind}
+
+
 def _grounded_scope(quote: str | None, scope_semantic: str, kind: str) -> bool:
     if not quote or not quote.strip():
         return False
@@ -290,7 +304,10 @@ def _grounded_scope(quote: str | None, scope_semantic: str, kind: str) -> bool:
         return False
     has_direct = bool(_DIRECT_TERM.search(probe))
     has_context = bool(_CONTEXT_TERM.search(probe))
-    if has_direct == has_context:
+    if not has_direct and not has_context:
+        return False
+    combined = has_direct and has_context
+    if combined and not _resolves_combined_scope(probe, kind):
         return False
     internal_neg_in_quote = bool(_INTERNAL_NEG_TERM.search(probe))
     external_neg_in_quote = bool(_SCOPE_NEGATION_TOKEN.search(_INTERNAL_NEG_TERM.sub(' ', probe)))
@@ -311,6 +328,10 @@ def _grounded_scope(quote: str | None, scope_semantic: str, kind: str) -> bool:
         tail_end = _SCOPE_CLAUSE_END.search(norm_after)
         clause_after = norm_after[:tail_end.start()] if tail_end else norm_after
         clause = normalized[clause_start:match.end() + len(clause_after)]
+        if combined:
+            if _resolves_combined_scope(clause, kind):
+                return True
+            continue
         local_before = _local_before(normalized[clause_start:match.start()])
         polarity = _scope_polarity(clause, local_before, clause_after)
         if polarity in ('display', 'inclusive'):
@@ -382,8 +403,7 @@ def check(proposal: V2Proposal, message: str, page: SessionObject | None,
                     issues['relationshipKinds'] = 'Ground the narrower scope in the request. Display instructions do not narrow the rows.'
             elif invalid_quotes or (proposal.scopeQuote is not None and not _grounded_scope(proposal.scopeQuote, scope_semantic, kind)):
                 issues['relationshipKinds'] = 'Ground the narrower scope in the request. Display instructions do not narrow the rows.'
-    records = (requests_record_listing(scope_semantic) or bool(_EACH_RECORD.search(scope_semantic))
-               or (intent is not None and intent.tool == 'measurements'))
+    records = requests_record_listing(scope_semantic) or bool(_EACH_RECORD.search(scope_semantic))
     experiment_rows = not records and (
         bool(_EXPERIMENT_ROWS.search(scope_semantic))
         or (intent is not None and intent.tool == 'part_experiments')

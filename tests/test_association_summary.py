@@ -543,6 +543,14 @@ def test_v2_part_measurements_distinguish_exclusion_and_omitted_column(
     ('查元件 58 的关联实验，直接标出元件和实验的名称。', ['direct-records'], '直接标出', []),
     ('Show experiments recorded directly against part 58.', ['direct-records'], 'directly against part 58',
      [{'quote': 'part 58', 'role': 'filter', 'path': 'action.relationshipKinds', 'source': 'current'}]),
+    ('完整列出元件 58 的实验编号和来源；只收直接测过它的，排除仅经背景关联的实验。',
+     ['context-records'], '只收直接测过它的，排除仅经背景关联的实验', []),
+    ('An older note lists links for part 58. Does the catalogue show any experiments connected to it by either a direct measurement or genetic background? Give the IDs and sources if there are matches.',
+     ['direct-records'], 'by either a direct measurement or genetic background', []),
+    ('查元件 58 的实验，不要只收直接测过它的，排除仅经背景关联的实验。',
+     ['direct-records'], '只收直接测过它的，排除仅经背景关联的实验', []),
+    ('List associated experiments for part 58. Add a column labeled only direct, excluding background.',
+     ['direct-records'], 'only direct, excluding background', []),
 ], ids=[
     'zh-direct-list-display', 'zh-direct-ba-display', 'en-directly-list-all', 'en-directly-return-all',
     'en-trailing-directly', 'en-column-label', 'en-bare-direct-label', 'zh-bare-direct-header',
@@ -559,7 +567,8 @@ def test_v2_part_measurements_distinguish_exclusion_and_omitted_column(
     'zh-buyao-zhi-direct', 'double-negation-direct', 'double-negation-partial-context',
     'double-negation-exclude-context', 'zh-double-negation-direct', 'zh-double-negation-context',
     'union-with-only-ids', 'unrelated-negation-no-polarity-flip', 'zh-display-label-names',
-    'forged-req-scope-quote',
+    'forged-req-scope-quote', 'combined-quote-wrong-kind', 'combined-union-quote-narrow',
+    'combined-quote-under-negated-only', 'combined-quote-under-display-label',
 ])
 def test_v2_rejects_narrow_scope_grounded_only_in_display_or_unrelated_text(
         monkeypatch, message, kinds, quote, requirements):
@@ -605,6 +614,13 @@ def test_v2_preserves_direct_mark_entity_and_aligns_row_grain_and_conflicting_ex
          ['direct-records', 'context-records'], 'all', None, []),
         ('List associated experiments for part 58. Add a column called direct measurements.',
          ['direct-records', 'context-records'], 'all', None, []),
+        ('An older note lists links for part 58. Does the catalogue show any experiments connected to it by either a direct measurement or genetic background? Give the IDs and sources if there are matches.',
+         ['direct-records', 'context-records'], 'all', 'by either a direct measurement or genetic background', []),
+        ('For part 58, are any experiments on file through either kind of link? Count direct measurements and genetic background alike. For each experiment found, give its ID and source.',
+         ['direct-records', 'context-records'], 'all', None, []),
+        ('完整列出元件 58 的实验编号和来源；只收直接测过它的，排除仅经背景关联的实验。',
+         ['direct-records'], 'direct', '只收直接测过它的，排除仅经背景关联的实验',
+         [{'quote': '只收直接测过它的，排除仅经背景关联的实验', 'role': 'filter', 'path': 'action.relationshipKinds', 'source': 'current'}]),
     ):
         calls = []
         def upstream_mark(req):
@@ -675,6 +691,10 @@ def test_v2_preserves_direct_mark_entity_and_aligns_row_grain_and_conflicting_ex
          ['context-records'], 'excluding direct measurements'),
         ('List experiments for part 640 with no direct measurements.',
          ['context-records'], 'no direct measurements'),
+        ('An older note lists links for part 640. Does the catalogue show any experiments connected to it by either a direct measurement or genetic background? Give the IDs and sources if there are matches.',
+         ['direct-records', 'context-records'], 'by either a direct measurement or genetic background'),
+        ('For part 640, are any experiments on file through either kind of link? Count direct measurements and genetic background alike. For each experiment found, give its ID and source.',
+         ['direct-records', 'context-records'], 'Count direct measurements and genetic background alike'),
     ):
         wrong_measure = {
             'action': {'tool': 'measurements', 'target': {'mode': 'id', 'type': 'part', 'id': '640'},
