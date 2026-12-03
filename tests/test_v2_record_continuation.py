@@ -961,3 +961,91 @@ def test_context_budget_trims_overlong_pending_question_while_preserving_verifie
     assert len(json.dumps(projected, ensure_ascii=False, separators=(',', ':'))) <= MAX_CONTEXT_CHARS
     assert request['pendingTask']['verified']['action']['recordId'] == 'LONG_RECORD_ID_888_SAFE'
 
+
+def test_record_dual_baseline_basis_retry_unlocks_target_and_record_id():
+    t1 = '查实验 386 记录 3_1 的值。'
+    t2 = '查实验 17 记录 1_5 的值。'
+    t3 = '把记录号改成 2_3。'
+    p1 = {'action': {'tool': 'record_measurements', 'target': {'mode': 'id', 'type': 'experiment', 'id': '386'}, 'recordId': '3_1'}}
+    p2 = {'action': {'tool': 'record_measurements', 'target': {'mode': 'id', 'type': 'experiment', 'id': '17'}, 'recordId': '1_5'}}
+    p3_wrong_basis = {
+        'continuation': 'revision', 'basis': 'last',
+        'action': {'tool': 'record_measurements', 'target': {'mode': 'id', 'type': 'experiment', 'id': '386'}, 'recordId': '2_3'},
+    }
+    p3_fixed_basis = {
+        'continuation': 'revision', 'basis': 'failed',
+        'action': {'tool': 'record_measurements', 'target': {'mode': 'id', 'type': 'experiment', 'id': '17'}, 'recordId': '2_3'},
+    }
+    reads: list[str] = []
+    detail_calls = 0
+
+    def handler(request):
+        nonlocal detail_calls
+        path = request.url.path
+        if path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        if path == '/api/experiment/detail/386':
+            reads.append(path)
+            return httpx.Response(200, json={'ID': 386, 'name': 'Exp 386', 'records': [{'ID': '3_1', 'name': 'A', 'value': 1, 'unit': ''}]})
+        if path == '/api/experiment/detail/17':
+            detail_calls += 1
+            if detail_calls == 1:
+                raise httpx.ReadTimeout('fixture timeout', request=request)
+            reads.append(path)
+            return httpx.Response(200, json={'ID': 17, 'name': 'Exp 17', 'records': [{'ID': '2_3', 'name': 'B', 'value': 77, 'unit': 'u'}]})
+        raise AssertionError(path)
+
+    client, calls = v2_client({t1: p1, t2: p2, t3: [p3_wrong_basis, p3_fixed_basis]}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'rec-dual-1', t1)
+        assert r1['status'] == 'answer'
+        r2_resp = client.post('/assistant/query', json={
+            'requestId': 'rec-dual-2', 'conversationId': r1['conversationId'],
+            'scopeKey': 'fixture', 'locale': 'zh', 'message': t2,
+        })
+        assert r2_resp.status_code == 504
+        reads.clear()
+        r3 = ask(client, 'rec-dual-3', t3, r1)
+    assert r3['status'] == 'answer'
+    assert reads == ['/api/experiment/detail/17']
+    assert [(f['recordId'], f['value']) for f in r3['facts']] == [('2_3', 77)]
+    assert len(calls) == 4
+
+
+def test_switch_to_new_followed_by_retry_feedback_updates_previous_plan_continuation():
+    t1 = '查记录 1_5 的值和来源。'
+    t2 = '算了，换成查宿主为大肠杆菌的实验。'
+    p1 = {
+        'action': {'tool': 'record_measurements', 'target': {'mode': 'reference', 'reference': 'demonstrative', 'type': 'experiment'}, 'recordId': '1_5'},
+    }
+    p2_bad = {
+        'continuation': 'clarification',
+        'action': {'tool': 'experiment_search', 'hosts': [{'value': 'Escherichia coli', 'match': 'exact'}], 'includeMethods': True},
+    }
+    p2_fixed = {
+        'continuation': 'new',
+        'action': {'tool': 'experiment_search', 'hosts': [{'value': 'Escherichia coli', 'match': 'exact'}], 'includeMethods': False},
+    }
+    queries: list[dict] = []
+
+    def handler(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        if request.url.path == '/api/experiment/search':
+            queries.append({'hosts': request.url.params.get_list('host')})
+            return httpx.Response(200, json={
+                'generation': 'g1', 'total': 0, 'items': [], 'hasMore': False, 'nextCursor': None, 'conditionFieldChecks': [],
+            })
+        raise AssertionError(request.url.path)
+
+    client, calls = v2_client({t1: p1, t2: [p2_bad, p2_fixed]}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'sw-retry-1', t1)
+        assert r1['status'] == 'clarification'
+        r2 = ask(client, 'sw-retry-2', t2, r1)
+    assert r2['status'] == 'empty'
+    assert calls[-1]['previousPlan'].get('continuation', 'new') == 'new'
+    assert queries == [{'hosts': ['Escherichia coli']}]
+

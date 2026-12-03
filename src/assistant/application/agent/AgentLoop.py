@@ -102,11 +102,17 @@ def is_migrated_action(action) -> bool:
 
 
 def is_migrated_clarification(clarification: PendingClarification) -> bool:
-    if clarification.plan is not None and is_migrated_action(clarification.plan.action):
+    if (clarification.missing in ('target', 'record')
+            and clarification.plan is not None and is_record_action(clarification.plan.action)):
         return True
-    if clarification.revision_base is not None and is_search_action(clarification.revision_base.plan.action):
-        return True
-    return clarification.missing == 'unit'
+    if clarification.missing == 'unit':
+        return clarification.plan is None or is_search_action(clarification.plan.action)
+    if clarification.missing == 'condition':
+        if clarification.plan is not None and is_search_action(clarification.plan.action):
+            return True
+        if clarification.revision_base is not None and is_search_action(clarification.revision_base.plan.action):
+            return True
+    return False
 
 
 def explicit_part_request(message: str) -> bool:
@@ -364,6 +370,9 @@ def _evaluate_proposal(proposal: V2Proposal, plan: QueryPlan, message: str,
         )
         return SearchGuard.check_search_clarification(proposal, message, search_state)
 
+    if pending is not None and proposal.continuation == 'clarification':
+        return HandoffLegacy(plan, clear_pending=False)
+
     failed_search = (
         failed_plan if failed_request is not None and failed_plan is not None
         and is_search_action(failed_plan.plan.action) else None
@@ -374,7 +383,7 @@ def _evaluate_proposal(proposal: V2Proposal, plan: QueryPlan, message: str,
             and SearchGuard.is_unspecified_removal(message)):
         return ClarifyTask(message, 'condition', revision_base=search_base)
 
-    if allow_dialogue_reply and isinstance(proposal.action, DialogueAction):
+    if allow_dialogue_reply and isinstance(proposal.action, DialogueAction) and proposal.action.tool in ('unsupported', 'clarification'):
         return DialogueReply(proposal.action, message)
 
     if ActionGuard.part_read(proposal) and proposal.continuation == 'new':
@@ -421,6 +430,8 @@ async def propose(model, message, payload, legacy_instruction, current, previous
         request['currentCandidates'] = [dict(candidateId=key, **value) for key, value in context.candidates.items()]
     if context.pending_task:
         request['pendingTask'] = context.pending_task
+    elif 'pendingClarification' in payload:
+        request['pendingClarification'] = payload['pendingClarification']
     if context.active_task:
         request['activeTask'] = context.active_task
     if context.failed_task:
@@ -488,9 +499,9 @@ async def propose(model, message, payload, legacy_instruction, current, previous
                 request.pop('activeTask', None)
                 request.pop('failedTask', None)
                 plan.continuation = 'new'
-                switched = proposal.model_copy(update={'continuation': 'new'})
+                proposal = proposal.model_copy(update={'continuation': 'new'})
                 outcome = _evaluate_proposal(
-                    switched, plan, message, current, previous, context,
+                    proposal, plan, message, current, previous, context,
                     pending=None, last=None, failed_request=None, failed_plan=None,
                     allow_dialogue_reply=False,
                 )
@@ -502,8 +513,8 @@ async def propose(model, message, payload, legacy_instruction, current, previous
                     outcome.plan, outcome.question, outcome.requested_fields, outcome.bound_target, outcome.page,
                 )
             if isinstance(outcome, ClarifyTask):
-                if outcome.keep_pending and pending is not None:
-                    return pending
+                if outcome.keep_pending and active_pending is not None:
+                    return active_pending
                 return PendingClarification(
                     outcome.question, outcome.missing, outcome.target, current, outcome.plan,
                     outcome.previous, outcome.revision_base, outcome.condition_field,

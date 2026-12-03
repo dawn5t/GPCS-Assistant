@@ -7,7 +7,7 @@ from assistant.application.agent.ActionGuard import (
     ClarifyTask, DialogueReply, ExecutePlan, GuardOutcome, RetryFeedback, SwitchToNew, WRITE_INTENT,
 )
 from assistant.application.agent.QueryIntent import (
-    ENTITY, ID_WIDTH, QUOTED_NAME, display_operand, entity_kind, explicit_context_scope,
+    ENTITY, ID_WIDTH, QUOTED_NAME, display_operand, explicit_context_scope,
     numbered_mentions, short_context_scope, typed_reference, without_format_examples,
 )
 from assistant.application.agent.RecordProjection import keeps_record_presentation, record_projection
@@ -187,11 +187,6 @@ _AFTER_TABLE = re.compile(
     re.I,
 )
 _FORMAT_CUE = re.compile(r'表格|列成表|简短|简洁|\b(?:table|brief)\b', re.I)
-_EXPERIMENT_INTRO = re.compile(
-    r'(?:^|[，,。；;：:\s])(?:(?:所属|父)?实验(?:(?:的)?(?:完整)?(?:名称|标题|全称|编号|ID))?|'
-    r'(?:the\s+)?(?:(?:parent|owning)\s+)?experiment(?:\s+(?:title|name|ID))?)\s*(?:是|为|叫|[:：]|is)?\s*',
-    re.I,
-)
 _KEEPS_SAME_EXPERIMENT = re.compile(
     r'所属实验[^，,。；;]{0,12}(?:照旧|不变|保持|还是)|'
     r'(?:同一(?:个)?|同个|原(?:来|有)?|刚才|上一轮|上次)(?:的)?实验|'
@@ -836,7 +831,7 @@ def check_record_continuation(proposal: V2Proposal, message: str, pending: Pendi
         merged.continuation = 'clarification'
         merged.unresolvedRequirements = []
         _apply_presentation(merged, proposal, message, previous=saved_plan)
-        bound = resolve_reference(merged.action.target, page or pending.page, previous)
+        bound = resolve_reference(merged.action.target, pending.page or page, previous)
         return ExecutePlan(merged, combined_question, bound_target=bound)
 
     # pending.missing == 'target'
@@ -1000,7 +995,7 @@ def check_record_revision(proposal: V2Proposal, message: str, base: PlannedQuery
         if proposal.basis == 'last' and not selected_success:
             return RetryFeedback(
                 {'basis': 'An unqualified revision refers to the failed task. Use basis="failed" or explicitly return to the last successful task.'},
-                unlock=frozenset({'basis'}),
+                unlock=frozenset({'basis', 'target', 'recordId'}),
             )
         if selected_success:
             basis = 'last'

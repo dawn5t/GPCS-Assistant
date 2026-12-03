@@ -453,19 +453,8 @@ def test_negated_comparison_and_cross_record_are_unsupported_without_get():
 
 
 def test_silent_condition_drop_in_full_state_revision_is_rejected():
-    t1 = '查培养基为 LB 且 Condition = Active 的实验。'
     t2 = '把培养基换成 M9，其他不变。'
-    p1 = {
-        'action': {
-            'tool': 'experiment_search',
-            'conditions': [
-                {'field': 'Medium', 'op': 'eq', 'value': 'LB'},
-                {'field': 'Condition', 'op': 'eq', 'value': 'Active'},
-            ],
-        },
-    }
-    # Model wrongly returns Condition = Active unchanged? No: test explicit partial echo drop
-    # with 3 conditions where model echoes 1 unchanged, edits 1, and silently drops the 3rd.
+    # Explicit partial echo drop with 3 conditions where model echoes 1 unchanged, edits 1, and silently drops the 3rd.
     t1_three = '查培养基为 LB、Condition = Active 且 Batch = 2 的实验。'
     p1_three = {
         'action': {
@@ -1195,4 +1184,201 @@ def test_suffix_bound_or_higher_executes_without_false_or_rejection():
     assert [(c['field'], c['op'], c['value']) for c in queries[0]['conditions']] == [
         ('BackgroundMedian', 'gte', 40),
     ]
+
+
+@pytest.mark.parametrize('t2,base_hosts,new_host,expected_hosts', [
+    (
+        '把宿主从 Saccharomyces cerevisiae 换成 Pichia pastoris。',
+        [{'value': 'Saccharomyces cerevisiae', 'match': 'exact'}, {'value': 'Escherichia coli', 'match': 'exact'}],
+        'Pichia pastoris',
+        ['Escherichia coli', 'Pichia pastoris'],
+    ),
+    (
+        '把宿主从 "Escherichia coli" 换成 "Pichia pastoris"。',
+        [{'value': 'Saccharomyces cerevisiae', 'match': 'exact'}, {'value': 'Escherichia coli', 'match': 'exact'}],
+        'Pichia pastoris',
+        ['Saccharomyces cerevisiae', 'Pichia pastoris'],
+    ),
+    (
+        '把宿主从 E. coli 换成 Pichia pastoris。',
+        [{'value': 'Saccharomyces cerevisiae', 'match': 'exact'}, {'value': 'Escherichia coli', 'match': 'exact'}],
+        'Pichia pastoris',
+        ['Saccharomyces cerevisiae', 'Pichia pastoris'],
+    ),
+    (
+        '把宿主标签 Host-A 改为 Host-B。',
+        [{'value': 'Host-A', 'match': 'exact'}],
+        'Host-B',
+        ['Host-B'],
+    ),
+])
+def test_latin_and_quoted_host_replacement_does_not_trigger_condition_omission(t2, base_hosts, new_host, expected_hosts):
+    t1 = '查找宿主标签 Host-A 且培养基为 LB 的实验。' if len(base_hosts) == 1 else '查找宿主为酿酒酵母或大肠杆菌且培养基为 LB 的实验。'
+    p1 = {
+        'action': {
+            'tool': 'experiment_search',
+            'hosts': base_hosts,
+            'conditions': [{'field': 'Medium', 'op': 'eq', 'value': 'LB'}],
+        },
+    }
+    p2 = {
+        'continuation': 'revision',
+        'action': {'tool': 'experiment_search', 'hosts': [{'value': new_host, 'match': 'exact'}]},
+    }
+    handler, queries = search_upstream()
+    client, calls = v2_client({t1: p1, t2: p2}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'lat-host-1', t1)
+        assert r1['status'] == 'empty'
+        r2 = ask(client, 'lat-host-2', t2, r1)
+    assert r2['status'] == 'empty'
+    assert len(calls) == 2
+    assert queries[-1]['hosts'] == expected_hosts
+    assert [(c['field'], c['value']) for c in queries[-1]['conditions']] == [('Medium', 'LB')]
+
+
+def test_chinese_temperature_does_not_collide_with_bare_degree_and_supports_fahrenheit_reply():
+    t1 = '筛选温度 > 30 的实验。'
+    t2 = '不确定温度单位'
+    t3 = '温度用 F'
+    # Model hallucinates unit='C' even though user omitted the unit.
+    p1 = {'action': {'tool': 'experiment_search', 'conditions': [{'field': 'Temperature', 'op': 'gt', 'value': 30, 'unit': 'C'}]}}
+    p2 = {'continuation': 'clarification', 'action': {'tool': 'experiment_search', 'conditions': [{'field': 'Temperature', 'op': 'gt', 'value': 30}]}}
+    p3 = {'continuation': 'clarification', 'action': {'tool': 'experiment_search', 'conditions': [{'field': 'Temperature', 'op': 'gt', 'value': 30, 'unit': 'F'}]}}
+    handler, queries = search_upstream()
+    client, _ = v2_client({t1: p1, t2: p2, t3: p3}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'deg-1', t1)
+        assert r1['status'] == 'clarification' and queries == []
+        r2 = ask(client, 'deg-2', t2, r1)
+        assert r2['status'] == 'clarification' and queries == []
+        r3 = ask(client, 'deg-3', t3, r2)
+    assert r3['status'] == 'empty'
+    assert [(c['field'], c['op'], c['value'], c['unit']) for c in queries[0]['conditions']] == [
+        ('Temperature', 'gt', 30, 'F'),
+    ]
+
+    # Explicit numeric degree ("30 度") still grounds as Celsius.
+    q_deg = '筛选温度 > 30 度 的实验。'
+    p_deg = {'action': {'tool': 'experiment_search', 'conditions': [{'field': 'Temperature', 'op': 'gt', 'value': 30, 'unit': 'C'}]}}
+    handler2, queries2 = search_upstream()
+    client2, _ = v2_client({q_deg: p_deg}, handler2)
+    with client2:
+        client2.get('/assistant/capabilities')
+        ans = ask(client2, 'deg-explicit', q_deg)
+    assert ans['status'] == 'empty'
+    assert [(c['field'], c['value'], c['unit']) for c in queries2[0]['conditions']] == [('Temperature', 30, 'C')]
+
+
+def test_planless_model_unit_clarification_does_not_deadlock_on_followup():
+    t1 = '筛选温度 > 30 的实验。'
+    t2 = '摄氏度'
+    p1 = {'action': {'tool': 'clarification', 'missingSlot': 'unit'}}
+    p2 = {
+        'continuation': 'clarification',
+        'action': {'tool': 'experiment_search', 'conditions': [{'field': 'Temperature', 'op': 'gt', 'value': 30, 'unit': 'C'}]},
+    }
+    handler, queries = search_upstream()
+    client, _ = v2_client({t1: p1, t2: p2}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'planless-u-1', t1)
+        assert r1['status'] == 'clarification' and queries == []
+        r2 = ask(client, 'planless-u-2', t2, r1)
+    assert r2['status'] == 'empty'
+    assert [(c['field'], c['value'], c['unit']) for c in queries[0]['conditions']] == [('Temperature', 30, 'C')]
+
+
+def test_revision_same_field_or_is_rejected_not_rewritten_to_and():
+    t1 = '查找宿主为大肠杆菌的实验。'
+    t2 = '加上培养基为 LB 或 M9。'
+    p1 = {'action': {'tool': 'experiment_search', 'hosts': [{'value': 'Escherichia coli', 'match': 'exact'}]}}
+    p2 = {
+        'continuation': 'revision',
+        'action': {
+            'tool': 'experiment_search',
+            'combination': 'or',
+            'hosts': [{'value': 'Escherichia coli', 'match': 'exact'}],
+            'conditions': [
+                {'field': 'Medium', 'op': 'eq', 'value': 'LB'},
+                {'field': 'Medium', 'op': 'eq', 'value': 'M9'},
+            ],
+        },
+    }
+    handler, queries = search_upstream()
+    client, _ = v2_client({t1: p1, t2: p2}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'rev-or-1', t1)
+        assert r1['status'] == 'empty' and len(queries) == 1
+        r2 = ask(client, 'rev-or-2', t2, r1)
+    assert r2['status'] == 'unsupported'
+    assert len(queries) == 1
+
+
+def test_search_dual_baseline_basis_retry_unlocks_hosts_and_conditions():
+    t1 = '查记录条件 Speed >= 10 且记录条件 Speed <= 80 的实验。'
+    t2 = '查记录条件 Speed >= 20 且记录条件 Speed <= 90 的实验。'
+    t3 = '把 Speed 上限改成 65。'
+
+    def make_range(lo, hi, *, cont='new', basis='last'):
+        body = {
+            'action': {
+                'tool': 'experiment_search',
+                'conditions': [
+                    {'field': 'Speed', 'op': 'gte', 'value': lo, 'scope': 'record'},
+                    {'field': 'Speed', 'op': 'lte', 'value': hi, 'scope': 'record'},
+                ],
+            },
+        }
+        if cont != 'new':
+            body['continuation'] = cont
+            body['basis'] = basis
+        return body
+
+    handler, queries = search_upstream(fail_on_call=2)
+    client, calls = v2_client({
+        t1: make_range(10, 80),
+        t2: make_range(20, 90),
+        t3: [make_range(10, 65, cont='revision', basis='last'), make_range(20, 65, cont='revision', basis='failed')],
+    }, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'sdual-1', t1)
+        r2_resp = client.post('/assistant/query', json={
+            'requestId': 'sdual-2', 'conversationId': r1['conversationId'],
+            'scopeKey': 'fixture', 'locale': 'zh', 'message': t2,
+        })
+        assert r2_resp.status_code == 504
+        r3 = ask(client, 'sdual-3', t3, r1)
+    assert r3['status'] == 'empty'
+    assert [[c['value'] for c in q['conditions']] for q in queries] == [[10, 80], [20, 90], [20, 65]]
+    assert len(calls) == 4
+
+
+@pytest.mark.parametrize('neg_reply', ['不要查 YPD', '别用 YPD', "don't use YPD"])
+def test_condition_options_rejects_negated_verb_replies(neg_reply):
+    t1 = '查找培养基为 YPD 或 SC 的实验。'
+    p1 = {
+        'action': {
+            'tool': 'experiment_search',
+            'combination': 'or',
+            'conditions': [
+                {'field': 'Medium', 'op': 'eq', 'value': 'YPD'},
+                {'field': 'Medium', 'op': 'eq', 'value': 'SC'},
+            ],
+        },
+    }
+    p2 = {'continuation': 'clarification', 'action': {'tool': 'experiment_search', 'conditions': [{'field': 'Medium', 'op': 'eq', 'value': 'YPD'}]}}
+    handler, queries = search_upstream()
+    client, _ = v2_client({t1: p1, neg_reply: p2}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'negv-1', t1)
+        assert r1['status'] == 'unsupported' and queries == []
+        r2 = ask(client, 'negv-2', neg_reply, r1)
+    assert r2['status'] == 'unsupported'
+    assert queries == []
 
