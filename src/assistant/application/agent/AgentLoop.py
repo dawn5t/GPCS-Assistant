@@ -195,6 +195,21 @@ def _apply_context_budget(request: dict, limit: int = MAX_CONTEXT_CHARS) -> None
             request.pop('previousObject', None)
     if current_size() > limit and 'activeTask' in request and ('pendingTask' in request or 'failedTask' in request):
         request.pop('activeTask', None)
+    # Guarantee <= limit even when accumulated pending/failed question prose is long,
+    # without ever touching verified IDs, recordIds, hosts, or condition values.
+    for task_key, text_key in (('pendingTask', 'question'), ('failedTask', 'message')):
+        if current_size() <= limit:
+            break
+        task = request.get(task_key)
+        if isinstance(task, dict) and isinstance(task.get(text_key), str):
+            prose = task[text_key]
+            updated = dict(task)
+            while current_size() > limit and prose:
+                excess = current_size() - limit
+                keep = max(0, len(prose) - excess - 4)
+                prose = prose[-keep:] if keep > 0 else ''
+                updated[text_key] = prose
+                request[task_key] = updated
 
 
 async def project_context(gpcs: GPCS, state: QueryState, message: str, verify_access: Callable[[], None]) -> ProposalContext:
@@ -417,6 +432,9 @@ async def propose(model, message, payload, legacy_instruction, current, previous
     allowed: set[str] = set()
     last_failure = None
     active_pending = pending
+    active_last = last
+    active_failed_request = failed_request
+    active_failed_plan = failed_plan
     for _ in range(model.config.max_agent_steps):
         remaining = model.deadline - perf_counter() - model.config.gpcs_timeout - model.config.response_reserve_seconds
         if remaining <= 0:
@@ -440,7 +458,12 @@ async def propose(model, message, payload, legacy_instruction, current, previous
             errors = model.validation_errors
         else:
             plan = proposal.query_plan()
-            if baseline and _fixed_fields(plan, allowed) != _fixed_fields(baseline, allowed):
+            effective_allowed = (
+                allowed | {'presentation'}
+                if ('tool' in allowed and isinstance(plan.action, DialogueAction))
+                else allowed
+            )
+            if baseline and _fixed_fields(plan, effective_allowed) != _fixed_fields(baseline, effective_allowed):
                 raise PlanUnverified()
             if proposal.candidateId:
                 if baseline:
@@ -451,18 +474,24 @@ async def propose(model, message, payload, legacy_instruction, current, previous
 
             outcome = _evaluate_proposal(
                 proposal, plan, message, current, previous, context,
-                pending=active_pending, last=last, failed_request=failed_request, failed_plan=failed_plan,
+                pending=active_pending, last=active_last,
+                failed_request=active_failed_request, failed_plan=active_failed_plan,
                 allow_dialogue_reply=baseline is not None and 'tool' in allowed,
             )
             if isinstance(outcome, SwitchToNew):
                 active_pending = None
+                active_last = None
+                active_failed_request = None
+                active_failed_plan = None
                 context.clear_pending = True
                 request.pop('pendingTask', None)
+                request.pop('activeTask', None)
+                request.pop('failedTask', None)
                 plan.continuation = 'new'
                 switched = proposal.model_copy(update={'continuation': 'new'})
                 outcome = _evaluate_proposal(
                     switched, plan, message, current, previous, context,
-                    pending=None, last=last, failed_request=failed_request, failed_plan=failed_plan,
+                    pending=None, last=None, failed_request=None, failed_plan=None,
                     allow_dialogue_reply=False,
                 )
                 if isinstance(outcome, HandoffLegacy):

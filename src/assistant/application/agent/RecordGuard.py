@@ -66,7 +66,8 @@ _GLOBAL_UNCERTAIN = re.compile(
     re.I,
 )
 _EXPLICIT_CONFIRM = re.compile(
-    r'确认|确定|核实|核对|\b(?:confirm(?:ed)?|verif(?:ied|y)|checked)\b',
+    r'(?<![不未没])(?<!不太)(?<!不能)(?<!无法)(?:确认|确定|核实|核对)|'
+    r'\b(?<!not\s)(?<!un)(?:confirm(?:ed)?|verif(?:ied|y)|checked)\b',
     re.I,
 )
 _ALTERNATIVE_HAI_SHI = re.compile(
@@ -148,9 +149,11 @@ _NEW_TOPIC_SIGNAL = re.compile(
 )
 _OTHER_TASK_CUE = re.compile(
     r'登记(?:的)?方法|方法(?:步骤|原文|详情|标题)|关联(?:的)?实验|用在哪些实验|哪些实验(?:用到|使用|关联)|'
-    r'宿主(?:是|为|等于|标签)|培养基|筛(?:选)?实验|符合条件的实验|搜索方法|元件\s*\d|方法\s*\d|背景\s*\d|'
+    r'宿主(?:是|为|等于|标签)|培养基|筛(?:选)?实验|符合条件的实验|搜索方法|'
+    r'(?:查(?:看|询|找)?|列出?|查看|显示)\s*(?:元件|方法|背景|校准|实验\s*\d+\s*的(?:方法|概览|详情))|'
     r'\b(?:registered\s+method|method\s+(?:steps|title|body)|which\s+experiments?\s+(?:used|use|have)|'
-    r'associated\s+experiments?|host\s+(?:is|label)|medium|filter\s+experiments?|part\s+\d+|method\s+\d+)\b',
+    r'associated\s+experiments?|host\s+(?:is|label)|medium|filter\s+experiments?|'
+    r'(?:show|list|find|check|view)\s+(?:the\s+)?(?:part|method|context|calibration)\b)\b',
     re.I,
 )
 _EXPERIMENT_PAIR = re.compile(
@@ -241,12 +244,25 @@ def _message_is_uncertain(wording: str) -> bool:
     for _, _, clause, _ in _split_clauses(wording):
         plain = QUOTED_NAME.sub(' ', clause)
         has_uncertain = bool(_GLOBAL_UNCERTAIN.search(plain))
-        has_confirm = bool(_EXPLICIT_CONFIRM.search(plain))
+        stripped = _GLOBAL_UNCERTAIN.sub(' ', plain)
+        has_confirm = bool(_EXPLICIT_CONFIRM.search(stripped))
         if has_uncertain and not has_confirm:
             uncertain = True
         elif has_confirm and not has_uncertain:
             uncertain = False
     return uncertain
+
+
+def _record_clause_is_question(wording: str, record_id: str) -> bool:
+    for _, _, clause, ending in _split_clauses(wording):
+        if record_id not in clause:
+            continue
+        plain = QUOTED_NAME.sub(' ', clause).strip()
+        if ending in ('?', '？') and not _POLITE_DIRECTIVE.match(plain):
+            return True
+        if _IDENTITY_QUESTION.search(plain):
+            return True
+    return False
 
 
 def _is_unconfirmed_question(wording: str) -> bool:
@@ -604,8 +620,6 @@ def _is_explicit_topic_switch(proposal: V2Proposal, message: str, wording: str,
             return False
         if _OTHER_TASK_CUE.search(plain):
             return True
-        if any(ref.type != 'experiment' for ref, _ in numbered_mentions(wording, literal_operands=True)):
-            return True
         return False
     # Same tool: only a topic switch if continuation == 'new' AND supplies both a new experiment and a new record
     # in an independent question (not answering pending).
@@ -791,6 +805,10 @@ def check_record_continuation(proposal: V2Proposal, message: str, pending: Pendi
         return SwitchToNew()
 
     if not record_read(proposal):
+        # Bare non-experiment entity replies (e.g. "元件 874", "样本 386") keep pending without business GETs.
+        positives, other_types, _ = _experiment_id_mentions(wording, allow_bare=False)
+        if other_types and not positives:
+            return ClarifyTask(pending.question, pending.missing, 'experiment', keep_pending=True)
         # User did not switch topic; prompt model to complete the pending record lookup.
         return RetryFeedback(
             {'tool': 'Complete the pending record_measurements lookup with the supplied experiment and retained recordId.'},
@@ -834,12 +852,12 @@ def check_record_continuation(proposal: V2Proposal, message: str, pending: Pendi
     wording_no_title = _mask_spans(wording, title_spans)
 
     if extra := _unsupported_record_extras(wording_no_title):
-        return RetryFeedback({'capacity': extra})
+        return RetryFeedback({'capacity': extra}, unlock=frozenset({'tool'}))
 
     record_changed = bool(action.recordId and saved_record and action.recordId != saved_record)
     final_record = saved_record
     if record_changed:
-        if _is_unconfirmed_question(wording_no_title) or _message_is_uncertain(wording_no_title):
+        if _record_clause_is_question(wording_no_title, action.recordId):
             return ClarifyTask(pending.question, 'target', 'experiment', keep_pending=True)
         if not _verify_record_id(wording_no_title, action.recordId):
             return RetryFeedback(
@@ -847,7 +865,8 @@ def check_record_continuation(proposal: V2Proposal, message: str, pending: Pendi
                 unlock=frozenset({'recordId'}),
             )
         if _has_multiple_records(wording_no_title, action.recordId):
-            return RetryFeedback({'recordId': 'Specify one single replacement recordId.'}, unlock=frozenset({'recordId'}))
+            return RetryFeedback({'recordId': 'Specify one single replacement recordId.'},
+                                 unlock=frozenset({'tool', 'recordId'}))
         final_record = action.recordId
     elif saved_record and _detect_unapplied_record_correction(wording_no_title, saved_record):
         return RetryFeedback(
@@ -936,13 +955,15 @@ def looks_like_record_revision(proposal: V2Proposal, message: str, base: Planned
         return True
     action = proposal.action
     assert isinstance(action, ObjectAction)
-    if action.target.mode == 'reference' and action.target.reference in ('previous', 'demonstrative'):
+    if action.target.mode == 'reference' and action.target.reference == 'previous':
         return True
+    if proposal.unresolvedRequirements:
+        return False
     wording = strip_examples(message)
     plain = QUOTED_NAME.sub(' ', wording)
-    if _REVISION_CUES.search(plain) or keeps_record_presentation(wording):
+    if _REVISION_CUES.search(plain) or keeps_record_presentation(wording) or _KEEPS_SAME_EXPERIMENT.search(plain):
         return True
-    # Supplies only a new recordId without a new experiment, or only a new experiment without a recordId.
+    # Supplies only a new recordId or display change while targeting the same explicit experiment without stating a new one.
     base_action = base.plan.action
     if isinstance(base_action, ObjectAction) and action.target == base_action.target:
         positives, _, _ = _experiment_id_mentions(wording, allow_bare=False)
@@ -996,7 +1017,7 @@ def check_record_revision(proposal: V2Proposal, message: str, base: PlannedQuery
     wording_no_title = _mask_spans(wording, title_spans)
 
     if extra := _unsupported_record_extras(wording_no_title):
-        return RetryFeedback({'capacity': extra})
+        return RetryFeedback({'capacity': extra}, unlock=frozenset({'tool'}))
 
     positives, other_types, has_uncertain = _experiment_id_mentions(wording_no_title, allow_bare=False)
     scope = explicit_context_scope(wording_no_title)
@@ -1045,7 +1066,10 @@ def check_record_revision(proposal: V2Proposal, message: str, base: PlannedQuery
                 unlock=frozenset({'target'}),
             )
         if other_types and not positives:
-            return RetryFeedback({'target': 'record_measurements requires an experiment target, not another entity type.'})
+            return RetryFeedback(
+                {'target': 'record_measurements requires an experiment target, not another entity type.'},
+                unlock=frozenset({'target', 'tool'}),
+            )
         # Genuine bare-pronoun ambiguity when page and previous are different experiments.
         if (page and previous and page['type'] == 'experiment' and previous['type'] == 'experiment'
                 and page['id'] != previous['id'] and scope is None and not positives
@@ -1092,7 +1116,10 @@ def check_record_revision(proposal: V2Proposal, message: str, base: PlannedQuery
     # Same experiment revision (e.g. changing recordId after empty/success result, or editing display columns).
     if action.recordId and action.recordId != base_action.recordId:
         if _is_unconfirmed_question(wording_no_title) or _message_is_uncertain(wording_no_title):
-            return RetryFeedback({'recordId': 'Do not execute an uncertain or questioning record replacement.'})
+            return RetryFeedback(
+                {'recordId': 'Do not execute an uncertain or questioning record replacement.'},
+                unlock=frozenset({'tool', 'recordId'}),
+            )
         if not _verify_record_id(wording_no_title, action.recordId):
             return RetryFeedback(
                 {'recordId': 'Ground the replacement recordId verbatim in the current turn, ignoring examples and wrong IDs.'},

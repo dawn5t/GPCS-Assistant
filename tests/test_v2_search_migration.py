@@ -702,3 +702,497 @@ def test_write_intent_on_search_returns_readonly_unsupported():
     assert ans['status'] == 'unsupported'
     assert queries == []
 
+
+def test_local_clause_bound_side_rejects_wrong_bound_mutation_when_other_bound_unchanged():
+    t1 = '查找 BackgroundMedian >= 40 且 <= 45 的实验。'
+    t2 = '下界改成含 42，上界照旧。'
+    p1 = {
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [
+                {'field': 'BackgroundMedian', 'op': 'gte', 'value': 40, 'scope': 'record'},
+                {'field': 'BackgroundMedian', 'op': 'lte', 'value': 45, 'scope': 'record'},
+            ],
+        },
+    }
+    p2_bad = {
+        'continuation': 'revision',
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [
+                {'field': 'BackgroundMedian', 'op': 'gte', 'value': 40, 'scope': 'record'},
+                {'field': 'BackgroundMedian', 'op': 'lte', 'value': 42, 'scope': 'record'},
+            ],
+        },
+    }
+    p2_good = {
+        'continuation': 'revision',
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [
+                {'field': 'BackgroundMedian', 'op': 'gte', 'value': 42, 'scope': 'record'},
+                {'field': 'BackgroundMedian', 'op': 'lte', 'value': 45, 'scope': 'record'},
+            ],
+        },
+    }
+    handler, queries = search_upstream()
+    client, calls = v2_client({t1: p1, t2: [p2_bad, p2_good]}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'side-1', t1)
+        assert r1['status'] == 'empty'
+        r2 = ask(client, 'side-2', t2, r1)
+    assert r2['status'] == 'empty'
+    assert len(calls) == 3
+    assert [[(c['op'], c['value']) for c in q['conditions']] for q in queries] == [
+        [('gte', 40), ('lte', 45)],
+        [('gte', 42), ('lte', 45)],
+    ]
+
+
+def test_revision_anti_omission_rejects_dropped_added_condition():
+    t1 = '查找培养基为 LB 的实验。'
+    t2 = '把培养基改成 M9，再加上 Temperature >= 30 C 且 Time <= 5 h。'
+    p1 = {'action': {'tool': 'experiment_search', 'conditions': [{'field': 'Medium', 'op': 'eq', 'value': 'LB'}]}}
+    p2_dropped = {
+        'continuation': 'revision',
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [
+                {'field': 'Medium', 'op': 'eq', 'value': 'M9'},
+                {'field': 'Temperature', 'op': 'gte', 'value': 30, 'unit': 'C'},
+            ],
+        },
+    }
+    p2_full = {
+        'continuation': 'revision',
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [
+                {'field': 'Medium', 'op': 'eq', 'value': 'M9'},
+                {'field': 'Temperature', 'op': 'gte', 'value': 30, 'unit': 'C'},
+                {'field': 'Time', 'op': 'lte', 'value': 5, 'unit': 'h'},
+            ],
+        },
+    }
+    handler, queries = search_upstream()
+    client, calls = v2_client({t1: p1, t2: [p2_dropped, p2_full]}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'rev-omit-1', t1)
+        r2 = ask(client, 'rev-omit-2', t2, r1)
+    assert r2['status'] == 'empty'
+    assert len(calls) == 3
+    assert len(queries[-1]['conditions']) == 3
+
+
+@pytest.mark.parametrize('proposal_hosts', [
+    [{'value': 'Pichia pastoris', 'match': 'exact'}],
+    [{'value': 'Saccharomyces cerevisiae', 'match': 'exact'}, {'value': 'Pichia pastoris', 'match': 'exact'}],
+])
+def test_multi_host_single_replacement_preserves_other_host(proposal_hosts):
+    t1 = '查找宿主为酿酒酵母或大肠杆菌且培养基为 LB 的实验。'
+    t2 = '把宿主从大肠杆菌换成 Pichia pastoris。'
+    p1 = {
+        'action': {
+            'tool': 'experiment_search',
+            'hosts': [
+                {'value': 'Saccharomyces cerevisiae', 'match': 'exact'},
+                {'value': 'Escherichia coli', 'match': 'exact'},
+            ],
+            'conditions': [{'field': 'Medium', 'op': 'eq', 'value': 'LB'}],
+        },
+    }
+    p2 = {
+        'continuation': 'revision',
+        'action': {'tool': 'experiment_search', 'hosts': proposal_hosts},
+    }
+    handler, queries = search_upstream()
+    client, _ = v2_client({t1: p1, t2: p2}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'mhost-1', t1)
+        assert r1['status'] == 'empty'
+        r2 = ask(client, 'mhost-2', t2, r1)
+        assert r2['status'] == 'empty'
+    assert queries[-1]['hosts'] == ['Saccharomyces cerevisiae', 'Pichia pastoris']
+    assert [(c['field'], c['value']) for c in queries[-1]['conditions']] == [('Medium', 'LB')]
+
+
+def test_quoted_custom_field_name_passes_positive_field_grounding():
+    q = '查找条件字段 "UnregisteredFieldForRetest" 等于 "abc" 的实验。'
+    p = {
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [{'field': 'UnregisteredFieldForRetest', 'op': 'eq', 'value': 'abc'}],
+        },
+    }
+    handler, queries = search_upstream()
+    client, _ = v2_client({q: p}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = ask(client, 'qfield-1', q)
+    assert ans['status'] == 'empty'
+    assert queries == [{'hosts': [], 'conditions': [
+        {'field': 'UnregisteredFieldForRetest', 'op': 'eq', 'value': 'abc', 'scope': 'record', 'unit': None},
+    ]}]
+
+
+def test_after_table_sources_phrase_does_not_inflate_condition_count():
+    q = 'Find experiments with BackgroundMedian >= 40 and <= 45; put sources below the table.'
+    p = {
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [
+                {'field': 'BackgroundMedian', 'op': 'gte', 'value': 40, 'scope': 'record'},
+                {'field': 'BackgroundMedian', 'op': 'lte', 'value': 45, 'scope': 'record'},
+            ],
+        },
+        'presentation': {'sourcePlacement': 'afterTable'},
+    }
+    handler, queries = search_upstream()
+    client, _ = v2_client({q: p}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = ask(client, 'after-tbl-1', q, locale='en')
+    assert ans['status'] == 'empty'
+    assert ans['display']['sourcePlacement'] == 'afterTable'
+    assert len(queries) == 1 and len(queries[0]['conditions']) == 2
+
+
+def test_comma_separated_chained_bound_rejects_omission_and_executes_both():
+    q = '筛选同一条记录中 BackgroundMedian >= 40，小于等于 45 的实验。'
+    p_dropped = {
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [{'field': 'BackgroundMedian', 'op': 'gte', 'value': 40, 'scope': 'record'}],
+        },
+    }
+    p_both = {
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [
+                {'field': 'BackgroundMedian', 'op': 'gte', 'value': 40, 'scope': 'record'},
+                {'field': 'BackgroundMedian', 'op': 'lte', 'value': 45, 'scope': 'record'},
+            ],
+        },
+    }
+    handler, queries = search_upstream()
+    client, calls = v2_client({q: [p_dropped, p_both]}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = ask(client, 'comma-chain-1', q)
+    assert ans['status'] == 'empty'
+    assert len(calls) == 2
+    assert [(c['op'], c['value']) for c in queries[0]['conditions']] == [('gte', 40), ('lte', 45)]
+
+
+def test_attached_units_and_scientific_notation_values_are_grounded():
+    q = '查找温度 >= 30C 且时间 <= 1.5e2min 的实验。'
+    p = {
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [
+                {'field': 'Temperature', 'op': 'gte', 'value': 30, 'unit': 'C'},
+                {'field': 'Time', 'op': 'lte', 'value': 150.0, 'unit': 'min'},
+            ],
+        },
+    }
+    handler, queries = search_upstream()
+    client, _ = v2_client({q: p}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = ask(client, 'sci-unit-1', q)
+    assert ans['status'] == 'empty'
+    assert [(c['field'], c['value'], c['unit']) for c in queries[0]['conditions']] == [
+        ('Temperature', 30, 'C'),
+        ('Time', 150.0, 'min'),
+    ]
+
+
+def test_unquoted_short_value_alongside_quoted_literal_containing_same_substring():
+    q = '查找培养基等于 "SC-Eth/Glu 0.2%_16h" 且 BiologicalReplicate = 2 的实验。'
+    p = {
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [
+                {'field': 'Medium', 'op': 'eq', 'value': 'SC-Eth/Glu 0.2%_16h'},
+                {'field': 'BiologicalReplicate', 'op': 'eq', 'value': '2'},
+            ],
+        },
+    }
+    handler, queries = search_upstream()
+    client, _ = v2_client({q: p}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = ask(client, 'substr-val-1', q)
+    assert ans['status'] == 'empty'
+    assert [(c['field'], c['value']) for c in queries[0]['conditions']] == [
+        ('Medium', 'SC-Eth/Glu 0.2%_16h'),
+        ('BiologicalReplicate', '2'),
+    ]
+
+
+@pytest.mark.parametrize('q,locale', [
+    ('请查找宿主为酿酒酵母或大肠杆菌且温度 >= 30 C 的实验。', 'zh'),
+    ('Find experiments with host S. cerevisiae or E. coli and Temperature >= 30 C.', 'en'),
+])
+def test_unpunctuated_host_union_or_followed_by_condition_executes(q, locale):
+    p = {
+        'action': {
+            'tool': 'experiment_search',
+            'hosts': [
+                {'value': 'Saccharomyces cerevisiae', 'match': 'exact'},
+                {'value': 'Escherichia coli', 'match': 'exact'},
+            ],
+            'conditions': [{'field': 'Temperature', 'op': 'gte', 'value': 30, 'unit': 'C'}],
+        },
+    }
+    handler, queries = search_upstream()
+    client, _ = v2_client({q: p}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = ask(client, 'host-and-cond', q, locale=locale)
+    assert ans['status'] == 'empty'
+    assert queries[0]['hosts'] == ['Saccharomyces cerevisiae', 'Escherichia coli']
+    assert [(c['field'], c['value'], c['unit']) for c in queries[0]['conditions']] == [('Temperature', 30, 'C')]
+
+
+def test_dual_missing_units_fills_sequentially_before_executing():
+    t1 = '查找温度 > 30 且时间 > 5 的实验。'
+    t2 = '温度用 C'
+    t3 = '时间用 h'
+    p1 = {
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [
+                {'field': 'Temperature', 'op': 'gt', 'value': 30},
+                {'field': 'Time', 'op': 'gt', 'value': 5},
+            ],
+        },
+    }
+    p2 = {
+        'continuation': 'clarification',
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [
+                {'field': 'Temperature', 'op': 'gt', 'value': 30, 'unit': 'C'},
+                {'field': 'Time', 'op': 'gt', 'value': 5},
+            ],
+        },
+    }
+    p3 = {
+        'continuation': 'clarification',
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [
+                {'field': 'Temperature', 'op': 'gt', 'value': 30, 'unit': 'C'},
+                {'field': 'Time', 'op': 'gt', 'value': 5, 'unit': 'h'},
+            ],
+        },
+    }
+    handler, queries = search_upstream()
+    client, _ = v2_client({t1: p1, t2: p2, t3: p3}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'dual-u-1', t1)
+        assert r1['status'] == 'clarification' and queries == []
+        r2 = ask(client, 'dual-u-2', t2, r1)
+        assert r2['status'] == 'clarification' and queries == []
+        r3 = ask(client, 'dual-u-3', t3, r2)
+    assert r3['status'] == 'empty'
+    assert [(c['field'], c['value'], c['unit']) for c in queries[0]['conditions']] == [
+        ('Temperature', 30, 'C'),
+        ('Time', 5, 'h'),
+    ]
+
+
+def test_condition_options_rejects_negated_or_undecided_reply_without_executing():
+    t1 = '查找培养基为 YPD 或 SC 的实验。'
+    t2 = '不是 YPD，我还没决定'
+    t3 = '那就查 SC'
+    p1 = {
+        'action': {
+            'tool': 'experiment_search',
+            'combination': 'or',
+            'conditions': [
+                {'field': 'Medium', 'op': 'eq', 'value': 'YPD'},
+                {'field': 'Medium', 'op': 'eq', 'value': 'SC'},
+            ],
+        },
+    }
+    p2 = {'continuation': 'clarification', 'action': {'tool': 'experiment_search', 'conditions': [{'field': 'Medium', 'op': 'eq', 'value': 'YPD'}]}}
+    p3 = {'continuation': 'clarification', 'action': {'tool': 'experiment_search', 'conditions': [{'field': 'Medium', 'op': 'eq', 'value': 'SC'}]}}
+    handler, queries = search_upstream()
+    client, _ = v2_client({t1: p1, t2: p2, t3: p3}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'opt-neg-1', t1)
+        assert r1['status'] == 'unsupported' and '1. YPD' in r1['summary'] and '2. SC' in r1['summary'] and queries == []
+        r2 = ask(client, 'opt-neg-2', t2, r1)
+        assert r2['status'] == 'unsupported' and queries == []
+        r3 = ask(client, 'opt-neg-3', t3, r2)
+    assert r3['status'] == 'empty'
+    assert [(c['field'], c['value']) for c in queries[0]['conditions']] == [('Medium', 'SC')]
+
+
+def test_same_field_or_with_common_filter_preserves_common_filter_and_rejects_cross_field_or():
+    t1 = '找宿主为大肠杆菌、温度大于 30 C 且培养基为 LB 或 M9 的实验。'
+    t2 = '选 M9'
+    p1 = {
+        'action': {
+            'tool': 'experiment_search',
+            'combination': 'or',
+            'hosts': [{'value': 'Escherichia coli', 'match': 'exact'}],
+            'conditions': [
+                {'field': 'Temperature', 'op': 'gt', 'value': 30, 'unit': 'C'},
+                {'field': 'Medium', 'op': 'eq', 'value': 'LB'},
+                {'field': 'Medium', 'op': 'eq', 'value': 'M9'},
+            ],
+        },
+    }
+    p2 = {
+        'continuation': 'clarification',
+        'action': {
+            'tool': 'experiment_search',
+            'hosts': [{'value': 'Escherichia coli', 'match': 'exact'}],
+            'conditions': [
+                {'field': 'Temperature', 'op': 'gt', 'value': 30, 'unit': 'C'},
+                {'field': 'Medium', 'op': 'eq', 'value': 'M9'},
+            ],
+        },
+    }
+    q_cross = '找温度大于 30 C 或培养基为 LB 或 M9 的实验。'
+    p_cross = {
+        'action': {
+            'tool': 'experiment_search',
+            'combination': 'or',
+            'conditions': [
+                {'field': 'Temperature', 'op': 'gt', 'value': 30, 'unit': 'C'},
+                {'field': 'Medium', 'op': 'eq', 'value': 'LB'},
+                {'field': 'Medium', 'op': 'eq', 'value': 'M9'},
+            ],
+        },
+    }
+    handler, queries = search_upstream()
+    client, _ = v2_client({t1: p1, t2: p2, q_cross: p_cross}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'or-common-1', t1)
+        assert r1['status'] == 'unsupported' and '1. LB' in r1['summary'] and '2. M9' in r1['summary'] and queries == []
+        r2 = ask(client, 'or-common-2', t2, r1)
+        assert r2['status'] == 'empty'
+        r_cross = ask(client, 'or-cross-1', q_cross)
+        assert r_cross['status'] == 'unsupported' and '1. LB' not in r_cross['summary']
+    assert len(queries) == 1
+    assert queries[0]['hosts'] == ['Escherichia coli']
+    assert [(c['field'], c['op'], c['value'], c['unit']) for c in queries[0]['conditions']] == [
+        ('Temperature', 'gt', 30, 'C'),
+        ('Medium', 'eq', 'M9', None),
+    ]
+
+
+def test_revision_exclusive_bound_wording_does_not_trigger_contains_mismatch():
+    t1 = '查找 BackgroundMedian >= 40 且 <= 45 的实验。'
+    t2 = '下界改成不包含 42。'
+    p1 = {
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [
+                {'field': 'BackgroundMedian', 'op': 'gte', 'value': 40, 'scope': 'record'},
+                {'field': 'BackgroundMedian', 'op': 'lte', 'value': 45, 'scope': 'record'},
+            ],
+        },
+    }
+    p2 = {
+        'continuation': 'revision',
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [
+                {'field': 'BackgroundMedian', 'op': 'gt', 'value': 42, 'scope': 'record'},
+                {'field': 'BackgroundMedian', 'op': 'lte', 'value': 45, 'scope': 'record'},
+            ],
+        },
+    }
+    handler, queries = search_upstream()
+    client, _ = v2_client({t1: p1, t2: p2}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'excl-1', t1)
+        r2 = ask(client, 'excl-2', t2, r1)
+    assert r2['status'] == 'empty'
+    assert [(c['op'], c['value']) for c in queries[-1]['conditions']] == [('gt', 42), ('lte', 45)]
+
+
+def test_unit_only_revision_without_repeating_value_executes():
+    t1 = '查找温度 > 30 C 的实验。'
+    t2 = '单位改成 F。'
+    p1 = {'action': {'tool': 'experiment_search', 'conditions': [{'field': 'Temperature', 'op': 'gt', 'value': 30, 'unit': 'C'}]}}
+    p2 = {
+        'continuation': 'revision',
+        'action': {'tool': 'experiment_search', 'conditions': [{'field': 'Temperature', 'op': 'gt', 'value': 30, 'unit': 'F'}]},
+    }
+    handler, queries = search_upstream()
+    client, _ = v2_client({t1: p1, t2: p2}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'uonly-1', t1)
+        r2 = ask(client, 'uonly-2', t2, r1)
+    assert r2['status'] == 'empty'
+    assert [(c['field'], c['op'], c['value'], c['unit']) for c in queries[-1]['conditions']] == [
+        ('Temperature', 'gt', 30, 'F'),
+    ]
+
+
+def test_delta_simultaneous_remove_and_update_preserves_untouched_third_condition():
+    t1 = '查找培养基为 LB、温度 >= 30 C 且时间 <= 5 h 的实验。'
+    t2 = '去掉培养基，把温度下限改成 37 C。'
+    p1 = {
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [
+                {'field': 'Medium', 'op': 'eq', 'value': 'LB'},
+                {'field': 'Temperature', 'op': 'gte', 'value': 30, 'unit': 'C'},
+                {'field': 'Time', 'op': 'lte', 'value': 5, 'unit': 'h'},
+            ],
+        },
+    }
+    p2 = {
+        'continuation': 'revision',
+        'action': {
+            'tool': 'experiment_search',
+            'removeConditions': ['Medium'],
+            'conditions': [{'field': 'Temperature', 'op': 'gte', 'value': 37, 'unit': 'C'}],
+        },
+    }
+    handler, queries = search_upstream()
+    client, _ = v2_client({t1: p1, t2: p2}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'delta3-1', t1)
+        r2 = ask(client, 'delta3-2', t2, r1)
+    assert r2['status'] == 'empty'
+    assert [(c['field'], c['op'], c['value'], c['unit']) for c in queries[-1]['conditions']] == [
+        ('Temperature', 'gte', 37, 'C'),
+        ('Time', 'lte', 5, 'h'),
+    ]
+
+
+def test_suffix_bound_or_higher_executes_without_false_or_rejection():
+    q = 'Find experiments with BackgroundMedian 40 or higher.'
+    p = {
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [{'field': 'BackgroundMedian', 'op': 'gte', 'value': 40, 'scope': 'record'}],
+        },
+    }
+    handler, queries = search_upstream()
+    client, _ = v2_client({q: p}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = ask(client, 'suffix-1', q, locale='en')
+    assert ans['status'] == 'empty'
+    assert [(c['field'], c['op'], c['value']) for c in queries[0]['conditions']] == [
+        ('BackgroundMedian', 'gte', 40),
+    ]
+

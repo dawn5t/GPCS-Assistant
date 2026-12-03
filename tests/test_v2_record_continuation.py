@@ -757,3 +757,207 @@ def test_duplicate_part_selection_then_switch_to_experiment_method_zero_regressi
     assert r3['experimentMethod']['registrationState'] == 'verified'
     assert len(calls) == 3
 
+
+@pytest.mark.parametrize('uncertain_reply', [
+    '我还不确定，先查实验 386',
+    '我不太确定，实验 386',
+    '我还不确定，实验 386',
+])
+@pytest.mark.parametrize('model_abstains', [False, True])
+def test_uncertain_reply_with_negated_confirm_blocks_lookup_and_accepts_model_abstention(uncertain_reply, model_abstains):
+    t1 = '查记录 1_5 的值和来源。'
+    p1 = {
+        'action': {'tool': 'record_measurements', 'target': {'mode': 'reference', 'reference': 'demonstrative', 'type': 'experiment'}, 'recordId': '1_5'},
+        'presentation': {'columns': ['value', 'source']},
+    }
+    p2 = (
+        {'action': {'tool': 'clarification', 'missingSlot': 'target', 'missingTarget': 'experiment'}}
+        if model_abstains
+        else {'continuation': 'clarification', 'action': {'tool': 'record_measurements', 'target': {'mode': 'id', 'type': 'experiment', 'id': '386'}, 'recordId': '1_5'}}
+    )
+    handler, reads = record_upstream({386: {'name': 'Exp 386', 'records': [{'ID': '1_5', 'name': 'X', 'value': 1, 'unit': ''}]}})
+    client, calls = v2_client({t1: p1, uncertain_reply: p2}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        reads.clear()
+        r1 = ask(client, 'neg-conf-1', t1)
+        assert r1['status'] == 'clarification' and reads == []
+        r2 = ask(client, 'neg-conf-2', uncertain_reply, r1)
+    assert r2['status'] == 'clarification'
+    assert reads == []
+    assert len(calls) == 2
+
+
+def test_uncertain_experiment_with_certain_record_correction_updates_pending_record():
+    t1 = '查记录 1_5 的值和来源。'
+    t2 = '所属实验我还不知道，但记录号写错了，正确的是 9_1。'
+    t3 = '查到了，所属实验是 386。'
+    p1 = {
+        'action': {'tool': 'record_measurements', 'target': {'mode': 'reference', 'reference': 'demonstrative', 'type': 'experiment'}, 'recordId': '1_5'},
+        'presentation': {'columns': ['value', 'source']},
+    }
+    p2 = {
+        'continuation': 'clarification',
+        'action': {'tool': 'record_measurements', 'target': {'mode': 'reference', 'reference': 'demonstrative', 'type': 'experiment'}, 'recordId': '9_1'},
+    }
+    p3 = {
+        'continuation': 'clarification',
+        'action': {'tool': 'record_measurements', 'target': {'mode': 'id', 'type': 'experiment', 'id': '386'}, 'recordId': '9_1'},
+    }
+    handler, reads = record_upstream({
+        386: {'name': 'Exp 386', 'records': [{'ID': '9_1', 'name': 'Updated', 'value': 22, 'unit': 'u'}]},
+    })
+    client, calls = v2_client({t1: p1, t2: p2, t3: p3}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        reads.clear()
+        r1 = ask(client, 'unc-corr-1', t1)
+        r2 = ask(client, 'unc-corr-2', t2, r1)
+        assert r2['status'] == 'clarification' and reads == []
+        r3 = ask(client, 'unc-corr-3', t3, r2)
+    assert r3['status'] == 'answer'
+    assert calls[-1]['pendingTask']['verified']['action']['recordId'] == '9_1'
+    assert [(f['recordId'], f['value']) for f in r3['facts']] == [('9_1', 22)]
+
+
+def test_new_experimentless_record_query_after_previous_lookup_does_not_inherit_experiment():
+    t1 = '查实验 386 记录 3_1 的值。'
+    t2 = '请查一下记录 4_2 的原始值和单位。'
+    p1 = {
+        'action': {'tool': 'record_measurements', 'target': {'mode': 'id', 'type': 'experiment', 'id': '386'}, 'recordId': '3_1'},
+    }
+    p2 = {
+        'continuation': 'new',
+        'action': {'tool': 'record_measurements', 'target': {'mode': 'reference', 'reference': 'demonstrative', 'type': 'experiment'}, 'recordId': '4_2'},
+        'unresolvedRequirements': ['缺少所属实验'],
+    }
+    handler, reads = record_upstream({
+        386: {'name': 'Exp 386', 'records': [
+            {'ID': '3_1', 'name': 'A', 'value': 10, 'unit': 'u'},
+            {'ID': '4_2', 'name': 'B', 'value': 20, 'unit': 'u'},
+        ]},
+    })
+    client, _ = v2_client({t1: p1, t2: p2}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        reads.clear()
+        r1 = ask(client, 'noinh-1', t1)
+        assert r1['status'] == 'answer'
+        reads.clear()
+        r2 = ask(client, 'noinh-2', t2, r1)
+    assert r2['status'] == 'clarification'
+    assert reads == []
+
+
+def test_bare_non_experiment_reply_keeps_pending_record_clarification():
+    t1 = '查记录 1_5 的值和来源。'
+    t2 = '元件 874'
+    t3 = '实验 386'
+    p1 = {
+        'action': {'tool': 'record_measurements', 'target': {'mode': 'reference', 'reference': 'demonstrative', 'type': 'experiment'}, 'recordId': '1_5'},
+        'presentation': {'columns': ['value', 'source']},
+    }
+    p2 = {
+        'continuation': 'new',
+        'action': {'tool': 'part_experiments', 'target': {'mode': 'id', 'type': 'part', 'id': '874'},
+                   'relationshipKinds': ['direct-records', 'context-records']},
+    }
+    p3 = {
+        'continuation': 'clarification',
+        'action': {'tool': 'record_measurements', 'target': {'mode': 'id', 'type': 'experiment', 'id': '386'}, 'recordId': '1_5'},
+    }
+    handler, reads = record_upstream({
+        386: {'name': 'Exp 386', 'records': [{'ID': '1_5', 'name': 'Kept', 'value': 7, 'unit': ''}]},
+    })
+    client, _ = v2_client({t1: p1, t2: p2, t3: p3}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        reads.clear()
+        r1 = ask(client, 'bare-part-1', t1)
+        r2 = ask(client, 'bare-part-2', t2, r1)
+        assert r2['status'] == 'clarification' and reads == []
+        r3 = ask(client, 'bare-part-3', t3, r2)
+    assert r3['status'] == 'answer'
+    assert reads == ['/api/experiment/detail/386']
+
+
+def test_topic_switch_from_pending_record_to_fresh_search_clears_earlier_search_context():
+    t1 = '查找培养基为 LB 的实验。'
+    t2 = '查记录 1_5 的值和来源。'
+    t3 = '算了，换成查宿主为大肠杆菌的实验。'
+    p1 = {
+        'action': {'tool': 'experiment_search', 'conditions': [{'field': 'Medium', 'op': 'eq', 'value': 'LB'}]},
+    }
+    p2 = {
+        'action': {'tool': 'record_measurements', 'target': {'mode': 'reference', 'reference': 'demonstrative', 'type': 'experiment'}, 'recordId': '1_5'},
+    }
+    p3 = {
+        'continuation': 'new',
+        'action': {'tool': 'experiment_search', 'hosts': [{'value': 'Escherichia coli', 'match': 'exact'}]},
+    }
+    search_bodies: list[dict] = []
+
+    def handler(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        if request.url.path == '/api/experiment/search':
+            conds = [json.loads(c) for c in request.url.params.get_list('condition')]
+            search_bodies.append({
+                'hosts': request.url.params.get_list('host'),
+                'conditions': conds,
+            })
+            return httpx.Response(200, json={
+                'generation': 'g1', 'total': 0, 'items': [], 'hasMore': False, 'nextCursor': None,
+                'conditionFieldChecks': [{'field': c['field'], 'state': 'present'} for c in conds],
+            })
+        raise AssertionError(request.url.path)
+
+    client, _ = v2_client({t1: p1, t2: p2, t3: p3}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'sw-search-1', t1)
+        assert r1['status'] == 'empty'
+        r2 = ask(client, 'sw-search-2', t2, r1)
+        assert r2['status'] == 'clarification'
+        r3 = ask(client, 'sw-search-3', t3, r2)
+    assert r3['status'] == 'empty'
+    assert search_bodies == [
+        {'hosts': [], 'conditions': [{'field': 'Medium', 'op': 'eq', 'value': 'LB', 'scope': 'record', 'unit': None}]},
+        {'hosts': ['Escherichia coli'], 'conditions': []},
+    ]
+
+
+def test_unlocked_tool_retry_to_dialogue_action_allows_default_presentation():
+    q = '仅当温度 > 30 C 时查实验 386 的记录 1_5 的值。'
+    p_call1 = {
+        'action': {'tool': 'record_measurements', 'target': {'mode': 'id', 'type': 'experiment', 'id': '386'}, 'recordId': '1_5'},
+        'presentation': {'columns': ['value']},
+    }
+    p_call2 = {
+        'action': {'tool': 'unsupported', 'reason': 'condition_combination'},
+    }
+    handler, reads = record_upstream({386: {'name': 'Exp 386', 'records': []}})
+    client, calls = v2_client({q: [p_call1, p_call2]}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        reads.clear()
+        ans = ask(client, 'unlock-dlg', q)
+    assert ans['status'] == 'unsupported'
+    assert reads == []
+    assert len(calls) == 2
+
+
+def test_context_budget_trims_overlong_pending_question_while_preserving_verified_ids():
+    request = {
+        'message': '实验 386',
+        'pendingTask': {
+            'question': ('请查询记录 "1_5"\n' * 220),
+            'missingSlot': 'target',
+            'verified': {'action': {'tool': 'record_measurements', 'recordId': 'LONG_RECORD_ID_888_SAFE'}},
+        },
+    }
+    _apply_context_budget(request, limit=MAX_CONTEXT_CHARS)
+    projected = {k: request[k] for k in ('recentTurns', 'pendingTask', 'activeTask', 'failedTask') if k in request}
+    assert len(json.dumps(projected, ensure_ascii=False, separators=(',', ':'))) <= MAX_CONTEXT_CHARS
+    assert request['pendingTask']['verified']['action']['recordId'] == 'LONG_RECORD_ID_888_SAFE'
+
