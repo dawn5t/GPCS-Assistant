@@ -618,3 +618,24 @@ def test_v2_ungrounded_after_table_is_normalized_to_default_on_search_and_part()
         r_aft = ask(client, 'sp-2', q_after)
     assert r_def['status'] == 'answer' and r_def['display']['sourcePlacement'] == 'default'
     assert r_aft['status'] == 'answer' and r_aft['display']['sourcePlacement'] == 'afterTable'
+
+    # Citations/sources underneath keep afterTable; numeric "below 30 C" does not trigger afterTable.
+    q_cite = 'For part 84, show directly measurement-linked experiments. Table: names only. Place the citations underneath.'
+    p_cite = {
+        'action': {'tool': 'part_experiments', 'target': {'mode': 'id', 'type': 'part', 'id': '84'},
+                   'relationshipKinds': ['direct-records']},
+        'scopeQuote': 'directly measurement-linked',
+        'presentation': {'format': 'table', 'columns': ['name'], 'sourcePlacement': 'afterTable'},
+    }
+    q_temp = 'Give sources for experiments with Temperature below 30 C.'
+    p_temp = {
+        'action': {'tool': 'experiment_search', 'conditions': [{'field': 'Temperature', 'op': 'lt', 'value': 30, 'unit': 'C', 'scope': 'record'}]},
+        'presentation': {'format': 'table', 'columns': ['experimentId', 'source'], 'sourcePlacement': 'afterTable'},
+    }
+    client2, _, _ = v2_client({q_cite: p_cite, q_temp: p_temp}, base_upstream(reads))
+    with client2:
+        client2.get('/assistant/capabilities')
+        r_cite = ask(client2, 'sp-3', q_cite, locale='en')
+        r_temp = ask(client2, 'sp-4', q_temp, locale='en')
+    assert r_cite['status'] == 'answer' and r_cite['display']['sourcePlacement'] == 'afterTable'
+    assert r_temp['status'] == 'answer' and r_temp['display']['sourcePlacement'] == 'default'

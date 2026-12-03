@@ -350,7 +350,7 @@ async def project_context(gpcs: GPCS, state: QueryState, message: str, verify_ac
                     verified_previous = SessionObject(type=current_kind, id=identity)
 
     pending_task = _project_pending_task(state.clarification, message)
-    if pending_task is None and choice is not None and choice.plan is not None:
+    if pending_task is None and candidates and choice is not None and choice.plan is not None:
         pending_task = {
             'kind': 'candidate_choice',
             'question': choice.question,
@@ -901,7 +901,7 @@ async def propose(model, message, payload, legacy_instruction: str = '', current
                 if outcome.plan.continuation == 'revision':
                     if outcome.plan.basis == 'failed' and active_failed_plan is not None:
                         prior_plan = active_failed_plan.plan
-                    elif active_last is not None:
+                    elif outcome.plan.basis != 'failed' and active_last is not None:
                         prior_plan = active_last.plan
                 elif outcome.plan.continuation == 'clarification' and active_pending is not None and active_pending.plan is not None:
                     prior_plan = active_pending.plan
