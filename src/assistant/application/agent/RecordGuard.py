@@ -596,6 +596,16 @@ def _only_missing_experiment_unresolved(unresolved: list[str]) -> bool:
 def _apply_presentation(merged: QueryPlan, proposal: V2Proposal, message: str,
                         previous: QueryPlan | None = None) -> None:
     prev_pres = previous.presentation if previous is not None else None
+    if prev_pres is None and merged.presentation.columns:
+        probe = merged.model_copy(deep=True)
+        probe.presentation.columns = []
+        record_projection(probe, message, previous=None)
+        if probe.presentation.columns:
+            explicit_cols = set(probe.presentation.columns)
+            merged.presentation.columns = [
+                col for col in merged.presentation.columns
+                if col not in ('recordId', 'experimentId') or col in explicit_cols
+            ]
     record_projection(merged, message, previous=prev_pres)
     if _AFTER_TABLE.search(message):
         merged.presentation.sourcePlacement = 'afterTable'

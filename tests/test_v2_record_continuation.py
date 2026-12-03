@@ -1124,3 +1124,46 @@ def test_multiturn_validation_retry_still_rejects_locked_continuation_change():
         assert r1['status'] == 'empty'
         expect_plan_unverified(client, 'mt-hijack-2', t2, conversationId=r1['conversationId'])
 
+
+def test_unrequested_record_id_column_is_trimmed_when_explicit_columns_exclude_it():
+    t1 = '请查记录号 1_5 的测量名、原值、单位和出处。'
+    t2 = '所属实验是 Exp-Alpha，其他列要求不变。'
+    p1 = {
+        'action': {'tool': 'record_measurements', 'target': {'mode': 'reference', 'reference': 'demonstrative', 'type': 'experiment'}, 'recordId': '1_5'},
+        'presentation': {'columns': ['recordId', 'measurementName', 'value', 'unit', 'source']},
+    }
+    p2 = {
+        'continuation': 'clarification',
+        'action': {'tool': 'record_measurements', 'target': {'mode': 'name', 'type': 'experiment', 'value': 'Exp-Alpha', 'match': 'exact'}, 'recordId': '1_5'},
+        'presentation': {'columns': ['recordId', 'measurementName', 'value', 'unit', 'source']},
+    }
+    handler, _ = record_upstream(
+        {56: {'name': 'Exp-Alpha', 'records': [{'ID': '1_5', 'name': 'FITC', 'value': 12.5, 'unit': ''}]}},
+        search_matches=[{'ID': 56, 'name': 'Exp-Alpha'}],
+    )
+    client, _ = v2_client({t1: p1, t2: p2}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'trim-col-1', t1)
+        assert r1['status'] == 'clarification'
+        r2 = ask(client, 'trim-col-2', t2, r1)
+    assert r2['status'] == 'answer'
+    assert r2['display']['columns'] == ['measurementName', 'value', 'unit', 'source']
+
+
+def test_explicitly_requested_record_id_column_is_preserved():
+    q = '查实验 56 记录号 1_5 的记录号、测量名、原值、单位和出处。'
+    p = {
+        'action': {'tool': 'record_measurements', 'target': {'mode': 'id', 'type': 'experiment', 'id': '56'}, 'recordId': '1_5'},
+        'presentation': {'columns': ['recordId', 'measurementName', 'value', 'unit', 'source']},
+    }
+    handler, _ = record_upstream(
+        {56: {'name': 'Exp-Alpha', 'records': [{'ID': '1_5', 'name': 'FITC', 'value': 12.5, 'unit': ''}]}},
+    )
+    client, _ = v2_client({q: p}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = ask(client, 'keep-col-1', q)
+    assert ans['status'] == 'answer'
+    assert ans['display']['columns'] == ['recordId', 'measurementName', 'value', 'unit', 'source']
+
