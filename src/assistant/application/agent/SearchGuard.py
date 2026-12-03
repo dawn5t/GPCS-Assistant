@@ -1299,6 +1299,166 @@ def check_search_clarification(proposal: V2Proposal, message: str, pending: Pend
     return ClarifyTask(pending.question, pending.missing, plan=pending.plan, keep_pending=True)
 
 
+_SUBSET_SELECT_CUE = re.compile(
+    r'前\s*[一二两三123]|第\s*[一二三123]|保留|只(?:查|保留|用)|先(?:查|用)|去掉|删掉|'
+    r'\b(?:first|second|third|keep|only|drop|remove|start\s+with)\b',
+    re.I,
+)
+
+
+def _ambiguous_condition_value(original: str, reply: str) -> bool:
+    if not re.fullmatch(r'(?:就|用|just\s+)?\s*[\w.+-]+\s*[。.!?]?', reply.strip(), re.I):
+        return False
+    vocabulary = {name: name for name in ('Condition', *_CANONICAL_KNOWN_FIELDS.values(), *_EXTRA_FIELD_ALIASES.values())}
+    vocabulary.update(_EXTRA_FIELD_ALIASES)
+
+    def mentioned(text: str) -> set[str]:
+        return {
+            field.casefold() for label, field in vocabulary.items()
+            if re.search(r'(?<![A-Za-z0-9_.-])' + re.escape(label) + r'(?![A-Za-z0-9_.-])', text, re.I)
+        }
+
+    return len(mentioned(without_format_examples(original))) > 1 and not mentioned(reply)
+
+
+def check_unplanned_condition_reply(
+    proposal: V2Proposal,
+    message: str,
+    pending: PendingSearchState,
+) -> GuardOutcome:
+    """Validate a SearchAction continuation after a planless missing='condition' prompt (e.g. OR / >3 / required)."""
+    cur_wording = strip_examples(message)
+    orig_wording = strip_examples(pending.question)
+    combined_question = pending.question + '\n' + message
+    semantic = QUOTED_NAME.sub(' ', cur_wording)
+
+    if WRITE_INTENT.search(semantic):
+        return DialogueReply(DialogueAction(tool='unsupported', reason='readonly'), message)
+    if _NEW_TOPIC_SIGNAL.search(semantic):
+        return SwitchToNew()
+    if _CANNOT_SUPPLY.search(semantic) or _OPTION_UNDECIDED.search(semantic):
+        return ClarifyTask(pending.question, 'condition', keep_pending=True)
+    if _ambiguous_condition_value(pending.question, message):
+        return DialogueReply(
+            DialogueAction(tool='clarification', missingSlot='condition', reason='condition_field_ambiguous'),
+            combined_question,
+        )
+    if not search_read(proposal):
+        return SwitchToNew()
+
+    action = proposal.action
+    assert isinstance(action, SearchAction)
+    if not action.sameRecord or _CROSS_RECORD.search(semantic):
+        return DialogueReply(DialogueAction(tool='unsupported', reason='condition_combination'), message)
+    if action.resultKind != 'experiments':
+        return RetryFeedback(
+            {'resultKind': 'experiment_search returns experiments; set resultKind to experiments.'},
+            unlock=frozenset({'resultKind'}),
+        )
+
+    or_kind = _detect_explicit_or_kind(proposal, cur_wording)
+    if or_kind == 'unsupported':
+        return DialogueReply(DialogueAction(tool='unsupported', reason='condition_combination'), message)
+    if or_kind == 'same_field_choice':
+        return DialogueReply(DialogueAction(tool='unsupported', reason='condition_combination'), message)
+
+    if len(action.conditions) > MAX_SEARCH_CONDITIONS:
+        return DialogueReply(DialogueAction(tool='clarification', missingSlot='condition', reason='conditions_limit'), message)
+
+    # Ground each host against current reply first, falling back to original pending question.
+    final_hosts: list[Host] = []
+    used_current = False
+    for host in action.hosts:
+        h_cur, err_cur = _normalize_host_list([host], cur_wording)
+        if not err_cur and h_cur:
+            final_hosts.extend(h_cur)
+            used_current = True
+            continue
+        h_orig, err_orig = _normalize_host_list([host], orig_wording)
+        if not err_orig and h_orig:
+            final_hosts.extend(h_orig)
+            continue
+        return RetryFeedback(
+            {'hosts': err_cur or 'Each host filter must be grounded in this reply or the pending question.'},
+            unlock=frozenset({'hosts'}),
+        )
+
+    final_conds: list[Condition] = []
+    final_fields: list[str] = []
+    missing_unit_any = False
+    for cond in action.conditions:
+        norm_c, req_f, err = _ground_condition(cond, cur_wording, require_field=True, allow_missing_unit=True)
+        if err == 'UNSUPPORTED_NEGATION':
+            return DialogueReply(DialogueAction(tool='unsupported', reason='condition_combination'), message)
+        if norm_c is not None and err in (None, 'MISSING_UNIT'):
+            used_current = True
+            if err == 'MISSING_UNIT':
+                missing_unit_any = True
+            final_conds.append(norm_c)
+            final_fields.append(req_f or norm_c.field)
+            continue
+
+        if len(action.conditions) == 1 and _field_appears_positively(cond.field, orig_wording):
+            norm_short, req_short, err_short = _ground_condition(
+                cond, cur_wording, require_field=False, allow_missing_unit=True,
+            )
+            if err_short == 'UNSUPPORTED_NEGATION':
+                return DialogueReply(DialogueAction(tool='unsupported', reason='condition_combination'), message)
+            if norm_short is not None and err_short in (None, 'MISSING_UNIT'):
+                used_current = True
+                if err_short == 'MISSING_UNIT':
+                    missing_unit_any = True
+                final_conds.append(norm_short)
+                final_fields.append(req_short or norm_short.field)
+                continue
+
+        norm_orig, req_orig, err_orig = _ground_condition(
+            cond, orig_wording, require_field=True, allow_missing_unit=True,
+        )
+        if norm_orig is not None and err_orig in (None, 'MISSING_UNIT'):
+            if err_orig == 'MISSING_UNIT':
+                missing_unit_any = True
+            final_conds.append(norm_orig)
+            final_fields.append(req_orig or norm_orig.field)
+            continue
+
+        return RetryFeedback(
+            {'conditions': err or 'Each condition must be grounded in the reply or retained from the pending question.'},
+            unlock=frozenset({'conditions'}),
+        )
+
+    if not final_hosts and not final_conds:
+        return DialogueReply(DialogueAction(tool='clarification', missingSlot='condition', reason='condition_required'), message)
+    if not used_current and not _SUBSET_SELECT_CUE.search(semantic):
+        return ClarifyTask(pending.question, 'condition', keep_pending=True)
+
+    merged = proposal.query_plan()
+    merged.continuation = 'clarification'
+    merged.basis = None
+    merged.unresolvedRequirements = []
+    merged.action.hosts = final_hosts
+    merged.action.conditions = final_conds
+    merged.action.removeConditions = []
+    merged.action.combination = 'and'
+    merged.action.sameRecord = True
+    merged.action.resultKind = 'experiments'
+    if (requests_complete(orig_wording) or _COMPLETE_SEARCH.search(orig_wording)
+            or requests_complete(cur_wording) or _COMPLETE_SEARCH.search(cur_wording)):
+        merged.action.resultRange = 'all'
+    if (_requests_methods(orig_wording) or _requests_methods(cur_wording)) and not _METHOD_NEGATION.search(semantic):
+        merged.action.includeMethods = True
+    normalize_hosts(merged, combined_question)
+    _apply_search_presentation(merged, proposal, combined_question)
+
+    if missing_unit_any or any(
+        c.field.casefold() in ('temperature', 'time')
+        and isinstance(c.value, (int, float)) and not isinstance(c.value, bool) and not c.unit
+        for c in final_conds
+    ):
+        return ClarifyTask(combined_question, 'unit', plan=merged)
+    return ExecutePlan(merged, combined_question, requested_fields=tuple(final_fields))
+
+
 def looks_like_search_revision(proposal: V2Proposal, message: str, base: PlannedQuery) -> bool:
     if not search_read(proposal):
         return False

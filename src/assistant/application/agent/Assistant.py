@@ -15,9 +15,7 @@ from assistant.application.conversation.Conversation import PendingChoice, Pendi
 from assistant.infrastructure.GPCSClient import CatalogMatch, GPCS
 from assistant.infrastructure.ModelClient import Model
 from assistant.application.agent.Planning import name_selection, plan
-from assistant.application.agent.AgentLoop import (
-    explicit_part_request, is_migrated_action, is_migrated_clarification, is_part_action, project_context,
-)
+from assistant.application.agent.AgentLoop import is_part_action, project_context
 from assistant.application.conversation.Conversation import AssociationTurn
 from assistant.application.agent.RecordResume import retain_record_correction
 from assistant.application.agent.RecordProjection import RECORD_COLUMNS
@@ -251,22 +249,8 @@ class Assistant:
             if dialogue:
                 result.update(status='answer',summary=text(options.language,dialogue)[:self.config.chat_reply_chars])
                 return result
-            last_action = session.last_query.plan.action if session.last_query else None
-            has_unmigrated_last = last_action is not None and not is_migrated_action(last_action)
-            migrated_failed = (
-                session.failed_request is None
-                or (session.failed_draft is None
-                    and (session.failed_plan is None or is_migrated_action(session.failed_plan.plan.action)))
-            )
-            migrated_pending = clarification is None or is_migrated_clarification(clarification)
-            migrated_choice = (
-                session.pending is not None
-                and (session.pending.plan is None or is_migrated_action(session.pending.plan.action))
-            )
             if (self.config.query_orchestrator_mode == 'v2' and verify_access is not None
-                    and migrated_pending and migrated_failed
-                    and (not has_unmigrated_last or clarification is not None
-                         or migrated_choice or explicit_part_request(body.message))):
+                    and session.failed_draft is None):
                 model.call_limit = self.config.max_model_calls or self.config.model_calls
                 context = await project_context(gpcs, session, body.message, verify_access)
                 if context.needs_choice:
