@@ -299,7 +299,7 @@ async def plan(model, message, current, previous=None, *, language=None,
                 selected.action.target = Target(type=selected.action.target.type, mode='reference', reference='page')
             return PlannedQuery(selected, pending.question + '\n' + message, page=pending.page,
                                 bound_target=resolve_reference(selected.action.target, pending.page, None))
-    if pending and pending.revision_base and standalone_bound(message):
+    if proposal_context is None and pending and pending.revision_base and standalone_bound(message):
         base = pending.revision_base
         question = pending.question + '\n' + message
         removed = requested_removals(question, base.plan.action)
@@ -308,7 +308,8 @@ async def plan(model, message, current, previous=None, *, language=None,
             change = QueryPlan(continuation='revision', action=SearchAction(tool='experiment_search', removeConditions=[field]))
             return revise_query(base, change, question, ())
     prepared = None
-    if (pending and pending.missing == 'target' and pending.target == 'experiment' and not pending.previous
+    if (proposal_context is None and pending and pending.missing == 'target' and pending.target == 'experiment'
+            and not pending.previous
             and pending.plan and isinstance(pending.plan.action, ObjectAction)
             and pending.plan.action.tool == 'record_measurements' and pending.plan.action.recordId
             and (failed_plan is None or failed_request is not None and failed_request.message == message)):
@@ -363,7 +364,7 @@ async def plan(model, message, current, previous=None, *, language=None,
         target = Target(type='experiment', mode='reference', reference='demonstrative')
         proposal = QueryPlan(action=ObjectAction(tool='experiment_method', target=target), presentation=proposal.presentation)
     kind = target.type if target else action.missingTarget
-    relative = bool(target and (target.mode == 'reference' or proposal.continuation == 'revision'))
+    relative = bool(target and (target.mode == 'reference' or (proposal.continuation == 'revision' and not (proposal_context is not None and target.mode == 'name'))))
     ambiguous = (page and previous and page['type'] == previous['type'] and page['id'] != previous['id']
                  and kind in (None, page['type']) and not numbered_mentions(deciding)
                  and not has_named_target(deciding) and explicit_context_scope(deciding) is None
@@ -439,10 +440,16 @@ async def _propose(model, message, current, previous=None, *, language=None,
             if evidence_paths:
                 payload['evidenceOnly'] = sorted(evidence_paths)
     first_proposal = None
-    if proposal_context is not None and not pending and not selected_scope and not failed_draft:
-        first_proposal = await AgentLoop.propose(model, message, payload, INSTRUCTION, current, previous, proposal_context)
+    if proposal_context is not None and not selected_scope and not failed_draft:
+        first_proposal = await AgentLoop.propose(
+            model, message, payload, INSTRUCTION, current, previous, proposal_context,
+            pending=pending, last=last, failed_request=failed_request, failed_plan=failed_plan,
+        )
         if isinstance(first_proposal, (PlannedQuery, PendingClarification)):
             return first_proposal
+        if proposal_context.clear_pending:
+            pending = None
+            payload.pop('pendingClarification', None)
         model.call_limit = min(model.call_limit, model.config.model_calls)
         if model.calls > model.call_limit:
             raise PlanUnverified()

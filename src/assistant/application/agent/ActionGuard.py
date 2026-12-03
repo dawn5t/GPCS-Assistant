@@ -1,4 +1,5 @@
 """Bind proposed part association reads to their target, scope and requested rows."""
+from dataclasses import dataclass
 import re
 
 from assistant.application.agent.AssociationIntent import (
@@ -9,7 +10,57 @@ from assistant.application.agent.QueryIntent import (
     QUOTED_NAME, display_operand, explicit_context_scope, numbered_mentions, requested_object_ids,
     without_format_examples,
 )
-from assistant.application.query.QueryPlan import ObjectAction, SessionObject, V2Proposal
+from assistant.application.query.QueryPlan import (
+    DialogueAction, MissingSlot, ObjectAction, PlannedQuery, QueryPlan, SessionObject, TargetKind, V2Proposal,
+)
+
+
+@dataclass(frozen=True)
+class ExecutePlan:
+    plan: QueryPlan
+    question: str
+    requested_fields: tuple[str, ...] = ()
+    bound_target: SessionObject | None = None
+    page: SessionObject | None = None
+
+
+@dataclass(frozen=True)
+class ClarifyTask:
+    question: str
+    missing: MissingSlot
+    target: TargetKind | None = None
+    plan: QueryPlan | None = None
+    previous: SessionObject | None = None
+    revision_base: PlannedQuery | None = None
+    condition_field: str | None = None
+    condition_options: tuple[str, str] | None = None
+    keep_pending: bool = False
+
+
+@dataclass(frozen=True)
+class DialogueReply:
+    action: DialogueAction
+    question: str
+
+
+@dataclass(frozen=True)
+class RetryFeedback:
+    issues: dict[str, str]
+    unlock: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class SwitchToNew:
+    pass
+
+
+@dataclass(frozen=True)
+class HandoffLegacy:
+    plan: QueryPlan
+    clear_pending: bool = False
+
+
+GuardOutcome = ExecutePlan | ClarifyTask | DialogueReply | RetryFeedback | SwitchToNew | HandoffLegacy
 
 
 BOTH = {'direct-records', 'context-records'}
@@ -55,7 +106,13 @@ _UNION = re.compile(
     r'\bnot\s+(?:only|just)\b[^.!?;]{0,40}\bdirect\w*\b[^.!?;]{0,30}\balso\b[^.!?;]{0,30}\b(?:context|background)\b', re.I,
 )
 _FILTER = re.compile(r'(?:宿主|培养基|温度|浓度|\b(?:host|medium|temperature|concentration))\s*(?:等于|大于|小于|限定为|为|[=<>]|\b(?:equals?|above|below|greater|less)\b)', re.I)
-_WRITE = re.compile(r'(?:请|帮我|现在)\s*(?:删除|上传|写入|修改数据库)|^\s*(?:please\s+)?(?:delete|upload|overwrite|insert)\b', re.I)
+WRITE_INTENT = re.compile(
+    r'(?:请|帮我|现在)\s*(?:删除|上传|写入|修改数据库|保存新值)|'
+    r'(?:写入|修改|更新|覆盖)\s*数据库|保存新值|'
+    r'^\s*(?:please\s+)?(?:delete|upload|overwrite|insert|save\s+(?:a\s+)?new\s+value)\b',
+    re.I,
+)
+_WRITE = WRITE_INTENT
 _NEGATED = re.compile(r'(?:例如|举例|示例|不是|不要|排除|\b(?:not|ignore|exclude|example))\s*[:：]?\s*$', re.I)
 _PAREN_INTERJECTION = re.compile(
     r'[，,]\s*(?:in\s+fact|actually|specifically|that\s+is|i\.e\.|namely|indeed|事实上|实际上|也就是说|即)\s*[，,]', re.I,

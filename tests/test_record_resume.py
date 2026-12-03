@@ -1479,6 +1479,14 @@ def test_record_missing_experiment_accepts_indexed_column_quotes_and_polite_repl
         ]})
 
     def second_turn(payload):
+        if mode == 'v2':
+            assert 'pendingTask' in payload
+            assert payload['pendingTask']['verified']['action']['recordId'] == '4_2'
+            return {
+                'continuation': 'clarification',
+                'action': {'tool': 'record_measurements', 'recordId': '4_2',
+                           'target': {'mode': 'id', 'type': 'experiment', 'id': '17'}},
+            }
         assert 'missingExperiment' in payload
         assert payload['missingExperiment']['recordId'] == '4_2'
         return {'decision': 'supply', 'experimentId': '17', 'experimentName': None, 'quote': 'experiment 17'}

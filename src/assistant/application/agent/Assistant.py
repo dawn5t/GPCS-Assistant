@@ -15,7 +15,9 @@ from assistant.application.conversation.Conversation import PendingChoice, Pendi
 from assistant.infrastructure.GPCSClient import CatalogMatch, GPCS
 from assistant.infrastructure.ModelClient import Model
 from assistant.application.agent.Planning import name_selection, plan
-from assistant.application.agent.AgentLoop import explicit_part_request, project_context
+from assistant.application.agent.AgentLoop import (
+    explicit_part_request, is_migrated_action, is_migrated_clarification, is_part_action, project_context,
+)
 from assistant.application.conversation.Conversation import AssociationTurn
 from assistant.application.agent.RecordResume import retain_record_correction
 from assistant.application.agent.RecordProjection import RECORD_COLUMNS
@@ -163,6 +165,7 @@ class Assistant:
         clarification = session.clarification
         question = body.message
         requested_fields = ()
+        context = None
         selection = body.selection.candidateId if body.selection else None
         if not selection and session.pending and not body.pageCursor:
             scope = short_context_scope(question)
@@ -248,14 +251,22 @@ class Assistant:
             if dialogue:
                 result.update(status='answer',summary=text(options.language,dialogue)[:self.config.chat_reply_chars])
                 return result
-            context = None
             last_action = session.last_query.plan.action if session.last_query else None
-            existing_task = last_action and not (
-                isinstance(last_action, ObjectAction) and last_action.target.type == 'part'
-                and last_action.tool in ('part_experiments', 'measurements'))
-            if (self.config.query_orchestrator_mode == 'v2' and not clarification
-                    and (not existing_task or explicit_part_request(body.message))
-                    and not session.failed_request and verify_access is not None):
+            has_unmigrated_last = last_action is not None and not is_migrated_action(last_action)
+            migrated_failed = (
+                session.failed_request is None
+                or (session.failed_plan is not None and session.failed_draft is None
+                    and is_migrated_action(session.failed_plan.plan.action))
+            )
+            migrated_pending = clarification is None or is_migrated_clarification(clarification)
+            migrated_choice = (
+                session.pending is not None and session.pending.plan is not None
+                and is_migrated_action(session.pending.plan.action)
+            )
+            if (self.config.query_orchestrator_mode == 'v2' and verify_access is not None
+                    and migrated_pending and migrated_failed
+                    and (not has_unmigrated_last or clarification is not None
+                         or migrated_choice or explicit_part_request(body.message))):
                 model.call_limit = self.config.max_model_calls or self.config.model_calls
                 context = await project_context(gpcs, session, body.message, verify_access)
                 if context.needs_choice:
@@ -268,6 +279,8 @@ class Assistant:
             if isinstance(prepared, PendingClarification):
                 session.pending = session.pending_page = None
                 session.clarification = prepared
+                if not (prepared.plan and is_part_action(prepared.plan.action)):
+                    session.association_turns.clear()
                 if prepared.plan and prepared.plan.continuation == 'new' and not prepared.failed_target:
                     session.failed_request = session.failed_plan = None
                 if prepared.condition_options:
@@ -284,7 +297,9 @@ class Assistant:
                 if prepared.condition_field:
                     field = condition_field_label(options.language, prepared.condition_field)
                     summary = text(options.language, 'missing_condition_value', field=field)
-                if prepared.missing == 'record':
+                if prepared.missing == 'unit':
+                    summary = text(options.language, 'condition_unit')
+                elif prepared.missing == 'record':
                     summary = text(options.language, 'missing_record_in_new_experiment')
                 elif prepared.revision_base:
                     summary = text(options.language, 'missing_condition_to_remove')
@@ -339,7 +354,14 @@ class Assistant:
                     prompt = ('association_context_measurements' if action.reason == 'association_context_measurements'
                               else 'association_scope')
                 elif missing in ('condition', 'unit'):
-                    prompt = None if action.reason else ('condition_unit' if missing == 'unit' else 'condition_required')
+                    if action.reason == 'conditions_limit':
+                        prompt = 'conditions_limit'
+                    elif action.reason == 'condition_unit':
+                        prompt = 'condition_unit'
+                    elif action.reason == 'condition_required':
+                        prompt = 'condition_required'
+                    else:
+                        prompt = None if action.reason else ('condition_unit' if missing == 'unit' else 'condition_required')
                 else:
                     prompt = _missing_target_prompt(question, page, session, action.missingTarget)
                     association = association_intent(question)
@@ -423,11 +445,25 @@ class Assistant:
             elif obj is None and action.tool == 'record_measurements':
                 if (clarification and clarification.missing == 'target' and clarification.target == 'experiment'
                         and proposal.continuation == 'clarification'):
-                    retained = retain_record_correction(clarification, proposal, question)
-                    session.clarification = retained if retained.plan else replace(retained, plan=proposal)
+                    if context is not None:
+                        kept = proposal.model_copy(deep=True)
+                        kept.action.target = Target(mode='reference', reference='demonstrative', type='experiment')
+                        kept.continuation = 'new'
+                        kept.unresolvedRequirements = []
+                        session.clarification = PendingClarification(
+                            question, 'target', 'experiment', clarification.page, kept,
+                        )
+                    else:
+                        retained = retain_record_correction(clarification, proposal, question)
+                        session.clarification = retained if retained.plan else replace(retained, plan=proposal)
                     result['status'] = 'clarification'
                 elif result['status'] == 'clarification':
-                    session.clarification = PendingClarification(question, 'target', 'experiment', page, proposal)
+                    kept = proposal.model_copy(deep=True)
+                    if context is not None:
+                        kept.action.target = Target(mode='reference', reference='demonstrative', type='experiment')
+                        kept.continuation = 'new'
+                        kept.unresolvedRequirements = []
+                    session.clarification = PendingClarification(question, 'target', 'experiment', page, kept)
             if obj is None: return result
         if action.chooseRelated:
             await self._offer_related(gpcs,result,session,body.message,action.chooseRelated,obj)
