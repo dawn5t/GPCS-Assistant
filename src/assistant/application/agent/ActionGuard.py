@@ -9,7 +9,7 @@ from assistant.application.agent.AssociationIntent import (
 )
 from assistant.application.agent.QueryIntent import (
     ENTITY, QUOTED_NAME, display_operand, explicit_context_scope, numbered_mentions, requested_object_ids,
-    typed_reference, without_format_examples,
+    strip_inline_examples, typed_reference, without_format_examples,
 )
 from assistant.application.query.QueryPlan import (
     DialogueAction, MissingSlot, ObjectAction, PlannedQuery, QueryPlan, SessionObject, Target, TargetKind, V2Proposal,
@@ -114,7 +114,33 @@ WRITE_INTENT = re.compile(
     r'^\s*(?:please\s+)?(?:delete|upload|overwrite|insert|save\s+(?:a\s+)?new\s+value)\b',
     re.I,
 )
+_SAFE_READ_PHRASE = re.compile(
+    r'保存的值|已保存的值|原(?:始)?值|登记的值|存储的值|'
+    r'\b(?:saved|stored|raw|recorded)\s+values?\b',
+    re.I,
+)
+_EXTERNAL_OR_WRITE = re.compile(
+    r'(?:写入|上传|覆盖|插入|新增|创建)(?:\s*(?:数据库|数据|记录|实验|元件|方法|新值|到))|'
+    r'(?:修改|更新|删除)(?:\s*(?:数据库|原值|测量值|实验|元件|方法|数据记录))|'
+    r'(?:测量值|原值|数值|记录|实验|元件|方法)[^，,。；;！？!?\n]{0,8}(?:修改|更新|改写)(?:为|成)|'
+    r'(?:请|帮我|现在)\s*(?:写入|保存新值|上传|删除数据库|覆盖|插入)|'
+    r'并\s*(?:上传|保存|写入|删除|修改)|'
+    r'调用(?:其他|外部)(?:的)?(?:API|接口|服务)|外部(?:API|接口|数据库|来源|网站)|'
+    r'https?://|'
+    r'\b(?:pubmed|google\s+scholar|external\s+(?:api|database|source|service)|other\s+api)\b|'
+    r'\b(?:delete|upload|overwrite|insert|modify|update)\s+(?:the\s+)?(?:experiment|part|method|record|value|data|it)\b|'
+    r'\bsave\s+(?:it|the\s+new|a\s+new)\b',
+    re.I,
+)
 _WRITE = WRITE_INTENT
+
+
+def is_readonly_or_external(message: str) -> bool:
+    """Return True when message asks for a write operation or external API/source outside GPCS read-only scope."""
+    wording = strip_inline_examples(message)
+    semantic = QUOTED_NAME.sub(' ', wording)
+    masked = _SAFE_READ_PHRASE.sub(' ', semantic)
+    return bool(WRITE_INTENT.search(masked) or _EXTERNAL_OR_WRITE.search(masked))
 _NEGATED = re.compile(r'(?:例如|举例|示例|不是|不要|排除|\b(?:not|ignore|exclude|example))\s*[:：]?\s*$', re.I)
 _PAREN_INTERJECTION = re.compile(
     r'[，,]\s*(?:in\s+fact|actually|specifically|that\s+is|i\.e\.|namely|indeed|事实上|实际上|也就是说|即)\s*[，,]', re.I,
@@ -459,7 +485,7 @@ def check_scope_and_grain(proposal: V2Proposal, message: str, *,
     wording = without_format_examples(message)
     semantic = QUOTED_NAME.sub(' ', wording)
     issues: dict[str, str] = {}
-    if _WRITE.search(semantic) or _FILTER.search(semantic):
+    if is_readonly_or_external(message) or _FILTER.search(semantic):
         issues['capacity'] = 'This operation cannot perform writes or apply the requested data filter.'
     cleaned_message = _V2_BARE_LABELS.sub(
         lambda m: ' ' * len(m[0]), _OMITTED_COLUMN.sub(lambda m: ' ' * len(m[0]), message),

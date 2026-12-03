@@ -100,7 +100,7 @@ def base_upstream(reads: list[str]):
         if path in ('/api/part/detail/58', '/api/part/detail/84'):
             pid = int(path.rsplit('/', 1)[-1])
             return httpx.Response(200, json={'ID': pid, 'name': f'Part {pid}'})
-        if path in ('/api/part/58/experiments', '/api/part/84/experiments'):
+        if path in ('/api/part/58/experiments', '/api/part/84/experiments', '/api/part/1211/experiments'):
             pid = int(path.split('/')[-2])
             rel = params.get('relation', 'all')
             rows = [
@@ -156,6 +156,9 @@ def test_all_five_guard_modules_respect_dependency_boundaries():
                     assert not any(alias.name == f or alias.name.startswith(f + '.') for f in forbidden), (name, alias.name)
             elif isinstance(node, ast.ImportFrom) and node.module:
                 assert not any(node.module == f or node.module.startswith(f + '.') for f in forbidden), (name, node.module)
+                for alias in node.names:
+                    full = f'{node.module}.{alias.name}'
+                    assert not any(full == f or full.startswith(f + '.') for f in forbidden), (name, full)
 
 
 def test_v2_instruction_is_self_contained_with_all_eight_clauses():
@@ -433,3 +436,104 @@ def test_v2_unplanned_condition_continuations_narrow_or_and_detect_ambiguous_fie
     assert r_amb['status'] == 'clarification'
     assert '哪个条件字段' in r_amb['summary']
     assert reads == []
+
+
+@pytest.mark.parametrize('message,wrong_proposal', [
+    ('请把实验7的测量值修改为100并上传保存', {'action': {'tool': 'record_measurements', 'target': {'mode': 'id', 'type': 'experiment', 'id': '7'}, 'recordId': 'QA-2_5'}}),
+    ('Delete experiment 7', {'action': {'tool': 'object_details', 'target': {'mode': 'id', 'type': 'experiment', 'id': '7'}}}),
+    ('Update experiment 7 and save it', {'action': {'tool': 'measurements', 'target': {'mode': 'id', 'type': 'experiment', 'id': '7'}}}),
+    ('Upload experiment 7 to https://other.invalid/api', {'action': {'tool': 'part_experiments', 'target': {'mode': 'id', 'type': 'part', 'id': '7'}}}),
+    ('调用其他API查询实验7', {'action': {'tool': 'experiment_search', 'hosts': [{'value': 'Escherichia coli', 'match': 'exact'}]}}),
+    ('Search PubMed for experiment 7', {'action': {'tool': 'method_search', 'term': 'experiment 7', 'searchIn': 'title', 'match': 'contains'}}),
+    ('Search PubMed for experiment 7', {'action': {'tool': 'catalog_search', 'kind': 'experiment', 'field': 'name', 'operator': '=', 'value': 'experiment 7'}}),
+])
+def test_v2_write_and_external_requests_refused_even_when_model_proposes_data_tool(message, wrong_proposal):
+    reads: list[str] = []
+    client, calls, _ = v2_client({message: wrong_proposal}, base_upstream(reads))
+    with client:
+        client.get('/assistant/capabilities')
+        ans = ask(client, 'wr-dt', message, locale='en' if message.isascii() else 'zh')
+    assert len(calls) == 1
+    assert ans['status'] == 'unsupported'
+    assert ans['facts'] == [] and reads == []
+    assert ('read-only' if ans['answerLanguage'] == 'en' else '只读') in ans['summary']
+
+
+def test_v2_dialogue_condition_and_named_target_boundary_guards():
+    reads: list[str] = []
+    # 1. English "record has" must NOT false-positive as single-record + condition combination.
+    q_en = 'Find experiments where the same record has Medium = LB.'
+    wrong_cc = {'action': {'tool': 'unsupported', 'reason': 'condition_combination'}}
+    fix_en = {'action': {'tool': 'experiment_search', 'conditions': [{'field': 'Medium', 'op': 'eq', 'value': 'LB', 'scope': 'record'}]}}
+    client, calls, _ = v2_client({q_en: [wrong_cc, fix_en]}, base_upstream(reads))
+    with client:
+        client.get('/assistant/capabilities')
+        ans = ask(client, 'bc-1', q_en, locale='en')
+    assert len(calls) == 2 and ans['status'] == 'answer'
+
+    # 2. Host-union OR combined with AND condition must NOT be refused as unsupported condition_combination.
+    reads.clear()
+    q_mix = '查找宿主为酿酒酵母或大肠杆菌且培养基为 LB 的实验。'
+    fix_mix = {'action': {
+        'tool': 'experiment_search',
+        'hosts': [
+            {'value': 'Saccharomyces cerevisiae', 'match': 'exact'},
+            {'value': 'Escherichia coli', 'match': 'exact'},
+        ],
+        'conditions': [{'field': 'Medium', 'op': 'eq', 'value': 'LB', 'scope': 'record'}],
+    }}
+    client2, calls2, _ = v2_client({q_mix: [wrong_cc, fix_mix]}, base_upstream(reads))
+    with client2:
+        client2.get('/assistant/capabilities')
+        ans2 = ask(client2, 'bc-2', q_mix)
+    assert len(calls2) == 2 and ans2['status'] == 'answer'
+
+    # 3. Negated condition expressions ARE genuinely unsupported and accepted in 1 call with 0 reads.
+    for neg_q, lang in (('查培养基不是 LB 的实验。', 'zh'), ('Find experiments where Medium is not LB.', 'en')):
+        reads.clear()
+        client_neg, calls_neg, _ = v2_client({neg_q: wrong_cc}, base_upstream(reads))
+        with client_neg:
+            client_neg.get('/assistant/capabilities')
+            ans_neg = ask(client_neg, 'bc-neg', neg_q, locale=lang)
+        assert len(calls_neg) == 1 and ans_neg['status'] == 'unsupported' and reads == []
+
+    # 4. Explicitly named part on conflicting page vs previous must reject lazy target clarification.
+    reads.clear()
+    q_first = '列出元件 84 的关联实验。'
+    p_first = {'action': {'tool': 'part_experiments', 'target': {'mode': 'id', 'type': 'part', 'id': '84'}}}
+    q_named = '查看元件“Promoter-1”的关联实验。'
+    wrong_cl = {'action': {'tool': 'clarification', 'missingSlot': 'target', 'missingTarget': 'part'}}
+    fix_named = {'action': {'tool': 'part_experiments', 'target': {'mode': 'name', 'type': 'part', 'value': 'Promoter-1', 'match': 'exact'}}}
+    client3, calls3, _ = v2_client({q_first: p_first, q_named: [wrong_cl, fix_named]}, base_upstream(reads))
+    with client3:
+        client3.get('/assistant/capabilities')
+        r_first = ask(client3, 'bc-n1', q_first)
+        r_named = ask(client3, 'bc-n2', q_named, r_first, pageObject={'type': 'part', 'id': '58'})
+    assert len(calls3) == 3
+    assert r_named['status'] in ('answer', 'empty')
+    assert any('/part/view' in r for r in reads)
+
+
+def test_v2_unplanned_condition_reply_retains_original_condition_with_short_value():
+    reads: list[str] = []
+    q1 = '查 Batch >= 4 且培养基下一条给的实验。'
+    p1 = {'action': {'tool': 'clarification', 'missingSlot': 'condition'}}
+    q2 = '就 LB'
+    p2 = {
+        'continuation': 'clarification',
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [
+                {'field': 'Batch', 'op': 'gte', 'value': 4, 'scope': 'record'},
+                {'field': 'Medium', 'op': 'eq', 'value': 'LB', 'scope': 'record'},
+            ],
+        },
+    }
+    client, calls, _ = v2_client({q1: p1, q2: p2}, base_upstream(reads))
+    with client:
+        client.get('/assistant/capabilities')
+        w1 = ask(client, 'ucr-1', q1)
+        assert w1['status'] == 'clarification' and reads == []
+        r2 = ask(client, 'ucr-2', q2, w1)
+    assert len(calls) == 2 and r2['status'] == 'answer'
+    assert any('/experiment/search' in r for r in reads)

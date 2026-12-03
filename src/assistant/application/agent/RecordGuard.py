@@ -4,7 +4,7 @@ import re
 from typing import Literal
 
 from assistant.application.agent.ActionGuard import (
-    ClarifyTask, DialogueReply, ExecutePlan, GuardOutcome, RetryFeedback, SwitchToNew, WRITE_INTENT,
+    ClarifyTask, DialogueReply, ExecutePlan, GuardOutcome, RetryFeedback, SwitchToNew, is_readonly_or_external,
 )
 from assistant.application.agent.QueryIntent import (
     ENTITY, ID_WIDTH, QUOTED_NAME, display_operand, explicit_context_scope,
@@ -652,7 +652,7 @@ def check_record_new(proposal: V2Proposal, message: str, page: SessionObject | N
     wording = strip_examples(message)
     semantic = QUOTED_NAME.sub(' ', wording)
 
-    if WRITE_INTENT.search(semantic):
+    if is_readonly_or_external(message):
         return DialogueReply(DialogueAction(tool='unsupported', reason='readonly'), message)
     if action.target.type != 'experiment':
         return RetryFeedback({'target': 'record_measurements requires an experiment target.'},
@@ -788,7 +788,7 @@ def check_record_continuation(proposal: V2Proposal, message: str, pending: Pendi
     wording = strip_examples(message)
     semantic = QUOTED_NAME.sub(' ', wording)
 
-    if WRITE_INTENT.search(semantic):
+    if is_readonly_or_external(message):
         return DialogueReply(DialogueAction(tool='unsupported', reason='readonly'), message)
 
     if _is_explicit_topic_switch(proposal, message, wording, pending):
@@ -995,7 +995,7 @@ def check_record_revision(proposal: V2Proposal, message: str, base: PlannedQuery
     wording = strip_examples(message)
     semantic = QUOTED_NAME.sub(' ', wording)
 
-    if WRITE_INTENT.search(semantic):
+    if is_readonly_or_external(message):
         return DialogueReply(DialogueAction(tool='unsupported', reason='readonly'), message)
     if action.target.type != 'experiment':
         return RetryFeedback({'target': 'record_measurements requires an experiment target.'},

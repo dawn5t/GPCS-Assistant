@@ -30,6 +30,8 @@ def v2_client(proposals, upstream, *, max_model_calls: int = 2):
             reply = entry[index]
         else:
             reply = entry
+        if isinstance(reply, httpx.Response):
+            return reply
         return httpx.Response(200, json={
             'choices': [{'message': {'content': json.dumps(reply, ensure_ascii=False)}, 'finish_reason': 'stop'}],
         })
@@ -131,6 +133,17 @@ def base_upstream(reads: list[str]):
                     {'ID': 6, 'name': 'Shared Method'},
                 ]})
             return httpx.Response(200, json={'items': []})
+        if path == '/api/experiment/search':
+            checks = [
+                {'field': json.loads(raw)['field'], 'state': 'present'}
+                for raw in request.url.params.get_list('condition')
+            ]
+            return httpx.Response(200, json={
+                'items': [{'experimentId': 77, 'name': 'Experiment 77', 'methodId': 5, 'contextIds': [],
+                           'recordIds': ['QA-2_5'], 'conditions': []}],
+                'total': 1, 'hasMore': False, 'nextCursor': None, 'generation': 'g1',
+                'conditionFieldChecks': checks,
+            })
         return httpx.Response(404, json={'detail': 'Not Found'})
     return handler
 
@@ -150,6 +163,9 @@ def test_guard_modules_do_not_import_planning_conversation_or_i18n():
                     assert not any(alias.name == f or alias.name.startswith(f + '.') for f in forbidden), (name, alias.name)
             elif isinstance(node, ast.ImportFrom) and node.module:
                 assert not any(node.module == f or node.module.startswith(f + '.') for f in forbidden), (name, node.module)
+                for alias in node.names:
+                    full = f'{node.module}.{alias.name}'
+                    assert not any(full == f or full.startswith(f + '.') for f in forbidden), (name, full)
 
 
 @pytest.mark.parametrize('question', [
@@ -476,3 +492,247 @@ def test_cross_tool_retry_normalizes_spurious_failed_basis_after_prior_query():
     assert len(calls) == 3
     assert r2['status'] == 'answer'
     assert any(s['sourceId'] == 'method:5' for s in r2['sources'])
+
+
+def test_object_revision_disambiguates_conflict_pronoun_blocks_ungrounded_page_and_keeps_fresh_queries_clean():
+    # 1. Bare pronoun revision on conflicting page vs previous must clarify with 0 reads and preserve columns.
+    reads: list[str] = []
+    q1 = '列出元件 84 的关联实验。'
+    q2 = '用表格列出它关联的实验编号和来源。'
+    q3 = '当前页'
+    p1 = {'action': {'tool': 'part_experiments', 'target': {'mode': 'id', 'type': 'part', 'id': '84'}}}
+    p2 = {
+        'continuation': 'revision',
+        'action': {'tool': 'part_experiments', 'target': {'mode': 'reference', 'type': 'part', 'reference': 'previous'}},
+        'presentation': {'columns': ['experimentId', 'source']},
+    }
+    client, _ = v2_client({q1: p1, q2: p2}, base_upstream(reads))
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'rp-1', q1)
+        reads.clear()
+        w2 = ask(client, 'rp-2', q2, r1, pageObject={'type': 'part', 'id': '85'})
+        assert w2['status'] == 'clarification'
+        assert {c['id'] for c in w2['candidates']} == {'84', '85'}
+        assert not any('/experiments' in r or '/detail/' in r for r in reads)
+        r3 = ask(client, 'rp-3', q3, w2, pageObject={'type': 'part', 'id': '85'})
+        assert r3['status'] == 'answer'
+        assert any(s['sourceId'] == 'part:85' for s in r3['sources'])
+        assert r3['display']['columns'] == ['experimentId', 'source']
+
+    # 2. Ungrounded reference='page' on revision must trigger retry and never read the unrelated page object.
+    reads.clear()
+    q_dir = '只看直接关联的。'
+    p_bad_page = {
+        'continuation': 'revision',
+        'action': {'tool': 'part_experiments', 'target': {'mode': 'reference', 'type': 'part', 'reference': 'page'},
+                   'relationshipKinds': ['direct-records']},
+        'scopeQuote': '只看直接关联',
+    }
+    p_fix_prev = {
+        'continuation': 'revision',
+        'action': {'tool': 'part_experiments', 'target': {'mode': 'reference', 'type': 'part', 'reference': 'previous'},
+                   'relationshipKinds': ['direct-records']},
+        'scopeQuote': '只看直接关联',
+    }
+    client2, calls2 = v2_client({q1: p1, q_dir: [p_bad_page, p_fix_prev]}, base_upstream(reads))
+    with client2:
+        client2.get('/assistant/capabilities')
+        r_base = ask(client2, 'up-1', q1)
+        reads.clear()
+        r_dir = ask(client2, 'up-2', q_dir, r_base, pageObject={'type': 'part', 'id': '85'})
+    assert len(calls2) == 3 and r_dir['status'] == 'answer'
+    assert any(s['sourceId'] == 'part:84' for s in r_dir['sources'])
+    assert not any('/part/85/' in r or '/part/detail/85' in r for r in reads)
+
+    # 3. Fresh self-contained explicit query after narrowed part query must NOT inherit direct-only scope.
+    reads.clear()
+    q_fresh = '请完整列出元件 84 的所有关联实验。'
+    p_fresh = {'continuation': 'new', 'action': {'tool': 'part_experiments', 'target': {'mode': 'id', 'type': 'part', 'id': '84'}, 'resultRange': 'all'}}
+    client3, _ = v2_client({q1: p1, q_dir: p_fix_prev, q_fresh: p_fresh}, base_upstream(reads))
+    with client3:
+        client3.get('/assistant/capabilities')
+        a1 = ask(client3, 'fr-1', q1)
+        a2 = ask(client3, 'fr-2', q_dir, a1)
+        assert a2['appliedQuery']['relationshipKinds'] == ['direct-records']
+        a3 = ask(client3, 'fr-3', q_fresh, a2)
+        assert set(a3['appliedQuery']['relationshipKinds']) == {'direct-records', 'context-records'}
+        assert a3['partExperiments']['coverage']['total'] == 2
+
+    # 4. object_details field change resets segment=1 and drops stale recordId.
+    reads.clear()
+    qe1 = '查看实验 77 的 records 字段中记录 QA-2_5 的第 1 段。'
+    qe2 = '改看它的名称字段。'
+    pe1 = {'action': {'tool': 'object_details', 'target': {'mode': 'id', 'type': 'experiment', 'id': '77'},
+                      'fields': ['records'], 'recordId': 'QA-2_5', 'segment': 1}}
+    pe2 = {'continuation': 'revision', 'action': {'tool': 'object_details', 'target': {'mode': 'reference', 'type': 'experiment', 'reference': 'previous'},
+                                                  'fields': ['name'], 'recordId': 'QA-2_5', 'segment': 2}}
+    client4, _ = v2_client({qe1: pe1, qe2: pe2}, base_upstream(reads))
+    with client4:
+        client4.get('/assistant/capabilities')
+        re1 = ask(client4, 'od-1', qe1)
+        assert re1['status'] in ('answer', 'sources_only')
+        re2 = ask(client4, 'od-2', qe2, re1)
+        assert re2['status'] in ('answer', 'sources_only')
+        assert any(s['sourceId'] == 'experiment:77' for s in re2['sources'])
+        assert 'Experiment 77' in re2['summary']
+        assert 'QA-2_5' not in re2['summary']
+    # Direct guard verification: changing fields clears stale recordId and resets segment to 1.
+    from assistant.application.agent import ObjectGuard
+    from assistant.application.agent.ActionGuard import ExecutePlan
+    from assistant.application.query.QueryPlan import PlannedQuery, V2Proposal
+    base_plan = V2Proposal.model_validate(pe1).query_plan()
+    base_plan.action.segment = 2
+    base_pq = PlannedQuery(base_plan, qe1, bound_target={'type': 'experiment', 'id': '77'})
+    outcome = ObjectGuard.check_object_revision(
+        V2Proposal.model_validate(pe2), qe2, base_pq, None, {'type': 'experiment', 'id': '77'},
+    )
+    assert isinstance(outcome, ExecutePlan)
+    assert outcome.plan.action.fields == ['name']
+    assert outcome.plan.action.recordId is None
+    assert outcome.plan.action.segment == 1
+
+
+@pytest.mark.parametrize('question,locale', [
+    ('Find methods whose titles contain "Shared Method". Let me pick one.', 'en'),
+    ('查找标题包含“Shared Method”的方法，先列出候选让我选。', 'zh'),
+])
+def test_object_details_method_title_contains_search_allows_partial_match(question, locale):
+    reads: list[str] = []
+    prop = {'action': {'tool': 'object_details', 'target': {'mode': 'name', 'type': 'method', 'value': 'Shared Method', 'match': 'contains'}}}
+    client, calls = v2_client({question: prop}, base_upstream(reads))
+    with client:
+        client.get('/assistant/capabilities')
+        ans = ask(client, 'mt-c', question, locale=locale)
+    assert len(calls) == 1
+    assert ans['status'] == 'clarification'
+    assert {c['id'] for c in ans['candidates']} == {'5', '6'}
+    assert not any('/method/detail/' in r for r in reads)
+
+
+def test_pending_experiment_method_bare_target_reply_preserves_original_tool():
+    reads: list[str] = []
+    q1 = '那个实验登记了什么方法？'
+    q2 = '实验 77'
+    p1 = {'action': {'tool': 'experiment_method', 'target': {'mode': 'reference', 'type': 'experiment', 'reference': 'demonstrative'}, 'content': 'registration'}}
+    # Model mistakenly downgrades bare target reply to object_details; guard must keep pending experiment_method.
+    p2_downgraded = {'continuation': 'clarification', 'action': {'tool': 'object_details', 'target': {'mode': 'id', 'type': 'experiment', 'id': '77'}}}
+    client, calls = v2_client({q1: p1, q2: p2_downgraded}, base_upstream(reads))
+    with client:
+        client.get('/assistant/capabilities')
+        w1 = ask(client, 'pm-1', q1)
+        assert w1['status'] == 'clarification' and reads == []
+        r2 = ask(client, 'pm-2', q2, w1)
+    assert len(calls) == 2
+    assert r2['status'] == 'answer'
+    assert any(s['sourceId'] == 'method:5' for s in r2['sources'])
+
+
+def test_cross_tool_previous_part_and_preplanning_failure_retries():
+    # 1. Cross-tool previous part: object_details(part 84) -> part_experiments(previous).
+    reads: list[str] = []
+    q1 = '查看元件 84 的基本信息。'
+    q2 = '它关联了哪些实验？'
+    p1 = {'action': {'tool': 'object_details', 'target': {'mode': 'id', 'type': 'part', 'id': '84'}}}
+    p2 = {'action': {'tool': 'part_experiments', 'target': {'mode': 'reference', 'type': 'part', 'reference': 'previous'}}}
+    client, calls = v2_client({q1: p1, q2: p2}, base_upstream(reads))
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'xt-1', q1)
+        assert r1['status'] in ('answer', 'sources_only')
+        r2 = ask(client, 'xt-2', q2, r1)
+    assert len(calls) == 2 and r2['status'] == 'answer'
+    assert any(s['sourceId'] == 'part:84' for s in r2['sources'])
+
+    # 2. Preplanning 503 on experiment_search (failed_plan=None) followed by retry succeeds.
+    reads.clear()
+    qs1 = '查找培养基为 LB 的实验。'
+    qs2 = '重试刚才失败的查询。'
+    ps_fail = httpx.Response(503, json={'error': 'temporary'})
+    ps_ok = {'continuation': 'revision', 'basis': 'failed',
+             'action': {'tool': 'experiment_search', 'conditions': [{'field': 'Medium', 'op': 'eq', 'value': 'LB', 'scope': 'record'}]}}
+    client2, _ = v2_client({qs1: ps_fail, qs2: ps_ok}, base_upstream(reads))
+    with client2:
+        client2.get('/assistant/capabilities')
+        err = client2.post('/assistant/query', json={'requestId': 'fs-s1', 'scopeKey': 'fixture', 'locale': 'zh', 'message': qs1})
+        assert err.status_code == 503
+        cid = err.json()['conversationId']
+        ans = ask(client2, 'fs-s2', qs2, {'conversationId': cid})
+    assert ans['status'] == 'answer'
+    assert any('/experiment/search' in r for r in reads)
+
+    # 3. Preplanning 503 on page-scoped part_experiments (failed_plan=None) followed by revision after leaving page binds failed_page.
+    reads.clear()
+    qp1 = '列出当前页元件的关联实验。'
+    qp2 = '只看直接关联的。'
+    pp_ok = {
+        'continuation': 'revision', 'basis': 'failed',
+        'action': {'tool': 'part_experiments', 'target': {'mode': 'reference', 'type': 'part', 'reference': 'page'},
+                   'relationshipKinds': ['direct-records']},
+        'scopeQuote': '只看直接关联',
+    }
+    client3, _ = v2_client({qp1: ps_fail, qp2: pp_ok}, base_upstream(reads))
+    with client3:
+        client3.get('/assistant/capabilities')
+        err_p = client3.post('/assistant/query', json={
+            'requestId': 'fp-1', 'scopeKey': 'fixture', 'locale': 'zh',
+            'message': qp1, 'pageObject': {'type': 'part', 'id': '85'},
+        })
+        assert err_p.status_code == 503
+        cid_p = err_p.json()['conversationId']
+        ans_p = ask(client3, 'fp-2', qp2, {'conversationId': cid_p})
+    assert ans_p['status'] == 'answer'
+    assert any(s['sourceId'] == 'part:85' for s in ans_p['sources'])
+    assert ans_p['appliedQuery']['relationshipKinds'] == ['direct-records']
+
+
+def test_revoked_part_single_probe_context_budget_and_contrastive_name():
+    from assistant.application.agent import AgentLoop
+
+    # 1. Context budget accounts for previousObject and caps total projected context under limit.
+    req = {
+        'previousObject': {'type': 'part', 'id': '84', 'name': 'x' * 500},
+        'recentTurns': [{'turn': i, 'text': 'y' * 400} for i in range(6)],
+        'pendingTask': {'kind': 'clarification', 'question': 'z' * 500},
+    }
+    AgentLoop._apply_context_budget(req, limit=900)
+    projected = {k: req[k] for k in ('previousObject', 'recentTurns', 'pendingTask', 'activeTask', 'failedTask', 'currentCandidates') if k in req}
+    assert len(json.dumps(projected, ensure_ascii=False)) <= 900
+
+    # 2. Revoked part triggers at most ONE /api/part/view probe in project_context.
+    reads: list[str] = []
+    revoked = {'flag': False}
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        if request.url.path == '/api/part/view' and request.url.params.get('filter') == 'ID=84' and revoked['flag']:
+            reads.append(request.url.path + '?' + request.url.query.decode())
+            return httpx.Response(200, json={'items': []})
+        return base_upstream(reads)(request)
+
+    q1 = '列出元件 84 的关联实验。'
+    q2 = '只看它直接关联的。'
+    p1 = {'action': {'tool': 'part_experiments', 'target': {'mode': 'id', 'type': 'part', 'id': '84'}}}
+    p2 = {'action': {'tool': 'clarification', 'missingSlot': 'target', 'missingTarget': 'part'}}
+    client, _ = v2_client({q1: p1, q2: p2}, upstream)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'rv-1', q1)
+        assert r1['status'] == 'answer'
+        reads.clear()
+        revoked['flag'] = True
+        r2 = ask(client, 'rv-2', q2, r1)
+    assert r2['status'] == 'clarification'
+    part_probes = [r for r in reads if '/api/part/view' in r and ('ID=84' in r or 'ID%3D84' in r)]
+    assert len(part_probes) == 1
+
+    # 3. Contrastive named correction accepts the positive target after "而是".
+    reads.clear()
+    qc = '不是方法“Wrong Method”而是方法“Shared Method”的详情，先列出候选让我选。'
+    pc = {'action': {'tool': 'object_details', 'target': {'mode': 'name', 'type': 'method', 'value': 'Shared Method', 'match': 'exact'}}}
+    client2, calls2 = v2_client({qc: pc}, base_upstream(reads))
+    with client2:
+        client2.get('/assistant/capabilities')
+        rc = ask(client2, 'cn-1', qc)
+    assert len(calls2) == 1
+    assert rc['status'] == 'clarification'
+    assert {c['id'] for c in rc['candidates']} == {'5', '6'}

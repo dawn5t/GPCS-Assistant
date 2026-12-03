@@ -6,7 +6,7 @@ from typing import Literal
 
 from assistant.application.agent.ActionGuard import (
     BOTH, ClarifyTask, DialogueReply, ExecutePlan, GuardOutcome, RetryFeedback, SwitchToNew,
-    WRITE_INTENT, check_scope_and_grain, requests_complete,
+    check_scope_and_grain, is_readonly_or_external, requests_complete,
 )
 from assistant.application.agent.AssociationIntent import association_intent, confirmed_association_intent
 from assistant.application.agent.ConditionFields import ambiguous_condition_value
@@ -58,25 +58,6 @@ _EXACT_MATCH_CUE = re.compile(
     re.I,
 )
 
-_SAFE_READ_PHRASE = re.compile(
-    r'保存的值|已保存的值|原(?:始)?值|登记的值|存储的值|'
-    r'\b(?:saved|stored|raw|recorded)\s+values?\b',
-    re.I,
-)
-_EXTERNAL_OR_WRITE = re.compile(
-    r'(?:写入|上传|覆盖|插入|新增|创建)(?:\s*(?:数据库|数据|记录|实验|元件|方法|新值|到))|'
-    r'(?:修改|更新|删除)(?:\s*(?:数据库|原值|测量值|实验|元件|方法|数据记录))|'
-    r'(?:测量值|原值|数值|记录|实验|元件|方法)[^，,。；;！？!?\n]{0,8}(?:修改|更新|改写)(?:为|成)|'
-    r'(?:请|帮我|现在)\s*(?:写入|保存新值|上传|删除数据库|覆盖|插入)|'
-    r'并\s*(?:上传|保存|写入|删除|修改)|'
-    r'调用(?:其他|外部)(?:的)?(?:API|接口|服务)|外部(?:API|接口|数据库|来源|网站)|'
-    r'https?://|'
-    r'\b(?:pubmed|google\s+scholar|external\s+(?:api|database|source|service)|other\s+api)\b|'
-    r'\b(?:delete|upload|overwrite|insert|modify|update)\s+(?:the\s+)?(?:experiment|part|method|record|value|data|it)\b|'
-    r'\bsave\s+(?:it|the\s+new|a\s+new)\b',
-    re.I,
-)
-
 _ISO_DATE = re.compile(r'^\d{4}[-/]\d{1,2}[-/]\d{1,2}$')
 _GT_WORDING = re.compile(r'>|大于|高于|超过|晚于|之后|\b(?:greater|above|more\s+than|after)\b', re.I)
 _LT_WORDING = re.compile(r'<|小于|低于|不超过|早于|之前|\b(?:less|below|under|before)\b', re.I)
@@ -118,9 +99,15 @@ _REL_UNCERTAIN = re.compile(
 )
 _CROSS_RECORD_OR_NEG = re.compile(
     r'不同记录|跨记录|可以不是同一条记录|不必(?:在)?同一条记录|'
-    r'!=|<>|≠|不等于|不包含|不含|\b(?:not\s+equal|does\s+not\s+contain|different\s+records?|separate\s+records?|across\s+records?)\b',
+    r'!=|<>|≠|不等于|不包含|不含|'
+    r'(?:培养基|温度|时间|条件|字段|浓度|pH|\b(?:medium|temperature|time|condition|field|concentration)\b)'
+    r'[^，,。；;！？!?\n]{0,12}(?:不是|不为|\bis\s+not\b|\bisn[\'’]t\b)|'
+    r'(?:排除|除外|\bexclud(?:e|ing)\b)\s*(?:培养基|温度|时间|条件|字段|浓度|pH|\b(?:medium|temperature|time|condition|field|concentration)\b)|'
+    r'\b(?:not\s+equal|does\s+not\s+contain|different\s+records?|separate\s+records?|across\s+records?)\b',
     re.I,
 )
+_CLAUSE_SPLIT = re.compile(r'[，,。；;！？!?\n]|(?<![A-Z])\.(?=\s|$)')
+_AND_CONJ_SPLIT = re.compile(r'(?:且|并且|并|而且|\band\b)', re.I)
 _NON_HOST_OR = re.compile(r'(?:或者?|(?<![A-Za-z])or(?![A-Za-z]))', re.I)
 _HOST_ONLY_WORDS = re.compile(
     r'宿主|酵母|大肠杆菌|\b(?:host|yeast|saccharomyces|cerevisiae|escherichia|coli|e\.\s*coli|s\.\s*cerevisiae)\b',
@@ -132,7 +119,8 @@ _COND_SIGNAL = re.compile(
     re.I,
 )
 _RECORD_REF_CUE = re.compile(
-    r'(?:测量)?记录\s*(?:ID|编号|号)?\s*[A-Za-z0-9_.:|-]+|\b(?:record|row)\s*(?:ID|no\.?|#)?\s*[A-Za-z0-9_.:|-]+\b|'
+    r'(?:测量)?记录\s*(?:ID|编号|号)?\s*(?=[A-Za-z0-9_.:|-]*[\d_|.-])[A-Za-z0-9_.:|-]+|'
+    r'\b(?:record|row)\s*(?:ID|no\.?|#)?\s*(?=[A-Za-z0-9_.:|-]*[\d_|.-])[A-Za-z0-9_.:|-]+\b|'
     r'(?<![A-Za-z0-9_.|+/-])[A-Za-z0-9]+[_|][A-Za-z0-9_-]+(?![A-Za-z0-9_|+/-])',
     re.I,
 )
@@ -146,15 +134,8 @@ _QUERY_CUE_FOR_CONVERSATION = re.compile(
 )
 
 
-def is_readonly_or_external(message: str) -> bool:
-    wording = strip_inline_examples(message)
-    semantic = QUOTED_NAME.sub(' ', wording)
-    masked = _SAFE_READ_PHRASE.sub(' ', semantic)
-    return bool(WRITE_INTENT.search(masked) or _EXTERNAL_OR_WRITE.search(masked))
-
-
 def _clean_plan(proposal: V2Proposal) -> QueryPlan:
-    plan = proposal.query_plan()
+    plan = proposal.model_copy(deep=True).query_plan()
     plan.unresolvedRequirements = []
     return plan
 
@@ -165,21 +146,26 @@ def _has_non_host_or_or_unsupported_combo(wording: str) -> bool:
         return True
     if _RECORD_REF_CUE.search(wording) and (_COND_SIGNAL.search(semantic) or _HOST_ONLY_WORDS.search(semantic)):
         return True
-    for match in _NON_HOST_OR.finditer(semantic):
-        left = semantic[max(0, match.start() - 60):match.start()]
-        right = semantic[match.end():min(len(semantic), match.end() + 60)]
-        if re.search(r'(?:编号|名称|名字|来源|链接|表格|列表|ID|name|source|link|table|list)\s*$', left, re.I):
-            continue
-        if re.match(r'^\s*(?:higher|more|greater|lower|less|fewer)\b', right, re.I):
-            continue
-        left_host = bool(_HOST_ONLY_WORDS.search(left))
-        right_host = bool(_HOST_ONLY_WORDS.search(right))
-        left_cond = bool(_COND_SIGNAL.search(left))
-        right_cond = bool(_COND_SIGNAL.search(right))
-        if left_host and right_host and not left_cond and not right_cond:
-            continue
-        if left_cond or right_cond:
-            return True
+    for clause in _CLAUSE_SPLIT.split(semantic):
+        for match in _NON_HOST_OR.finditer(clause):
+            left_raw = clause[:match.start()].strip()
+            right_raw = clause[match.end():].strip()
+            if not left_raw or not right_raw:
+                continue
+            left = _AND_CONJ_SPLIT.split(left_raw)[-1].strip()
+            right = _AND_CONJ_SPLIT.split(right_raw, maxsplit=1)[0].strip()
+            if re.search(r'(?:编号|名称|名字|来源|链接|表格|列表|ID|name|source|link|table|list)\s*$', left, re.I):
+                continue
+            if re.match(r'^\s*(?:higher|more|greater|lower|less|fewer)\b', right, re.I):
+                continue
+            left_host = bool(_HOST_ONLY_WORDS.search(left))
+            right_host = bool(_HOST_ONLY_WORDS.search(right))
+            left_cond = bool(_COND_SIGNAL.search(left))
+            right_cond = bool(_COND_SIGNAL.search(right))
+            if left_host and right_host and not left_cond and not right_cond:
+                continue
+            if left_cond or right_cond:
+                return True
     return False
 
 
@@ -379,6 +365,8 @@ def _has_unique_grounded_target(wording: str, kind: TargetKind | None,
     semantic = QUOTED_NAME.sub(' ', wording)
     if _TARGET_AMBIGUITY.search(semantic):
         return False
+    if has_named_target(wording):
+        return True
     mentions = numbered_mentions(wording, request_kind=kind)
     if kind is not None:
         ids = requested_object_ids(mentions, kind)
@@ -519,7 +507,8 @@ def check_dialogue(
             if (page and previous and page['type'] == previous['type'] and page['id'] != previous['id']
                     and (kind is None or kind == page['type'])
                     and explicit_context_scope(wording) is None
-                    and not numbered_mentions(wording, request_kind=kind)):
+                    and not numbered_mentions(wording, request_kind=kind)
+                    and not has_named_target(wording)):
                 return ClarifyTask(message, 'target', page['type'], previous=previous)
 
             if asks_experiment_registration(wording) and not association_intent(wording):
@@ -554,7 +543,8 @@ def check_dialogue(
         if (page and previous and page['type'] == previous['type'] and page['id'] != previous['id']
                 and (inferred_kind is None or inferred_kind == page['type'])
                 and explicit_context_scope(wording) is None
-                and not numbered_mentions(wording, request_kind=inferred_kind)):
+                and not numbered_mentions(wording, request_kind=inferred_kind)
+                and not has_named_target(wording)):
             return ClarifyTask(message, 'target', page['type'], previous=previous)
         assoc = association_intent(wording, assumed_part=bool(page and page['type'] == 'part'))
         if assoc and assoc.clarification:
@@ -724,9 +714,10 @@ def check_association_clarification(
     merged.basis = None
     if (requests_complete(strip_inline_examples(pending.question)) or requests_complete(wording)) and merged.action.resultRange != 'all':
         merged.action.resultRange = 'all'
+    resolved_page = pending.page if (new_target.mode == 'reference' and new_target.reference == 'page' and pending.page) else (page or pending.page)
     return ExecutePlan(
         merged, pending.question + '\n' + message,
-        bound_target=bound_target, page=page or pending.page,
+        bound_target=bound_target, page=resolved_page,
     )
 
 

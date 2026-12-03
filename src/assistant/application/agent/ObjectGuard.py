@@ -5,7 +5,7 @@ from typing import Literal
 
 from assistant.application.agent.ActionGuard import (
     BOTH, ClarifyTask, DialogueReply, ExecutePlan, GuardOutcome, RetryFeedback, SwitchToNew,
-    WRITE_INTENT, check_scope_and_grain, has_scope_intent, part_read, references_context_any_kind,
+    check_scope_and_grain, has_scope_intent, is_readonly_or_external, part_read, references_context_any_kind,
     requests_complete,
 )
 from assistant.application.agent.AssociationIntent import association_intent
@@ -175,6 +175,21 @@ def _clause_bounds(text: str, pos: int) -> tuple[int, int]:
     return start, len(text)
 
 
+_CONTRAST_RESET = re.compile(r'而是|但是?|不过|\b(?:rather|instead|but)\b', re.I)
+_OVERVIEW_RESET_CUE = re.compile(r'概览|全部信息|基本信息|\b(?:overview|all\s+details|summary)\b', re.I)
+_DIFFERENT_TOOL_OPERATION = re.compile(
+    r'关联(?:的)?实验|用在哪些实验|哪些实验(?:用到|使用|关联)|逐条(?:测量|记录)|测量值|所有测量|'
+    r'方法步骤|步骤原文|操作流程|登记(?:的)?方法|搜索方法|序列|原件|作者|日期|备注|标注|'
+    r'\b(?:associated\s+experiments?|all\s+measurements?|method\s+steps?|registered\s+method|sequence|author|date|operations?)\b',
+    re.I,
+)
+
+
+def _after_contrast(prefix: str) -> str:
+    matches = list(_CONTRAST_RESET.finditer(prefix))
+    return prefix[matches[-1].end():] if matches else prefix
+
+
 def _positive_named_occurrence(wording: str, name: str, kind: TargetKind) -> bool:
     """Verify literal name occurs positively, non-header, and with compatible entity type."""
     if not name or not name.strip() or _OUTPUT_INSTR_IN_NAME.search(name):
@@ -186,7 +201,7 @@ def _positive_named_occurrence(wording: str, name: str, kind: TargetKind) -> boo
     if quoted_hits:
         for hit in quoted_hits:
             c_start, c_end = _clause_bounds(wording, hit.start())
-            prefix = masked[c_start:hit.start()]
+            prefix = _after_contrast(masked[c_start:hit.start()])
             suffix = masked[hit.end():c_end]
             if display_operand(prefix, suffix):
                 continue
@@ -203,7 +218,7 @@ def _positive_named_occurrence(wording: str, name: str, kind: TargetKind) -> boo
         return False
     for hit in re.finditer(re.escape(name), wording):
         c_start, c_end = _clause_bounds(wording, hit.start())
-        prefix = wording[c_start:hit.start()]
+        prefix = _after_contrast(wording[c_start:hit.start()])
         suffix = wording[hit.end():c_end]
         if display_operand(prefix, suffix):
             continue
@@ -226,7 +241,7 @@ def _only_missing_target_unresolved(unresolved: list[str], kind: TargetKind) -> 
 
 
 def _clean_plan(proposal: V2Proposal) -> QueryPlan:
-    cleaned = proposal.query_plan()
+    cleaned = proposal.model_copy(deep=True).query_plan()
     cleaned.unresolvedRequirements = []
     return cleaned
 
@@ -251,59 +266,59 @@ def _verify_target(
     failed_request=None,
     failed_plan: PlannedQuery | None = None,
     allow_implicit_previous: bool = False,
-) -> tuple[SessionObject | None, GuardOutcome | None]:
-    """Bind and validate ObjectAction.target; returns (bound_target, early_outcome)."""
+) -> tuple[Target | None, SessionObject | None, GuardOutcome | None]:
+    """Bind and validate ObjectAction.target without mutating proposal; returns (normalized_target, bound_target, early_outcome)."""
     action = proposal.action
     assert isinstance(action, ObjectAction)
-    target = action.target
+    target = action.target.model_copy(deep=True)
     quotes = _target_quotes(proposal)
     if proposal.targetQuote and proposal.targetQuote not in without_format_examples(message):
-        return None, RetryFeedback(
+        return None, None, RetryFeedback(
             {'target': 'The proposed target anchor does not occur in the current request.'},
             unlock=frozenset({'target'}),
         )
 
     if target.mode == 'id':
         if target.type == 'sample':
-            return None, RetryFeedback(
+            return None, None, RetryFeedback(
                 {'target': 'Sample targets cannot use numeric mode=id; use a reference or candidate.'},
                 unlock=frozenset({'target'}),
             )
         mentions = numbered_mentions(wording, target_evidence=quotes, request_kind=target.type)
         ids = requested_object_ids(mentions, target.type)
         if len(ids) > 1:
-            return None, RetryFeedback(
+            return None, None, RetryFeedback(
                 {'target': 'This operation reads one object. Resolve the conflicting IDs of the same type.'},
                 unlock=frozenset({'target'}),
             )
         if target.id not in ids:
-            return None, RetryFeedback(
+            return None, None, RetryFeedback(
                 {'target': 'Bind the explicit typed object ID from the request; ignore narrative mentions, examples, labels and excluded IDs.'},
                 unlock=frozenset({'target'}),
             )
-        return {'type': target.type, 'id': target.id}, None
+        return target, {'type': target.type, 'id': target.id}, None
 
     if target.mode == 'name':
         if target.type == 'sample':
-            return None, RetryFeedback(
+            return None, None, RetryFeedback(
                 {'target': 'Sample targets cannot use directory mode=name; use reference or candidate.'},
                 unlock=frozenset({'target'}),
             )
         mentions = numbered_mentions(wording, target_evidence=quotes, request_kind=target.type)
         ids = requested_object_ids(mentions, target.type)
         if ids:
-            return None, RetryFeedback(
+            return None, None, RetryFeedback(
                 {'target': 'An explicit typed ID is present in the request; use mode=id instead of mode=name.'},
                 unlock=frozenset({'target'}),
             )
         named_targets = postposed_target_names(wording)
         if named_targets and named_targets != {(target.type, target.value)}:
-            return None, RetryFeedback(
+            return None, None, RetryFeedback(
                 {'target': 'Bind the explicitly named target entity rather than another label.'},
                 unlock=frozenset({'target'}),
             )
         if not _positive_named_occurrence(wording, target.value or '', target.type):
-            return None, RetryFeedback(
+            return None, None, RetryFeedback(
                 {'target': 'Target name must be a positive literal entity name from the request, not output instructions or headers.'},
                 unlock=frozenset({'target'}),
             )
@@ -312,16 +327,16 @@ def _verify_target(
             target.match = 'exact'
         partial_requested = has_partial_name_match(wording)
         if target.match == 'contains' and not partial_requested:
-            return None, RetryFeedback(
+            return None, None, RetryFeedback(
                 {'target': 'Use match=exact unless the request positively asks for a partial/contains name search.'},
                 unlock=frozenset({'target'}),
             )
         if target.match == 'exact' and partial_requested and not exact_title:
-            return None, RetryFeedback(
+            return None, None, RetryFeedback(
                 {'target': 'The request asks for partial/contains name matching; set target.match to contains.'},
                 unlock=frozenset({'target'}),
             )
-        return None, None
+        return target, None, None
 
     # mode == 'reference'
     scope = explicit_context_scope(wording)
@@ -331,23 +346,23 @@ def _verify_target(
         mentions = []
     ids = requested_object_ids(mentions, target.type)
     if ids:
-        return None, RetryFeedback(
+        return None, None, RetryFeedback(
             {'target': 'Use the explicit typed object ID in the request rather than a page or previous reference.'},
             unlock=frozenset({'target'}),
         )
     if has_named_target(wording):
-        return None, RetryFeedback(
+        return None, None, RetryFeedback(
             {'target': 'The request explicitly names an object; use mode=name with its literal name.'},
             unlock=frozenset({'target'}),
         )
     ref = typed_reference(wording)
     if ref and ref.type != target.type:
-        return None, RetryFeedback(
+        return None, None, RetryFeedback(
             {'target': 'Use the referenced object type explicitly stated by the user.'},
             unlock=frozenset({'target'}),
         )
     if scope and target.reference not in ('demonstrative', scope):
-        return None, RetryFeedback(
+        return None, None, RetryFeedback(
             {'target': 'Bind the reference to the page or previous scope explicitly stated by the user.'},
             unlock=frozenset({'target'}),
         )
@@ -355,6 +370,7 @@ def _verify_target(
         target.reference = ref.reference
 
     cleaned = _clean_plan(proposal)
+    cleaned.action.target = target.model_copy(deep=True)
     plain = QUOTED_NAME.sub(' ', wording)
     has_pronoun = bool(_BARE_PRONOUN.search(plain))
 
@@ -373,7 +389,7 @@ def _verify_target(
         )
         alternative = failed_request_target(failed_request.message, target.type, explicit_draft=explicit_draft)
         if alternative and (alternative == 'ambiguous' or alternative.id != page['id']):
-            return None, ClarifyTask(
+            return None, None, ClarifyTask(
                 message, 'target', target.type, plan=cleaned, failed_target=alternative,
             )
 
@@ -382,19 +398,19 @@ def _verify_target(
             and page['id'] != previous['id'] and scope is None
             and not (allow_implicit_previous and target.reference == 'previous' and not has_pronoun)
             and (target.reference == 'demonstrative' or has_pronoun)):
-        return None, ClarifyTask(message, 'target', target.type, plan=cleaned, previous=previous)
+        return None, None, ClarifyTask(message, 'target', target.type, plan=cleaned, previous=previous)
 
     obj = resolve_reference(target, page, previous)
     if obj and any(item.type == obj['type'] and item.id == obj['id'] for item in excluded_object_mentions(mentions)):
-        return None, ClarifyTask(message, 'target', target.type)
+        return None, None, ClarifyTask(message, 'target', target.type)
     if obj is None:
         if not _only_missing_target_unresolved(proposal.unresolvedRequirements, target.type):
-            return None, RetryFeedback(
+            return None, None, RetryFeedback(
                 {'unresolvedRequirements': 'Resolve non-target unresolved requirements before asking for the target.'},
                 unlock=frozenset({'unresolvedRequirements'}),
             )
-        return None, ClarifyTask(message, 'target', target.type, plan=cleaned)
-    return obj, None
+        return None, None, ClarifyTask(message, 'target', target.type, plan=cleaned)
+    return target, obj, None
 
 
 def _apply_part_presentation_edit(merged: QueryPlan, proposal: V2Proposal, message: str, base: QueryPlan) -> None:
@@ -439,15 +455,17 @@ def check_object_new(
     wording = strip_inline_examples(message)
     semantic = QUOTED_NAME.sub(' ', wording)
 
-    if WRITE_INTENT.search(semantic):
+    if is_readonly_or_external(message):
         return DialogueReply(DialogueAction(tool='unsupported', reason='readonly'), message)
 
     # Auto-promote raw methodID field status queries to verified experiment_method(registration).
+    promoted = False
     if (action.tool == 'object_details' and action.target.type == 'experiment'
             and action.fields == ['methodID'] and is_registration_state_question(wording)):
         promoted_action = action.model_copy(update={'tool': 'experiment_method', 'fields': [], 'content': 'registration'})
         proposal = proposal.model_copy(update={'action': promoted_action})
         action = proposal.action
+        promoted = True
 
     # Part object_details must not hijack part association reads or capability boundaries.
     if action.tool == 'object_details' and action.target.type == 'part' and action.fields != ['relationships']:
@@ -569,15 +587,19 @@ def check_object_new(
         action.chooseRelated == 'sample' and action.target.type == 'experiment'
         and previous is not None and previous['type'] == 'experiment'
     )
-    bound, early = _verify_target(
+    norm_target, bound, early = _verify_target(
         proposal, message, wording, page, previous,
         failed_request=failed_request, failed_plan=failed_plan,
         allow_implicit_previous=allow_implicit_prev,
     )
     if early is not None:
+        if promoted and isinstance(early, RetryFeedback):
+            return RetryFeedback(early.issues, unlock=early.unlock | frozenset({'tool', 'fields', 'content'}))
         return early
 
     plan = _clean_plan(proposal)
+    if norm_target is not None:
+        plan.action.target = norm_target
     return ExecutePlan(plan, message, bound_target=bound, page=page)
 
 
@@ -595,9 +617,11 @@ def looks_like_object_revision(proposal: V2Proposal, message: str, base: Planned
     if proposal.continuation == 'revision':
         return True
     if action.tool != base_action.tool:
-        # Allow experiment_method <-> object_details? No, different tool is a new query.
         return False
     if action.target.type != base_action.target.type:
+        return False
+    # A fresh self-contained query naming an explicit ID/title with continuation='new' is NOT a revision.
+    if numbered_mentions(wording, literal_operands=True) or has_named_target(wording):
         return False
     if action.target.mode == 'reference' and action.target.reference == 'previous':
         return True
@@ -632,7 +656,7 @@ def check_object_revision(
     wording = strip_inline_examples(message)
     semantic = QUOTED_NAME.sub(' ', wording)
 
-    if WRITE_INTENT.search(semantic):
+    if is_readonly_or_external(message):
         return DialogueReply(DialogueAction(tool='unsupported', reason='readonly'), message)
 
     if _NEW_TOPIC_SIGNAL.match(wording) or action.target.type != base_action.target.type or action.tool != base_action.tool:
@@ -653,11 +677,22 @@ def check_object_revision(
         mentions = []
     explicit_ids = requested_object_ids(mentions, action.target.type)
     named_change = has_named_target(wording) or (action.target.mode == 'name' and action.target != base_action.target)
-    page_switch = (
-        scope == 'page'
-        or (action.target.mode == 'reference' and action.target.reference == 'page'
-            and page is not None and page['type'] == action.target.type)
-    )
+    page_switch = scope == 'page'
+
+    # Reject ungrounded target.reference='page' when wording gave no page scope.
+    if scope is None and action.target.mode == 'reference' and action.target.reference == 'page':
+        if (page and previous and page['type'] == previous['type'] == merged_action.target.type
+                and page['id'] != previous['id'] and _BARE_PRONOUN.search(semantic)):
+            clarify_plan = merged.model_copy(deep=True)
+            clarify_plan.action.target = Target(mode='reference', type=merged_action.target.type, reference='demonstrative')
+            if part_read(proposal):
+                _apply_part_presentation_edit(clarify_plan, proposal, message, base.plan)
+            return ClarifyTask(message, 'target', merged_action.target.type, plan=clarify_plan, previous=previous)
+        return RetryFeedback(
+            {'target': 'Use reference=page only when the user explicitly refers to the current page.'},
+            unlock=frozenset({'target'}),
+        )
+
     target_changed = bool(
         explicit_ids
         or named_change
@@ -668,18 +703,27 @@ def check_object_revision(
     bound_target: SessionObject | None
     resolved_page = base.page if (failed_request is not None and not selected_success) else page
     if target_changed and not (action.target == base_action.target and not page_switch):
-        bound_target, early = _verify_target(
+        norm_target, bound_target, early = _verify_target(
             proposal, message, wording, page, previous,
             failed_request=None, failed_plan=None,
         )
         if early is not None:
             return early
-        merged_action.target = action.target.model_copy(deep=True)
+        merged_action.target = norm_target if norm_target is not None else action.target.model_copy(deep=True)
         merged_action.segment = 1
         merged_action.chooseRelated = None
         merged_action.recordId = None
         resolved_page = page
     else:
+        # Disambiguate bare pronouns when page and previous have the same type with distinct IDs.
+        if (page and previous and page['type'] == previous['type'] == merged_action.target.type
+                and page['id'] != previous['id'] and scope is None
+                and _BARE_PRONOUN.search(semantic)):
+            clarify_plan = merged.model_copy(deep=True)
+            clarify_plan.action.target = Target(mode='reference', type=merged_action.target.type, reference='demonstrative')
+            if part_read(proposal):
+                _apply_part_presentation_edit(clarify_plan, proposal, message, base.plan)
+            return ClarifyTask(message, 'target', merged_action.target.type, plan=clarify_plan, previous=previous)
         # Keep the verified base target identity.
         if base.bound_target is not None:
             bound_target = base.bound_target
@@ -760,7 +804,29 @@ def check_object_revision(
                     {'fields': f'Unsupported object field for {merged_action.target.type}.'},
                     unlock=frozenset({'fields'}),
                 )
-            merged_action.fields = list(action.fields)
+            if list(action.fields) != list(base_action.fields):
+                merged_action.fields = list(action.fields)
+                if not _SEGMENT_CUE.search(semantic):
+                    merged_action.segment = 1
+                if 'records' not in merged_action.fields:
+                    merged_action.recordId = None
+        elif base_action.fields and _OVERVIEW_RESET_CUE.search(semantic):
+            merged_action.fields = []
+            merged_action.recordId = None
+            merged_action.segment = 1
+        if action.recordId is not None and action.recordId != base_action.recordId:
+            if merged_action.target.type != 'experiment' or 'records' not in merged_action.fields:
+                return RetryFeedback(
+                    {'recordId': 'recordId on object_details requires an experiment target with fields including records.'},
+                    unlock=frozenset({'recordId', 'fields'}),
+                )
+            exp_id = merged_action.target.id if merged_action.target.mode == 'id' else None
+            if not record_reference_matches(wording, action.recordId, exp_id, (action.recordId,)):
+                return RetryFeedback(
+                    {'recordId': 'Copy the complete literal record ID attached to the requested experiment.'},
+                    unlock=frozenset({'recordId'}),
+                )
+            merged_action.recordId = action.recordId
         if action.segment != base_action.segment and _SEGMENT_CUE.search(semantic):
             merged_action.segment = action.segment
         if action.chooseRelated is not None:
@@ -903,11 +969,17 @@ def _is_object_topic_switch(proposal: V2Proposal, wording: str, pending: Pending
     action = proposal.action
     if isinstance(action, DialogueAction):
         return False
+    semantic = QUOTED_NAME.sub(' ', wording)
     if pending.plan is not None and isinstance(pending.plan.action, ObjectAction):
-        if not isinstance(action, ObjectAction) or action.tool != pending.plan.action.tool:
+        if not isinstance(action, ObjectAction):
             return True
         if action.target.type != pending.plan.action.target.type:
-            return True
+            return not standalone_target(wording, action.target)
+        if action.tool != pending.plan.action.tool:
+            # Do not let a bare target reply ("实验 77") downgrade a pending tool (e.g. experiment_method -> object_details).
+            if _DIFFERENT_TOOL_OPERATION.search(semantic):
+                return True
+            return False
     if proposal.continuation == 'new' and not isinstance(action, ObjectAction):
         return True
     return False
@@ -923,8 +995,7 @@ def check_object_continuation(
     """Complete a planned missing='target' clarification for non-record ObjectAction."""
     assert pending.plan is not None and isinstance(pending.plan.action, ObjectAction)
     wording = strip_inline_examples(message)
-    semantic = QUOTED_NAME.sub(' ', wording)
-    if WRITE_INTENT.search(semantic):
+    if is_readonly_or_external(message):
         return DialogueReply(DialogueAction(tool='unsupported', reason='readonly'), message)
 
     if _is_object_topic_switch(proposal, wording, pending):
@@ -971,8 +1042,7 @@ def check_planless_target_continuation(
 ) -> GuardOutcome:
     """Complete a planless missing='target' clarification by checking original question and reply separately."""
     wording = strip_inline_examples(message)
-    semantic = QUOTED_NAME.sub(' ', wording)
-    if WRITE_INTENT.search(semantic):
+    if is_readonly_or_external(message):
         return DialogueReply(DialogueAction(tool='unsupported', reason='readonly'), message)
     if _NEW_TOPIC_SIGNAL.match(wording):
         return SwitchToNew()

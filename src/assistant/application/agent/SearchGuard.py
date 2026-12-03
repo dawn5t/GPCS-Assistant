@@ -5,7 +5,7 @@ import re
 from typing import Literal
 
 from assistant.application.agent.ActionGuard import (
-    ClarifyTask, DialogueReply, ExecutePlan, GuardOutcome, RetryFeedback, SwitchToNew, WRITE_INTENT,
+    ClarifyTask, DialogueReply, ExecutePlan, GuardOutcome, RetryFeedback, SwitchToNew, is_readonly_or_external,
     requests_complete,
 )
 from assistant.application.agent.AssociationIntent import requests_record_listing
@@ -814,7 +814,7 @@ def _check_common_capability(proposal: V2Proposal, message: str, wording: str, *
     assert isinstance(action, SearchAction)
     semantic = QUOTED_NAME.sub(' ', wording)
 
-    if WRITE_INTENT.search(semantic):
+    if is_readonly_or_external(message):
         return DialogueReply(DialogueAction(tool='unsupported', reason='readonly'), message)
     if not action.sameRecord or _CROSS_RECORD.search(semantic):
         return DialogueReply(DialogueAction(tool='unsupported', reason='condition_combination'), message)
@@ -1120,7 +1120,7 @@ def check_search_clarification(proposal: V2Proposal, message: str, pending: Pend
     wording = strip_examples(message)
     semantic = QUOTED_NAME.sub(' ', wording)
 
-    if WRITE_INTENT.search(semantic):
+    if is_readonly_or_external(message):
         return DialogueReply(DialogueAction(tool='unsupported', reason='readonly'), message)
     if _is_explicit_search_topic_switch(proposal, wording):
         return SwitchToNew()
@@ -1332,7 +1332,7 @@ def check_unplanned_condition_reply(
     combined_question = pending.question + '\n' + message
     semantic = QUOTED_NAME.sub(' ', cur_wording)
 
-    if WRITE_INTENT.search(semantic):
+    if is_readonly_or_external(message):
         return DialogueReply(DialogueAction(tool='unsupported', reason='readonly'), message)
     if _NEW_TOPIC_SIGNAL.search(semantic):
         return SwitchToNew()
@@ -1386,6 +1386,7 @@ def check_unplanned_condition_reply(
     final_conds: list[Condition] = []
     final_fields: list[str] = []
     missing_unit_any = False
+    short_used = False
     for cond in action.conditions:
         norm_c, req_f, err = _ground_condition(cond, cur_wording, require_field=True, allow_missing_unit=True)
         if err == 'UNSUPPORTED_NEGATION':
@@ -1398,20 +1399,6 @@ def check_unplanned_condition_reply(
             final_fields.append(req_f or norm_c.field)
             continue
 
-        if len(action.conditions) == 1 and _field_appears_positively(cond.field, orig_wording):
-            norm_short, req_short, err_short = _ground_condition(
-                cond, cur_wording, require_field=False, allow_missing_unit=True,
-            )
-            if err_short == 'UNSUPPORTED_NEGATION':
-                return DialogueReply(DialogueAction(tool='unsupported', reason='condition_combination'), message)
-            if norm_short is not None and err_short in (None, 'MISSING_UNIT'):
-                used_current = True
-                if err_short == 'MISSING_UNIT':
-                    missing_unit_any = True
-                final_conds.append(norm_short)
-                final_fields.append(req_short or norm_short.field)
-                continue
-
         norm_orig, req_orig, err_orig = _ground_condition(
             cond, orig_wording, require_field=True, allow_missing_unit=True,
         )
@@ -1421,6 +1408,21 @@ def check_unplanned_condition_reply(
             final_conds.append(norm_orig)
             final_fields.append(req_orig or norm_orig.field)
             continue
+
+        if not short_used and _field_appears_positively(cond.field, orig_wording):
+            norm_short, req_short, err_short = _ground_condition(
+                cond, cur_wording, require_field=False, allow_missing_unit=True,
+            )
+            if err_short == 'UNSUPPORTED_NEGATION':
+                return DialogueReply(DialogueAction(tool='unsupported', reason='condition_combination'), message)
+            if norm_short is not None and err_short in (None, 'MISSING_UNIT'):
+                used_current = True
+                short_used = True
+                if err_short == 'MISSING_UNIT':
+                    missing_unit_any = True
+                final_conds.append(norm_short)
+                final_fields.append(req_short or norm_short.field)
+                continue
 
         return RetryFeedback(
             {'conditions': err or 'Each condition must be grounded in the reply or retained from the pending question.'},

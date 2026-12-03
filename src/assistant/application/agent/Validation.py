@@ -59,9 +59,9 @@ _NAME_MATCH_CLAUSE_END = re.compile(
     rf'[，,]|(?:并(?:且)?|然后|再)(?=\s*(?:请\s*)?(?:实际\s*)?(?:查询|查找|检索|搜索))|{_CHOICE_SENTENCE_END.pattern}',
 )
 _PARTIAL_NAME_MATCH = re.compile(
-    r'(?:名称|名字)(?:中)?\s*(?:包含|含有?|包括)|'
+    r'(?:名称|名字|标题)(?:中)?\s*(?:包含|含有?|包括)|'
     r'(?:包含|模糊|子串|前缀|后缀)\s*(?:匹配|查找|搜索)|'
-    r'\b(?:names?|parts?)\s+(?:(?:that|which)\s+)?(?:contain(?:s|ing)?|include[sd]?|starts?\s+with|ends?\s+with)\b|'
+    r'\b(?:names?|titles?|parts?)\s+(?:(?:that|which)\s+)?(?:contain(?:s|ing)?|include[sd]?|starts?\s+with|ends?\s+with)\b|'
     r'\b(?:partial|substring|prefix|suffix|fuzzy)\s+(?:match(?:ing)?|search)\b', re.I,
 )
 _EXCLUDED_MATCH_MODE = re.compile(

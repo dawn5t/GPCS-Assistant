@@ -218,7 +218,7 @@ def _project_failed_task(state: QueryState) -> dict | None:
 
 def _apply_context_budget(request: dict, limit: int = MAX_CONTEXT_CHARS) -> None:
     """Keep projected task context under the Unicode budget by dropping oldest whole turns."""
-    keys = ('recentTurns', 'pendingTask', 'activeTask', 'failedTask', 'currentCandidates')
+    keys = ('previousObject', 'recentTurns', 'pendingTask', 'activeTask', 'failedTask', 'currentCandidates')
 
     def current_size() -> int:
         projected = {k: request[k] for k in keys if k in request}
@@ -231,6 +231,8 @@ def _apply_context_budget(request: dict, limit: int = MAX_CONTEXT_CHARS) -> None
             request.pop('previousObject', None)
     if current_size() > limit and 'activeTask' in request and ('pendingTask' in request or 'failedTask' in request):
         request.pop('activeTask', None)
+    if current_size() > limit and 'previousObject' in request:
+        request.pop('previousObject', None)
     # Guarantee <= limit even when accumulated pending/failed question prose is long,
     # without ever touching verified IDs, recordIds, hosts, or condition values.
     for task_key, text_key in (('pendingTask', 'question'), ('failedTask', 'message')):
@@ -297,9 +299,11 @@ async def project_context(gpcs: GPCS, state: QueryState, message: str, verify_ac
         and not has_named_target(message)
     )
     part_active = last_action is None or is_part_action(last_action)
+    probed_previous = False
     if (no_explicit_target and part_active and state.association_turns
             and state.current['type'] == 'part'
             and ActionGuard.references_context(message) and gpcs.calls + 1 < gpcs.http_limit):
+        probed_previous = True
         identity = state.current['id']
         rows = await gpcs.catalog_page('part', 1, 'ID=' + identity, page_size=1)
         if len(rows) == 1 and str(rows[0].ID) == identity:
@@ -307,7 +311,7 @@ async def project_context(gpcs: GPCS, state: QueryState, message: str, verify_ac
                      for item in state.association_turns if item.part_id == identity]
             verified_previous = SessionObject(type='part', id=identity)
 
-    if verified_previous is None and no_explicit_target:
+    if not probed_previous and verified_previous is None and no_explicit_target:
         current_kind = state.current['type']
         has_deictic = ActionGuard.references_context_any_kind(message)
         has_related_cue = ActionGuard.choose_related_cue(message)
@@ -464,8 +468,12 @@ def _evaluate_part(proposal: V2Proposal, plan: QueryPlan, message: str,
                    current: SessionObject | None, previous: SessionObject | None,
                    context: ProposalContext) -> GuardOutcome:
     issues = ActionGuard.check(proposal, message, current, previous)
+    has_verified_prev_part = bool(
+        context.recent_turns
+        or (context.previous_object is not None and context.previous_object['type'] == 'part')
+    )
     if (plan.action.target.mode == 'reference' and plan.action.target.reference == 'previous'
-            and not context.recent_turns):
+            and not has_verified_prev_part):
         issues['target'] = 'The previous part is unavailable. Ask for its identity.'
     if not issues:
         return ExecutePlan(plan, message)
@@ -490,6 +498,17 @@ def _evaluate_proposal(proposal: V2Proposal, plan: QueryPlan, message: str,
             and pending.plan is not None and is_record_action(pending.plan.action)):
         state = PendingRecordState(pending.question, pending.missing, pending.plan, pending.page, pending.previous)
         return RecordGuard.check_record_continuation(proposal, message, state, current, previous)
+
+    if pending is not None and pending.missing == 'record' and pending.plan is None:
+        if isinstance(proposal.action, DialogueAction):
+            if proposal.action.tool == 'clarification':
+                return ClarifyTask(pending.question, 'record', pending.target, keep_pending=True)
+            return SwitchToNew()
+        if RecordGuard.record_read(proposal):
+            return RecordGuard.check_record_new(
+                proposal, pending.question + '\n' + message, current or pending.page, previous,
+            )
+        return SwitchToNew()
 
     if pending is not None and pending.missing == 'target':
         obj_state = PendingObjectState(
@@ -555,6 +574,10 @@ def _evaluate_proposal(proposal: V2Proposal, plan: QueryPlan, message: str,
                     last=last, failed_request=failed_request, failed_plan=failed_plan,
                     selected_success=True,
                 )
+            if isinstance(promoted.action, MethodAction) and isinstance(last.plan.action, MethodAction):
+                return DirectoryGuard.check_method_search(promoted, message, last=last, failed_request=None)
+            if isinstance(promoted.action, CatalogAction) and isinstance(last.plan.action, CatalogAction):
+                return DirectoryGuard.check_catalog_search(promoted, message, last=last, failed_request=None)
         if failed_plan is None and not selected_success:
             is_unqualified_followup = (
                 proposal.continuation == 'revision'
@@ -563,48 +586,93 @@ def _evaluate_proposal(proposal: V2Proposal, plan: QueryPlan, message: str,
                     and proposal.action.target.mode == 'reference'
                     and proposal.action.target.reference == 'previous')
             )
-            if is_unqualified_followup and isinstance(proposal.action, ObjectAction):
+            if is_unqualified_followup:
                 failed_page = failed_request.pageObject.model_dump() if failed_request.pageObject else None
+                combined_msg = failed_request.message + '\n' + message
                 action = proposal.action
-                if action.target.mode == 'reference' and action.target.reference == 'previous':
-                    failed_ids = requested_object_ids(
-                        numbered_mentions(failed_request.message, request_kind=action.target.type),
-                        action.target.type,
-                    )
-                    if len(failed_ids) == 1:
-                        rebuilt_action = action.model_copy(
-                            update={'target': Target(mode='id', type=action.target.type, id=next(iter(failed_ids)))}
+
+                def _with_failed_page(outcome: GuardOutcome, bound: SessionObject | None = None) -> GuardOutcome:
+                    if isinstance(outcome, ExecutePlan):
+                        return ExecutePlan(
+                            outcome.plan, outcome.question, outcome.requested_fields,
+                            bound_target=outcome.bound_target or bound,
+                            page=outcome.page or failed_page,
                         )
-                        rebuilt = proposal.model_copy(update={'action': rebuilt_action, 'continuation': 'new', 'basis': None})
-                        combined_msg = failed_request.message + '\n' + message
-                        if ActionGuard.part_read(rebuilt):
-                            return _evaluate_part(rebuilt, rebuilt.query_plan(), combined_msg, failed_page, None, context)
-                        if RecordGuard.record_read(rebuilt):
-                            return RecordGuard.check_record_new(rebuilt, combined_msg, failed_page, None)
-                        return ObjectGuard.check_object_new(rebuilt, combined_msg, failed_page, None)
-                    if failed_page and failed_page['type'] == action.target.type and explicit_context_scope(failed_request.message) == 'page':
-                        rebuilt_action = action.model_copy(
-                            update={'target': Target(mode='reference', type=action.target.type, reference='page')}
+                    return outcome
+
+                if isinstance(action, ObjectAction):
+                    if action.target.mode == 'reference' and action.target.reference in ('previous', 'demonstrative'):
+                        failed_ids = requested_object_ids(
+                            numbered_mentions(failed_request.message, request_kind=action.target.type),
+                            action.target.type,
                         )
-                        rebuilt = proposal.model_copy(update={'action': rebuilt_action, 'continuation': 'new', 'basis': None})
-                        combined_msg = failed_request.message + '\n' + message
+                        if len(failed_ids) == 1:
+                            fid = next(iter(failed_ids))
+                            rebuilt_action = action.model_copy(
+                                update={'target': Target(mode='id', type=action.target.type, id=fid)}
+                            )
+                            rebuilt = proposal.model_copy(update={'action': rebuilt_action, 'continuation': 'new', 'basis': None})
+                            bound_obj: SessionObject = {'type': action.target.type, 'id': fid}
+                            if ActionGuard.part_read(rebuilt):
+                                return _with_failed_page(_evaluate_part(rebuilt, rebuilt.query_plan(), combined_msg, failed_page, None, context), bound_obj)
+                            if RecordGuard.record_read(rebuilt):
+                                return _with_failed_page(RecordGuard.check_record_new(rebuilt, combined_msg, failed_page, None), bound_obj)
+                            return _with_failed_page(ObjectGuard.check_object_new(rebuilt, combined_msg, failed_page, None), bound_obj)
+                        if failed_page and failed_page['type'] == action.target.type and explicit_context_scope(failed_request.message) == 'page':
+                            rebuilt_action = action.model_copy(
+                                update={'target': Target(mode='reference', type=action.target.type, reference='page')}
+                            )
+                            rebuilt = proposal.model_copy(update={'action': rebuilt_action, 'continuation': 'new', 'basis': None})
+                            if ActionGuard.part_read(rebuilt):
+                                return _with_failed_page(_evaluate_part(rebuilt, rebuilt.query_plan(), combined_msg, failed_page, None, context), failed_page)
+                            if RecordGuard.record_read(rebuilt):
+                                return _with_failed_page(RecordGuard.check_record_new(rebuilt, combined_msg, failed_page, None), failed_page)
+                            return _with_failed_page(ObjectGuard.check_object_new(rebuilt, combined_msg, failed_page, None), failed_page)
+                        return RetryFeedback(
+                            {'target': 'Reconstruct the failed request and its actual target. No prior plan verified that target.'},
+                            unlock=frozenset({'target', 'continuation', 'basis'}),
+                        )
+                    if action.target.mode == 'reference' and action.target.reference == 'page':
+                        target_page = (
+                            current if explicit_context_scope(message) == 'page' and current and current['type'] == action.target.type
+                            else failed_page if failed_page and failed_page['type'] == action.target.type and explicit_context_scope(failed_request.message) == 'page'
+                            else None
+                        )
+                        if target_page is not None:
+                            rebuilt = proposal.model_copy(update={'continuation': 'new', 'basis': None})
+                            if ActionGuard.part_read(rebuilt):
+                                outcome = _evaluate_part(rebuilt, rebuilt.query_plan(), combined_msg, target_page, None, context)
+                            elif RecordGuard.record_read(rebuilt):
+                                outcome = RecordGuard.check_record_new(rebuilt, combined_msg, target_page, None)
+                            else:
+                                outcome = ObjectGuard.check_object_new(rebuilt, combined_msg, target_page, None)
+                            if isinstance(outcome, ExecutePlan):
+                                return ExecutePlan(
+                                    outcome.plan, outcome.question, outcome.requested_fields,
+                                    bound_target=outcome.bound_target or target_page,
+                                    page=target_page,
+                                )
+                            return outcome
+                        return RetryFeedback(
+                            {'target': 'Reconstruct the failed request and its actual target. No prior plan verified that target.'},
+                            unlock=frozenset({'target', 'continuation', 'basis'}),
+                        )
+                    if action.target.mode in ('id', 'name'):
+                        rebuilt = proposal.model_copy(update={'continuation': 'new', 'basis': None})
                         if ActionGuard.part_read(rebuilt):
-                            return _evaluate_part(rebuilt, rebuilt.query_plan(), combined_msg, failed_page, None, context)
+                            return _with_failed_page(_evaluate_part(rebuilt, rebuilt.query_plan(), combined_msg, failed_page, None, context))
                         if RecordGuard.record_read(rebuilt):
-                            return RecordGuard.check_record_new(rebuilt, combined_msg, failed_page, None)
-                        return ObjectGuard.check_object_new(rebuilt, combined_msg, failed_page, None)
-                    return RetryFeedback(
-                        {'target': 'Reconstruct the failed request and its actual target. No prior plan verified that target.'},
-                        unlock=frozenset({'target', 'continuation', 'basis'}),
-                    )
-                if action.target.mode in ('id', 'name'):
+                            return _with_failed_page(RecordGuard.check_record_new(rebuilt, combined_msg, failed_page, None))
+                        return _with_failed_page(ObjectGuard.check_object_new(rebuilt, combined_msg, failed_page, None))
+                elif isinstance(action, SearchAction):
                     rebuilt = proposal.model_copy(update={'continuation': 'new', 'basis': None})
-                    combined_msg = failed_request.message + '\n' + message
-                    if ActionGuard.part_read(rebuilt):
-                        return _evaluate_part(rebuilt, rebuilt.query_plan(), combined_msg, failed_page, None, context)
-                    if RecordGuard.record_read(rebuilt):
-                        return RecordGuard.check_record_new(rebuilt, combined_msg, failed_page, None)
-                    return ObjectGuard.check_object_new(rebuilt, combined_msg, failed_page, None)
+                    return SearchGuard.check_search_new(rebuilt, combined_msg)
+                elif isinstance(action, MethodAction):
+                    rebuilt = proposal.model_copy(update={'continuation': 'new', 'basis': None})
+                    return DirectoryGuard.check_method_search(rebuilt, combined_msg)
+                elif isinstance(action, CatalogAction):
+                    rebuilt = proposal.model_copy(update={'continuation': 'new', 'basis': None})
+                    return DirectoryGuard.check_catalog_search(rebuilt, combined_msg)
 
     failed_search = (
         failed_plan if failed_request is not None and failed_plan is not None
