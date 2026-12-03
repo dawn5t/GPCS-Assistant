@@ -5,8 +5,8 @@ import re
 from typing import Literal
 
 from assistant.application.agent.ActionGuard import (
-    ClarifyTask, DialogueReply, ExecutePlan, GuardOutcome, RetryFeedback, SwitchToNew, is_readonly_or_external,
-    requests_complete,
+    AFTER_TABLE, ClarifyTask, DialogueReply, ExecutePlan, GuardOutcome, RetryFeedback, SwitchToNew,
+    is_readonly_or_external, requests_complete,
 )
 from assistant.application.agent.AssociationIntent import requests_record_listing
 from assistant.application.agent.QueryIntent import (
@@ -164,11 +164,7 @@ _REVISION_CUES = re.compile(
     r'lower|upper|add|also)\b',
     re.I,
 )
-_AFTER_TABLE = re.compile(
-    r'(?:来源|出处|链接)\s*(?:放|列|写|附|置)?(?:在|于|到)?\s*表(?:格)?(?:的)?(?:后|下)|'
-    r'(?:sources?|links?|references?)\s+(?:go\s+)?(?:after|below|beneath|under)\s+(?:the\s+)?table',
-    re.I,
-)
+_AFTER_TABLE = AFTER_TABLE
 _DISPLAY_EDIT_CUE = re.compile(
     r'列|表格|表后|来源|格式|字段|\b(?:columns?|table|brief|sources?|after\s+table)\b',
     re.I,
@@ -794,6 +790,8 @@ def _apply_search_presentation(merged: QueryPlan, proposal: V2Proposal, message:
     if previous is not None:
         if _DISPLAY_EDIT_CUE.search(message) and proposal.presentation.columns:
             merged.presentation = proposal.presentation.model_copy(deep=True)
+            if merged.presentation.sourcePlacement == 'afterTable' and not _AFTER_TABLE.search(message):
+                merged.presentation.sourcePlacement = previous.presentation.sourcePlacement
         else:
             merged.presentation = previous.presentation.model_copy(deep=True)
             if _AFTER_TABLE.search(message):
@@ -805,6 +803,8 @@ def _apply_search_presentation(merged: QueryPlan, proposal: V2Proposal, message:
     else:
         if _AFTER_TABLE.search(message):
             merged.presentation.sourcePlacement = 'afterTable'
+        elif merged.presentation.sourcePlacement == 'afterTable':
+            merged.presentation.sourcePlacement = 'default'
     record_projection(merged, message, previous=previous.presentation if previous is not None else None)
 
 

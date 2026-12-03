@@ -43,7 +43,7 @@ answerLanguage is resolved by the server; preserve it. Separate presentation pre
 2. Non-part measurements & related candidate selection:
 - measurements on target type="experiment" or "sample" reads all measurements of that object.
 - For "which sample?" / "哪个样本？" after experiment measurements, use measurements with target={mode:"reference",reference:"previous",type:"experiment"} and chooseRelated="sample". For choosing an associated experiment of a part, use object_details with chooseRelated="experiment".
-- If given currentCandidates, set candidateId ONLY when the user selects that candidate; preserve the original operation and output.
+- If given currentCandidates (and pendingTask.kind="candidate_choice"), set candidateId ONLY when the user selects that candidate; preserve the pending tool, scope, and output from pendingTask.verified unless the user explicitly changes them.
 
 3. Directory search tools:
 - method_search: search methods by title (searchIn="title", match="exact" for exact/full title, resultRange="all" for all matching titles) or by steps/body text (searchIn="body", match="contains" only). Exact matching on method body is unsupported: use unsupported with reason="method_body_exact". If the user asks to list matching method candidates to choose from before opening details, use object_details with type="method", mode="name".
@@ -59,8 +59,8 @@ answerLanguage is resolved by the server; preserve it. Separate presentation pre
 - conversation: only for greetings, thanks, help, or pausing a lookup (reason="greeting"|"thanks"|"help"|"query_paused").
 
 6. Presentation & unavailable columns:
-- Canonical columns — part_experiments / experiment_search: experimentId,name,relationshipKinds,matchingRecords,matchingConditions,methodId,source; record_measurements: recordId,measurementName,value,unit,source; measurements: experimentId,name,relationshipKinds,recordId,measurementName,value,unit,source.
-- Keep EVERY requested column in presentation.columns, including unavailable columns such as DOI; the renderer reports unavailable columns, so never put them in unresolvedRequirements. Use resultRange="all" when the whole set is requested, and sourcePlacement="afterTable" when sources are requested below/after the table.
+- Canonical columns — part_experiments / experiment_search: experimentId,name,relationshipKinds,matchingRecords,matchingConditions,methodId,source; record_measurements: recordId,measurementName,value,unit,source; measurements: experimentId,name,relationshipKinds,recordId,measurementName,value,unit,source. Include ONLY the columns explicitly requested by the user in order; do not add unrequested columns.
+- Keep EVERY requested column in presentation.columns, including unavailable columns such as DOI; the renderer reports unavailable columns, so never put them in unresolvedRequirements. Use resultRange="all" when the whole set is requested. Keep presentation.sourcePlacement="default" unless the user explicitly asks to place sources below, after, or outside the table (then set sourcePlacement="afterTable").
 
 7. Target, precision & dual-baseline invariants:
 - Explicit typed IDs and literal names ALWAYS override pageObject. NEVER copy pageObject.id into mode="id"; use mode="reference", reference="page".
@@ -350,6 +350,12 @@ async def project_context(gpcs: GPCS, state: QueryState, message: str, verify_ac
                     verified_previous = SessionObject(type=current_kind, id=identity)
 
     pending_task = _project_pending_task(state.clarification, message)
+    if pending_task is None and choice is not None and choice.plan is not None:
+        pending_task = {
+            'kind': 'candidate_choice',
+            'question': choice.question,
+            'verified': choice.plan.model_dump(include={'action', 'presentation'}),
+        }
     active_task = _project_active_task(state.last_query)
     failed_task = _project_failed_task(state)
     verify_access()
@@ -421,26 +427,36 @@ def _selection(proposal: V2Proposal, context: ProposalContext, message: str) -> 
         return PlannedQuery(saved, choice.question, bound_target=obj)
 
     if is_part_action(choice.plan.action):
-        if not ActionGuard.part_read(proposal):
+        reply_intent = association_intent(message, assumed_part=True)
+        placeholder_details = (
+            isinstance(proposed, ObjectAction)
+            and proposed.tool == 'object_details'
+            and proposed.target.type == 'part'
+            and (proposed.target.mode != 'id' or proposed.target.id == obj['id'])
+            and not ObjectGuard.OBJECT_DETAILS_EXPLICIT.search(message)
+            and not (reply_intent and reply_intent.explicit_scope)
+        )
+        if not (ActionGuard.part_read(proposal) or placeholder_details):
             raise PlanUnverified()
-        if (proposed.tool != saved.action.tool or proposed.target.type != 'part'
-                or proposed.target.mode == 'id' and proposed.target.id != obj['id']):
-            raise PlanUnverified()
-        intent = association_intent(message, assumed_part=True)
-        if intent and intent.explicit_scope:
-            saved.action.relationshipKinds = list(proposed.relationshipKinds)
-        elif set(proposed.relationshipKinds) != set(saved.action.relationshipKinds):
-            raise PlanUnverified()
+        if not placeholder_details:
+            if (proposed.tool != saved.action.tool or proposed.target.type != 'part'
+                    or proposed.target.mode == 'id' and proposed.target.id != obj['id']):
+                raise PlanUnverified()
+            if reply_intent and reply_intent.explicit_scope:
+                saved.action.relationshipKinds = list(proposed.relationshipKinds)
+            elif set(proposed.relationshipKinds) != set(saved.action.relationshipKinds):
+                raise PlanUnverified()
         # Display-only edits need current wording; unrequested defaults inherit the saved output.
         if re.search(r'列|表格|表后|来源|\b(?:columns?|table|sources?|IDs?|names?)\b', message, re.I):
             if not proposal.presentation.columns:
                 raise PlanUnverified()
             saved.presentation = proposal.presentation
-        if proposed.resultRange == 'all' and ActionGuard.requests_complete(message):
+        if not placeholder_details and proposed.resultRange == 'all' and ActionGuard.requests_complete(message):
             saved.action.resultRange = 'all'
         checked = proposal.model_copy(update={'action': saved.action, 'presentation': saved.presentation})
         if ActionGuard.check(checked, message, None, None, selected=True):
             raise PlanUnverified()
+        ActionGuard.normalize_source_placement(saved, choice.question + '\n' + message, previous=choice.plan)
         return PlannedQuery(saved, choice.question, bound_target=obj)
 
     if not isinstance(proposed, ObjectAction) or proposed.tool != saved.action.tool:
@@ -881,6 +897,15 @@ async def propose(model, message, payload, legacy_instruction: str = '', current
                     outcome = HandoffLegacy(plan, clear_pending=True)
 
             if isinstance(outcome, ExecutePlan):
+                prior_plan = None
+                if outcome.plan.continuation == 'revision':
+                    if outcome.plan.basis == 'failed' and active_failed_plan is not None:
+                        prior_plan = active_failed_plan.plan
+                    elif active_last is not None:
+                        prior_plan = active_last.plan
+                elif outcome.plan.continuation == 'clarification' and active_pending is not None and active_pending.plan is not None:
+                    prior_plan = active_pending.plan
+                ActionGuard.normalize_source_placement(outcome.plan, outcome.question, previous=prior_plan)
                 return PlannedQuery(
                     outcome.plan, outcome.question, outcome.requested_fields, outcome.bound_target, outcome.page,
                 )

@@ -854,3 +854,52 @@ def test_part_reference_preserves_excluded_page_and_failed_target_disambiguation
         r_dis = ask(client2, 'fp-d2', q_follow, {'conversationId': cid}, pageObject={'type': 'part', 'id': '85'})
     assert r_dis['status'] == 'clarification'
     assert not any('/part/85/' in r or '/part/detail/85' in r for r in reads)
+
+
+def test_part_candidate_choice_projects_pending_plan_and_recovers_placeholder_details():
+    reads: list[str] = []
+
+    def dup_part_upstream(request: httpx.Request) -> httpx.Response:
+        if request.url.path == '/api/part/view' and 'DupPart' in request.url.params.get('filter', ''):
+            reads.append(request.url.path + '?' + request.url.query.decode())
+            return httpx.Response(200, json={'items': [
+                {'ID': 84, 'name': 'DupPart'},
+                {'ID': 85, 'name': 'DupPart'},
+            ]})
+        if request.url.path in ('/api/part/detail/84', '/api/part/detail/85'):
+            pid = int(request.url.path.rsplit('/', 1)[-1])
+            reads.append(request.url.path)
+            return httpx.Response(200, json={'ID': pid, 'name': 'DupPart', 'sequence': 'ATGC', 'functionality': 'Promoter'})
+        return base_upstream(reads)(request)
+
+    q1 = '查找名为 DupPart 的元件直接或背景关联的实验，给实验编号和链接，遇到同名条目就让我点选。'
+    q2 = '选编号 84，关联种类和输出照原样。'
+    p1 = {
+        'action': {'tool': 'part_experiments', 'target': {'mode': 'name', 'type': 'part', 'value': 'DupPart', 'match': 'exact'}},
+        'presentation': {'columns': ['experimentId', 'source']},
+    }
+    seen_pending: list[dict | None] = []
+
+    def p2(payload):
+        seen_pending.append(payload.get('pendingTask'))
+        cid = payload['currentCandidates'][0]['candidateId']
+        # Simulate model picking valid candidateId with placeholder object_details.
+        return {
+            'candidateId': cid,
+            'continuation': 'clarification',
+            'action': {'tool': 'object_details', 'target': {'mode': 'id', 'type': 'part', 'id': '84'}, 'fields': ['records']},
+        }
+
+    client, calls = v2_client({q1: p1, q2: p2}, dup_part_upstream)
+    with client:
+        client.get('/assistant/capabilities')
+        w1 = ask(client, 'cc-1', q1)
+        assert w1['status'] == 'clarification'
+        assert {c['id'] for c in w1['candidates']} == {'84', '85'}
+        r2 = ask(client, 'cc-2', q2, w1)
+    assert len(calls) == 2 and r2['status'] == 'answer'
+    assert seen_pending[0] is not None
+    assert seen_pending[0]['kind'] == 'candidate_choice'
+    assert seen_pending[0]['verified']['action']['tool'] == 'part_experiments'
+    assert any(s['sourceId'] == 'part:84' for s in r2['sources'])
+    assert set(r2['appliedQuery']['relationshipKinds']) == {'direct-records', 'context-records'}

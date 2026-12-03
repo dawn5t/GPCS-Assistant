@@ -578,3 +578,43 @@ def test_v2_unplanned_or_short_value_narrowing_executes_and_negation_is_blocked(
         client_w.get('/assistant/capabilities')
         ans_w = ask(client_w, 'dn-1', q_drop_neg)
     assert len(calls_w) == 1 and ans_w['status'] == 'unsupported' and reads == []
+
+
+def test_v2_english_whole_experiment_internal_measurements_clarifies_and_resumes():
+    reads: list[str] = []
+    q1 = 'For experiments selected by a direct measurement of part 84, list every internal measurement in every selected experiment, even when it was made on other parts.'
+    p1 = {'action': {'tool': 'clarification', 'missingSlot': 'relationship', 'reason': 'association_context_measurements'}}
+    q2 = 'List only the index of those directly linked experiments. Include IDs and sources.'
+    p2 = {
+        'continuation': 'clarification',
+        'action': {'tool': 'part_experiments', 'target': {'mode': 'id', 'type': 'part', 'id': '84'},
+                   'relationshipKinds': ['direct-records'], 'resultRange': 'all'},
+        'presentation': {'format': 'table', 'columns': ['experimentId', 'source'], 'sourcePlacement': 'afterTable'},
+    }
+    client, calls, _ = v2_client({q1: p1, q2: p2}, base_upstream(reads))
+    with client:
+        client.get('/assistant/capabilities')
+        w1 = ask(client, 'en-we-1', q1, locale='en')
+        assert w1['status'] == 'clarification' and reads == []
+        r2 = ask(client, 'en-we-2', q2, w1, locale='en')
+    assert len(calls) == 2 and r2['status'] == 'answer'
+    assert r2['appliedQuery']['relationshipKinds'] == ['direct-records']
+    assert r2['display']['sourcePlacement'] == 'default'
+    assert any(s['sourceId'] == 'part:84' for s in r2['sources'])
+
+
+def test_v2_ungrounded_after_table_is_normalized_to_default_on_search_and_part():
+    reads: list[str] = []
+    q_search = '查找培养基为 LB 的实验，给出实验编号和来源。'
+    p_search = {
+        'action': {'tool': 'experiment_search', 'conditions': [{'field': 'Medium', 'op': 'eq', 'value': 'LB', 'scope': 'record'}]},
+        'presentation': {'format': 'table', 'columns': ['experimentId', 'source'], 'sourcePlacement': 'afterTable'},
+    }
+    q_after = '查找培养基为 LB 的实验，仅保留实验编号列，表后附来源。'
+    client, _, _ = v2_client({q_search: p_search, q_after: p_search}, base_upstream(reads))
+    with client:
+        client.get('/assistant/capabilities')
+        r_def = ask(client, 'sp-1', q_search)
+        r_aft = ask(client, 'sp-2', q_after)
+    assert r_def['status'] == 'answer' and r_def['display']['sourcePlacement'] == 'default'
+    assert r_aft['status'] == 'answer' and r_aft['display']['sourcePlacement'] == 'afterTable'

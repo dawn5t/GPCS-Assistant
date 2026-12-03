@@ -141,6 +141,25 @@ def is_readonly_or_external(message: str) -> bool:
     semantic = QUOTED_NAME.sub(' ', wording)
     masked = _SAFE_READ_PHRASE.sub(' ', semantic)
     return bool(WRITE_INTENT.search(masked) or _EXTERNAL_OR_WRITE.search(masked))
+
+
+AFTER_TABLE = re.compile(
+    r'(?:来源|出处|链接)[^，,。；;！？!?\n]{0,12}表(?:格)?(?:的)?(?:后|下|外)|'
+    r'表(?:格)?(?:的)?(?:后|下|外)[^，,。；;！？!?\n]{0,12}(?:来源|出处|链接)|'
+    r'(?:sources?|links?|references?)[^,.!?;:\n]{0,24}\b(?:after|below|beneath|under|outside)\s+(?:the\s+)?table\b|'
+    r'\b(?:after|below|beneath|under|outside)\s+(?:the\s+)?table\b[^,.!?;:\n]{0,24}(?:sources?|links?|references?)\b|'
+    r'\bin\s+(?:the\s+)?table\s*[,;]?\s*(?:then|followed\s+by)\s+(?:the\s+)?(?:source\s+links?|sources?)\b',
+    re.I,
+)
+
+
+def normalize_source_placement(plan: QueryPlan, message: str, *, previous: QueryPlan | None = None) -> None:
+    """Keep sourcePlacement='afterTable' only when explicitly requested or inherited from a prior turn."""
+    if AFTER_TABLE.search(message):
+        plan.presentation.sourcePlacement = 'afterTable'
+    elif plan.presentation.sourcePlacement == 'afterTable':
+        if not (previous is not None and previous.presentation.sourcePlacement == 'afterTable'):
+            plan.presentation.sourcePlacement = 'default'
 _NEGATED = re.compile(r'(?:例如|举例|示例|不是|不要|排除|\b(?:not|ignore|exclude|example))\s*[:：]?\s*$', re.I)
 _PAREN_INTERJECTION = re.compile(
     r'[，,]\s*(?:in\s+fact|actually|specifically|that\s+is|i\.e\.|namely|indeed|事实上|实际上|也就是说|即)\s*[，,]', re.I,

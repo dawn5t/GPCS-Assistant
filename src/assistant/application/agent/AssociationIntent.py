@@ -174,11 +174,15 @@ _RECORD_IN_EXPERIMENT_SET = re.compile(
     r'(?:solely|only)\s+(?:via|through)\s+(?:the\s+)?(?:genetic\s+)?context)\b', re.I,
 )
 _EXPERIMENT_GROUP = (
-    r'(?:(?:for\s+)?each\s+(?:(?:of\s+)?(?:these|those|the)\s+)?'
+    r'(?:(?:for\s+)?(?:each|every)\s+(?:(?:of\s+)?(?:these|those|the)\s+)?'
     r'(?:(?:selected|matching|matched|associated)\s+)?|(?:these|those)\s+|'
     r'the\s+(?:selected|matching|matched|associated)\s+)experiments?\b'
 )
-_EVERY_MEASUREMENT = r'(?:all|every)\s+(?:of\s+the\s+)?(?:measurement\s+)?(?:measurements?|records?|rows?)\b'
+_EVERY_MEASUREMENT = (
+    r'(?:all|every)\s+(?:of\s+the\s+)?'
+    r'(?:(?:internal|saved|recorded|raw|individual|underlying|other|unrelated|measurement)\s+)*'
+    r'(?:measurements?|records?|rows?)\b'
+)
 _ALL_EXPERIMENT_RECORDS = re.compile(
     r'(?:这些|上述|选中的|筛出的|匹配的|找到的|关联的)实验(?:里(?:面)?|中|内)?(?:的)?'
     r'(?:每(?:一)?条|全部|所有)\s*(?:测量|记录|数据行)|'

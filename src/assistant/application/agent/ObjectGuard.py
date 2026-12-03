@@ -4,7 +4,7 @@ import re
 from typing import Literal
 
 from assistant.application.agent.ActionGuard import (
-    BOTH, ClarifyTask, DialogueReply, ExecutePlan, GuardOutcome, RetryFeedback, SwitchToNew,
+    AFTER_TABLE, BOTH, ClarifyTask, DialogueReply, ExecutePlan, GuardOutcome, RetryFeedback, SwitchToNew,
     check_scope_and_grain, has_scope_intent, is_readonly_or_external, part_read, references_context_any_kind,
     requests_complete,
 )
@@ -92,11 +92,7 @@ _NON_TARGET_UNRESOLVED = re.compile(
     r'\b(?:condition|host|unit|filter|write|readonly|unsupported)\b',
     re.I,
 )
-_AFTER_TABLE = re.compile(
-    r'(?:来源|出处|链接)\s*(?:放|列|写|附|置)?(?:在|于|到)?\s*表(?:格)?(?:的)?(?:后|下)|'
-    r'(?:sources?|links?|references?)\s+(?:go\s+)?(?:after|below|beneath|under)\s+(?:the\s+)?table',
-    re.I,
-)
+_AFTER_TABLE = AFTER_TABLE
 _ID_NAME_COLUMNS = re.compile(r'(?:给|列出|显示|只列|只要)\s*(?:实验)?(?:编号|ID)\s*(?:和|、|及)\s*(?:实验)?名称(?=[，,。；;]|$)', re.I)
 _EXPERIMENT_COLUMNS = {
     '名字': 'name', '名称': 'name', 'name': 'name', 'names': 'name',
@@ -177,7 +173,7 @@ def _clause_bounds(text: str, pos: int) -> tuple[int, int]:
 
 _CONTRAST_RESET = re.compile(r'而是|但是?|不过|\b(?:rather|instead|but)\b', re.I)
 _OVERVIEW_RESET_CUE = re.compile(r'概览|全部信息|基本信息|\b(?:overview|all\s+details|summary)\b', re.I)
-_OBJECT_DETAILS_EXPLICIT = re.compile(
+OBJECT_DETAILS_EXPLICIT = re.compile(
     r'详情|基本信息|概览|简介|全部信息|字段|'
     r'\b(?:details?|overview|summary|info(?:rmation)?|fields?)\b',
     re.I,
@@ -1000,7 +996,7 @@ def _is_object_topic_switch(proposal: V2Proposal, wording: str, pending: Pending
             if standalone_target(wording, action.target) or short_context_scope(wording) is not None:
                 return False
             if (action.tool == 'object_details' and not action.fields and action.recordId is None
-                    and not _OBJECT_DETAILS_EXPLICIT.search(semantic)):
+                    and not OBJECT_DETAILS_EXPLICIT.search(semantic)):
                 return False
             return True
     if proposal.continuation == 'new' and not isinstance(action, ObjectAction):
