@@ -144,8 +144,8 @@ def is_readonly_or_external(message: str) -> bool:
 
 
 AFTER_TABLE = re.compile(
-    r'(?:来源|出处|链接)[^，,。；;！？!?\n]{0,12}(?:表(?:格)?(?:的)?(?:后|下|外)|(?:放|列|附|写|置)(?:在|于|到)?(?:下面|下方|底部))|'
-    r'表(?:格)?(?:的)?(?:后|下|外)[^，,。；;！？!?\n]{0,12}(?:来源|出处|链接)|'
+    r'(?:来源|出处|链接)[^，,。；;！？!?\n]{0,12}(?:表(?:格)?(?:[的之])?(?:后|下|外)|(?:放|列|附|写|置|挪|移)(?:在|于|到|至)?(?:下面|下方|底部|后面))|'
+    r'表(?:格)?(?:[的之])?(?:后|下|外)[^，,。；;！？!?\n]{0,12}(?:来源|出处|链接)|'
     r'(?:sources?|links?|references?|citations?)[^,.!?;:\n]{0,24}\b(?:after|below|beneath|under|outside)\s+(?:the\s+)?table\b|'
     r'\b(?:after|below|beneath|under|outside)\s+(?:the\s+)?table\b[^,.!?;:\n]{0,24}(?:sources?|links?|references?|citations?)\b|'
     r'(?:sources?|links?|references?|citations?)\s+(?:(?:go|placed|listed|attached|separately)\s+)?(?:underneath|at\s+the\s+bottom|below(?=\s*(?:[,.!?;:\n]|$)))|'
@@ -312,11 +312,13 @@ def _target_issue(proposal: V2Proposal, wording: str, page: SessionObject | None
         if ids != {target.id}:
             return 'Bind the unique complete part identifier in the request. Ignore examples, labels and excluded IDs.'
     elif target.mode == 'name':
+        if ids:
+            return 'An explicit numeric part ID is present in the request; use target.mode="id" instead of mode="name".'
         name = target.value
         occurrences = list(re.finditer(r'(?<![A-Za-z0-9_])' + re.escape(name) + r'(?![A-Za-z0-9_])', wording, re.I))
         usable = [hit for hit in occurrences if not display_operand(wording[:hit.start()], wording[hit.end():])
                   and not _NEGATED.search(wording[:hit.start()])]
-        if ids or len(usable) != 1 or target.match == 'contains' and not _NAME_FRAGMENT.search(wording):
+        if len(usable) != 1 or target.match == 'contains' and not _NAME_FRAGMENT.search(wording):
             return 'Use the complete literal part name for an exact directory lookup or ask which part.'
     else:
         if ids or not _DEICTIC.search(wording):

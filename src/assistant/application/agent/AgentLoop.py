@@ -63,7 +63,7 @@ answerLanguage is resolved by the server; preserve it. Separate presentation pre
 - Keep EVERY requested column in presentation.columns, including unavailable columns such as DOI; the renderer reports unavailable columns, so never put them in unresolvedRequirements. Use resultRange="all" when the whole set is requested. Keep presentation.sourcePlacement="default" unless the user explicitly asks to place sources below, after, or outside the table (then set sourcePlacement="afterTable").
 
 7. Target, precision & dual-baseline invariants:
-- Explicit typed IDs and literal names ALWAYS override pageObject. NEVER copy pageObject.id into mode="id"; use mode="reference", reference="page".
+- Use target.mode="id" with id=<digits> for explicit numbered object IDs stated in the request (e.g. "part <N>" / "<N> 号元件"), and mode="name" only for literal names. Explicit typed IDs and literal names ALWAYS override pageObject. NEVER copy pageObject.id into mode="id"; use mode="reference", reference="page".
 - record_measurements preserves full stored numeric precision without rounding, keeps saved zero as zero, and distinguishes missing, null and empty values; these are built-in tool guarantees, never unresolvedRequirements.
 - When failedTask exists, an unqualified retry or change refers to that failed task (continuation="revision", basis="failed"). Use basis="last" ONLY when the user explicitly returns to the previous successful query. A wholly new task uses continuation="new" and basis=null.
 - When fixing validationFeedback in the same turn, return the COMPLETE proposal again changing only the disputed field(s) and keeping the same continuation and basis as previousPlan.

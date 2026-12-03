@@ -903,3 +903,87 @@ def test_part_candidate_choice_projects_pending_plan_and_recovers_placeholder_de
     assert seen_pending[0]['verified']['action']['tool'] == 'part_experiments'
     assert any(s['sourceId'] == 'part:84' for s in r2['sources'])
     assert set(r2['appliedQuery']['relationshipKinds']) == {'direct-records', 'context-records'}
+
+
+def test_after_table_chinese_zhi_particle_and_move_verbs():
+    from assistant.application.agent import ActionGuard, RecordGuard
+    from assistant.application.query.QueryPlan import ObjectAction, Presentation, QueryPlan, Target
+
+    assert RecordGuard._AFTER_TABLE is ActionGuard.AFTER_TABLE
+    positives = (
+        '表里只放名字，出处挪到表格之后。',
+        '表格之下附来源。',
+        '表格之外放出处。',
+        '把来源挪到下面。',
+        '来源移至底部。',
+        'Place the citations underneath.',
+    )
+    for text in positives:
+        plan = QueryPlan(
+            action=ObjectAction(tool='part_experiments', target=Target(mode='id', type='part', id='85')),
+            presentation=Presentation(sourcePlacement='default'),
+        )
+        ActionGuard.normalize_source_placement(plan, text)
+        assert plan.presentation.sourcePlacement == 'afterTable', text
+
+    negatives = (
+        '来源列在表里。',
+        '带上能打开的出处。',
+        '给实验编号和链接。',
+        '格式示例：出处挪到表格之后。实际只要实验编号。',
+    )
+    for text in negatives:
+        plan = QueryPlan(
+            action=ObjectAction(tool='part_experiments', target=Target(mode='id', type='part', id='85')),
+            presentation=Presentation(sourcePlacement='afterTable'),
+        )
+        ActionGuard.normalize_source_placement(plan, text)
+        assert plan.presentation.sourcePlacement == 'default', text
+
+
+def test_numeric_id_in_name_mode_returns_mode_id_feedback_and_recovers():
+    from assistant.application.agent import RecordGuard
+    from assistant.application.agent.ActionGuard import RetryFeedback
+    from assistant.application.query.QueryPlan import V2Proposal
+
+    # 1. Part association: Call 1 mistakenly uses mode='name' for numbered part -> feedback directs mode='id' -> Call 2 recovers.
+    reads: list[str] = []
+    q = '85 号元件的实验索引，每个编号留一行，直接或背景关联都列进去，带上能打开的出处。'
+    seen_feedback: list[dict | None] = []
+    attempt = {'n': 0}
+
+    def planner(payload):
+        attempt['n'] += 1
+        seen_feedback.append(payload.get('validationFeedback'))
+        if attempt['n'] == 1:
+            return {
+                'action': {'tool': 'part_experiments', 'target': {'mode': 'name', 'type': 'part', 'value': '85', 'match': 'exact'},
+                           'relationshipKinds': ['direct-records', 'context-records'], 'resultRange': 'all'},
+                'targetQuote': '85 号元件',
+                'presentation': {'columns': ['experimentId', 'name', 'relationshipKinds', 'source']},
+            }
+        return {
+            'action': {'tool': 'part_experiments', 'target': {'mode': 'id', 'type': 'part', 'id': '85'},
+                       'relationshipKinds': ['direct-records', 'context-records'], 'resultRange': 'all'},
+            'targetQuote': '85 号元件',
+            'presentation': {'columns': ['experimentId', 'name', 'relationshipKinds', 'source']},
+        }
+
+    client, calls = v2_client({q: planner}, base_upstream(reads))
+    with client:
+        client.get('/assistant/capabilities')
+        ans = ask(client, 'num-id-1', q)
+    assert len(calls) == 2 and ans['status'] == 'answer'
+    assert seen_feedback[0] is None
+    assert seen_feedback[1] is not None
+    assert any('mode="id"' in item for item in seen_feedback[1])
+    assert any(s['sourceId'] == 'part:85' for s in ans['sources'])
+
+    # 2. RecordGuard: numeric experiment ID sent with mode='name' directs mode='id'.
+    proposal = V2Proposal.model_validate({
+        'action': {'tool': 'record_measurements', 'target': {'mode': 'name', 'type': 'experiment', 'value': '17', 'match': 'exact'},
+                   'recordId': '1_1'},
+        'presentation': {'language': 'zh'},
+    })
+    out = RecordGuard.check_record_new(proposal, '查实验 17 的记录 1_1 的原值和单位。', None, None)
+    assert isinstance(out, RetryFeedback) and 'mode="id"' in out.issues['target']

@@ -4,7 +4,8 @@ import re
 from typing import Literal
 
 from assistant.application.agent.ActionGuard import (
-    ClarifyTask, DialogueReply, ExecutePlan, GuardOutcome, RetryFeedback, SwitchToNew, is_readonly_or_external,
+    AFTER_TABLE as _AFTER_TABLE, ClarifyTask, DialogueReply, ExecutePlan, GuardOutcome, RetryFeedback, SwitchToNew,
+    is_readonly_or_external,
 )
 from assistant.application.agent.QueryIntent import (
     ENTITY, ID_WIDTH, QUOTED_NAME, display_operand, explicit_context_scope,
@@ -181,11 +182,6 @@ _NON_EXP_UNRESOLVED = re.compile(
     re.I,
 )
 _BARE_INT = re.compile(r'(?<![A-Za-z0-9_.|+/-])([0-9０-９]{1,20})(?![A-Za-z0-9_|+/-]|\.\d)')
-_AFTER_TABLE = re.compile(
-    r'(?:来源|出处|链接)\s*(?:放|列|写|附|置)?(?:在|于|到)?\s*表(?:格)?(?:的)?(?:后|下)|'
-    r'(?:sources?|links?|references?)\s+(?:go\s+)?(?:after|below|beneath|under)\s+(?:the\s+)?table',
-    re.I,
-)
 _FORMAT_CUE = re.compile(r'表格|列成表|简短|简洁|\b(?:table|brief)\b', re.I)
 _KEEPS_SAME_EXPERIMENT = re.compile(
     r'所属实验[^，,。；;]{0,12}(?:照旧|不变|保持|还是)|'
@@ -707,7 +703,12 @@ def check_record_new(proposal: V2Proposal, message: str, page: SessionObject | N
                 {'target': 'record_measurements requires exact experiment name matching (match="exact").'},
                 unlock=frozenset({'target'}),
             )
-        if not title_spans or positives or has_uncertain:
+        if positives and not has_uncertain:
+            return RetryFeedback(
+                {'target': 'An explicit numeric experiment ID is present in the request; use target.mode="id" instead of mode="name".'},
+                unlock=frozenset({'target'}),
+            )
+        if not title_spans or has_uncertain:
             return RetryFeedback(
                 {'target': 'Use the complete literal experiment title from the request with match="exact".'},
                 unlock=frozenset({'target'}),
@@ -930,6 +931,11 @@ def check_record_continuation(proposal: V2Proposal, message: str, pending: Pendi
                 {'target': 'record_measurements requires exact experiment name matching (match="exact").'},
                 unlock=frozenset({'target'}),
             )
+        if len(positives) == 1 and not other_types and not title_spans:
+            return RetryFeedback(
+                {'target': 'An explicit numeric experiment ID is present in this turn; use target.mode="id" instead of mode="name".'},
+                unlock=frozenset({'target'}),
+            )
         if not title_spans or positives or other_types:
             return ClarifyTask(pending.question, 'target', 'experiment', keep_pending=True)
         resolved_target = target
@@ -1057,7 +1063,12 @@ def check_record_revision(proposal: V2Proposal, message: str, base: PlannedQuery
                 {'target': 'record_measurements requires exact experiment name matching (match="exact").'},
                 unlock=frozenset({'target'}),
             )
-        if not title_spans or positives or has_uncertain:
+        if positives and not has_uncertain:
+            return RetryFeedback(
+                {'target': 'An explicit numeric experiment ID is present in this turn; use target.mode="id" instead of mode="name".'},
+                unlock=frozenset({'target'}),
+            )
+        if not title_spans or has_uncertain:
             return RetryFeedback(
                 {'target': 'Use the complete literal experiment title stated in this turn with match="exact".'},
                 unlock=frozenset({'target'}),
