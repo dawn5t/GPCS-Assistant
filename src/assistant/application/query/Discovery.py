@@ -7,18 +7,25 @@ from assistant.application.query.QueryPlan import ExperimentSearch, SearchCondit
 from assistant.application.query.Retrieval import literal, notice
 from assistant.contracts.Contracts import ExperimentMatchCondition, ExperimentSearchItem, ExperimentSearchCoverage, ExperimentSearchResult
 from assistant.contracts.Failure import Failure
+from assistant.domain.Vocabulary import HOST_GROUP_ALIASES, HOST_GROUP_TERMS
 from assistant.infrastructure.GPCSClient import GPCS, UpstreamCondition, UpstreamExperimentMetadata, parse_upstream
 
 
-HOST_TERMS = {
-    '酵母': ('Saccharomyces', 'yeast', '酵母', 'Pichia', 'Komagataella', 'Schizosaccharomyces'),
-    'yeast': ('Saccharomyces', 'yeast', '酵母', 'Pichia', 'Komagataella', 'Schizosaccharomyces'),
+LEGACY_SPECIES_HOST_TERMS = {
     '酿酒酵母': ('Saccharomyces cerevisiae', '酿酒酵母'),
     '大肠杆菌': ('Escherichia coli', 'E. coli', '大肠杆菌'),
 }
-FIELDS = {'medium': ('medium', '培养基'), 'strain': ('strain', '菌株'),
-          'temperature': ('temperature', 'temp', '温度'), 'time': ('time', '时间', '培养时间')}
+LEGACY_CONDITION_FIELDS = {'medium': ('medium', '培养基'), 'strain': ('strain', '菌株'),
+                           'temperature': ('temperature', 'temp', '温度'), 'time': ('time', '时间', '培养时间')}
 COMPARE = {'=': operator.eq, '>': operator.gt, '<': operator.lt, '>=': operator.ge, '<=': operator.le}
+
+
+def _host_terms(host: str) -> tuple[str, ...]:
+    key = host.casefold()
+    group = HOST_GROUP_ALIASES.get(key)
+    if group is not None:
+        return HOST_GROUP_TERMS[group]
+    return LEGACY_SPECIES_HOST_TERMS.get(key, (host,))
 
 
 @dataclass
@@ -34,7 +41,7 @@ def _source(result, kind: str, identity: str, name: str) -> None:
 
 
 def _matches(item: UpstreamCondition, wanted: SearchCondition) -> bool:
-    if item.name.strip().casefold() not in FIELDS.get(wanted.field.casefold(), (wanted.field.casefold(),)):
+    if item.name.strip().casefold() not in LEGACY_CONDITION_FIELDS.get(wanted.field.casefold(), (wanted.field.casefold(),)):
         return False
     if wanted.unit is not None and wanted.unit != item.unit:
         return False
@@ -105,7 +112,7 @@ async def _condition_search(gpcs: GPCS, result, search: ExperimentSearch, state:
 
 
 async def _host_search(gpcs: GPCS, result, search: ExperimentSearch, state: DiscoveryState) -> None:
-    terms = list(dict.fromkeys(term for host in search.hosts for term in HOST_TERMS.get(host.casefold(), (host,))))
+    terms = list(dict.fromkeys(term for host in search.hosts for term in _host_terms(host)))
     contexts = {}
     discovery_calls = 0
     for term in terms:

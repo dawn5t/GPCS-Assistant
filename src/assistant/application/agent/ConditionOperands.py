@@ -5,6 +5,7 @@ from decimal import Decimal
 
 from assistant.application.agent.QueryIntent import QUOTED_NAME
 from assistant.application.query.QueryPlan import Condition
+from assistant.domain.Vocabulary import UNIT_ALIASES
 
 
 _NUMBER = re.compile(r'[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?')
@@ -14,7 +15,6 @@ _PREDICATE_END = re.compile(
     r'的(?:同一|所有|全部|实验|记录|数据集)|(?:且|并且|和|及|或)|'
     r'\b(?:and|or|on|in|for|with|please)\b)', re.I,
 )
-_UNIT_ALIASES = {'C': ('摄氏度', '°C'), 'h': ('小时',), 'min': ('分钟',)}
 
 
 def predicate_ends_at(text: str, index: int) -> bool:
@@ -35,7 +35,7 @@ def value_span(condition: Condition, text: str, start: int) -> tuple[int, int] |
     if not number or Decimal(number[0]) != Decimal(str(condition.value)):
         return None
     if condition.unit:
-        units = (condition.unit, *_UNIT_ALIASES.get(condition.unit, ()))
+        units = (condition.unit, *UNIT_ALIASES.get(condition.unit, ()))
         unit = re.compile(r'\s*(?:' + '|'.join(map(re.escape, units)) + ')').match(text, number.end())
         if unit is None or not predicate_ends_at(text, unit.end()):
             return None
@@ -45,4 +45,4 @@ def value_span(condition: Condition, text: str, start: int) -> tuple[int, int] |
 
 
 def unit_matches(unit: str | None, quote: str) -> bool:
-    return unit is not None and quote.strip() in (unit, *_UNIT_ALIASES.get(unit, ()))
+    return unit is not None and quote.strip() in (unit, *UNIT_ALIASES.get(unit, ()))

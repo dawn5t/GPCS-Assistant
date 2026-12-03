@@ -11,7 +11,8 @@ from assistant.application.agent.ConditionFields import previous_condition, requ
 from assistant.application.agent.AssociationIntent import requests_record_listing, requests_record_rows
 from assistant.application.agent.RecordProjection import matched_experiment_rows
 from assistant.application.query.QueryPlan import CATALOG_FIELDS
-from assistant.application.query.Fields import FIELDS
+from assistant.domain.Entities import public_fields_for
+from assistant.domain.Vocabulary import HOST_GROUP_ALIASES, UNIT_ALIASES
 
 SPECIES_ALIASES: dict[str, tuple[str, ...]] = {
     'Saccharomyces cerevisiae': ('酿酒酵母',),
@@ -150,8 +151,7 @@ def filter_evidence(plan, path, value, unit=None, aliases=(), *, within=None):
             continue
         if not supports_value(value,item.quote) and not any(alias in item.quote for alias in aliases): continue
         if unit is not None and not supports_value(unit,item.quote):
-            aliases={'C':('摄氏度','°C'),'h':('小时',),'min':('分钟',)}
-            if not any(word in item.quote for word in aliases.get(unit,())): continue
+            if not any(word in item.quote for word in UNIT_ALIASES.get(unit, ())): continue
         return True
     return False
 
@@ -221,7 +221,7 @@ def validate_plan(plan: QueryPlan, message: str, *, repair_fields: set[str],
             if not retained and (not action.recordId or not record_reference_matches(message, action.recordId, target.id, record_evidence)):
                 repair_fields.add('action.recordId')
                 errors.append('Copy the full record ID verbatim and use the experiment to which the original question attaches that record.')
-        allowed_fields = ('recordId','measurementName','value','unit','source') if action.tool=='record_measurements' else ('ID','name',*FIELDS.get(target.type,{}))
+        allowed_fields = ('recordId','measurementName','value','unit','source') if action.tool=='record_measurements' else public_fields_for(target.type)
         if action.fields and any(name not in allowed_fields for name in action.fields):
             repair_fields.add('action.fields')
             errors.append('Unsupported object field. Valid fields for '+target.type+': '+', '.join(allowed_fields)+'.')
@@ -274,7 +274,7 @@ def validate_plan(plan: QueryPlan, message: str, *, repair_fields: set[str],
                 errors.append(f'action.hosts[{index}] requires a filter requirement quoting its exact requested value.')
             if host.match=='exact' and not any(host_label_in(label, message) for label in (host.value, *aliases)):
                 errors.append('The full host label lacks question evidence.')
-        if any(host.match=='group' and host.value.casefold() not in ('酵母','yeast') for host in action.hosts): errors.append('Unknown host group.')
+        if any(host.match=='group' and host.value.casefold() not in HOST_GROUP_ALIASES for host in action.hosts): errors.append('Unknown host group.')
         for condition in action.conditions:
             if condition.op not in ('eq','contains') and not isinstance(condition.value,(float,int)): errors.append('Numeric comparison requires a numeric value.')
             if condition.field.casefold() in ('temperature','time') and isinstance(condition.value,(float,int)) and not condition.unit:

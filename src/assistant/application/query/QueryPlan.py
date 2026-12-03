@@ -4,11 +4,10 @@ import re
 from typing import Annotated, Literal, NotRequired, TypedDict
 from pydantic import BaseModel, ConfigDict, Field, model_validator, StrictStr, StrictFloat, StrictInt
 from assistant.contracts.Failure import Failure
+from assistant.domain.Entities import EntityKind, TargetKind
 
 class QueryValue(BaseModel):
     model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
-
-TargetKind = Literal['part','experiment','method','context','calibration','sample']
 
 
 class SessionObject(TypedDict):
@@ -83,7 +82,7 @@ class MethodAction(QueryValue):
 
 class CatalogAction(QueryValue):
     tool: Literal['catalog_search']
-    kind: Literal['part','experiment','method','context','calibration']
+    kind: EntityKind
     field: str
     operator: Literal['=','#','>','<','>=','<=']
     value: str
@@ -198,7 +197,7 @@ class ExperimentSearch:
 DataIntent = Literal['overview','part_experiments','measurements','record_measurements','experiment_conditions','experiment_method','method_search','find']
 
 class NameRef(QueryValue):
-    type: Literal['part','experiment','method','context','calibration'] | None = None
+    type: EntityKind | None = None
     name: str = Field(min_length=1,max_length=200)
 
 CATALOG_FIELDS = {'part': {'ID','name','functionality','sequence'}, 'context': {'ID','name','type','host'},

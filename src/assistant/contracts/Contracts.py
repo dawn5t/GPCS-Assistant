@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, JsonValue, model_validator
 
-EntityKind = Literal['part', 'experiment', 'method', 'context', 'calibration']
+from assistant.domain.Entities import EntityKind
 
 
 class Capabilities(BaseModel):

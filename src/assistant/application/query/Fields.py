@@ -11,20 +11,21 @@ from assistant.infrastructure.VisibleData import public_field
 from assistant.application.query.Measurements import competing_record_id
 from assistant.application.query.Retrieval import literal
 
-FIELDS = {
-    'part': {'relationships': ('关联背景', 'associated contexts'), 'originals': ('原件', 'originals'), 'sequenceLength': ('序列长度', 'sequenceLength'), 'sequence': ('序列', 'DNA序列'), 'features': ('标注', '注释', 'features', 'annotations'),
-             'regions': ('区段', 'regions', 'segments'), 'note': ('备注', 'note'), 'properties': ('属性', 'properties'),
-             'references': ('引用', '参考', 'references'), 'startSite': ('起始位点', 'startSite'),
-             'sourceFiles': ('来源文件', 'sourceFiles'), 'functionality': ('功能', 'functionality'),
-             'strengthSummary': ('强度摘要', 'strengthSummary'), 'strengthDisplayDefault': ('强度选择', 'strengthDisplayDefault'),
-             'insertStart': ('插入起点', 'insertStart'), 'insertStop': ('插入终点', 'insertStop'),
-             'featureCoordinateSystem': ('坐标系统', 'featureCoordinateSystem')},
-    'context': {'relationships': ('关联元件', 'associated parts'), 'host': ('宿主', 'host'), 'type': ('类型', 'type'), 'unit': ('结构', '结构树', 'unit', 'structure'), 'references': ('引用', '参考', 'references')},
-    'experiment': {'author': ('作者', 'author'), 'date': ('日期', 'date'), 'references': ('引用', '参考', 'references'),
-                   'records': ('记录原值', '分布', 'records', 'distribution', '样本编号', '测量名称', '记录方法', '记录条件原值'), 'globalEnvironment': ('整体条件原值', 'globalEnvironment'), 'methodID': ('方法编号', 'methodID')},
-    'calibration': {'date': ('日期',), 'author': ('作者',), 'partIDs': ('元件',), 'contextIDs': ('背景',), 'experimentIDs': ('实验',)},
-    'method': {'author': ('作者', 'author'), 'date': ('日期', 'date'), 'references': ('引用', '参考', 'references'),
-               'operations': ('步骤原文', 'operations')},
+_FIELD_LABELS = {
+    'part': {
+        'relationships': '关联背景', 'originals': '原件', 'sequenceLength': '序列长度', 'sequence': '序列',
+        'features': '标注', 'regions': '区段', 'note': '备注', 'properties': '属性', 'references': '引用',
+        'startSite': '起始位点', 'sourceFiles': '来源文件', 'functionality': '功能', 'strengthSummary': '强度摘要',
+        'strengthDisplayDefault': '强度选择', 'insertStart': '插入起点', 'insertStop': '插入终点',
+        'featureCoordinateSystem': '坐标系统',
+    },
+    'context': {'relationships': '关联元件', 'host': '宿主', 'type': '类型', 'unit': '结构', 'references': '引用'},
+    'experiment': {
+        'author': '作者', 'date': '日期', 'references': '引用', 'records': '记录原值',
+        'globalEnvironment': '整体条件原值', 'methodID': '方法编号',
+    },
+    'calibration': {'date': '日期', 'author': '作者', 'partIDs': '元件', 'contextIDs': '背景', 'experimentIDs': '实验'},
+    'method': {'author': '作者', 'date': '日期', 'references': '引用', 'operations': '步骤原文'},
 }
 
 
@@ -46,17 +47,6 @@ def readable(value, depth=0, language='zh'):
         return '\n'.join('  ' * depth + f'{index + 1}. ' + readable(item, depth + 1, language)
                          for index, item in enumerate(value)) or ('No records' if language == 'en' else '无记录')
     return str(value)
-
-
-def requested_fields(question: str, kind: str) -> list[str]:
-    if re.search(r'全部字段|完整字段|所有元数据|\ball fields\b', question, re.I):
-        return ['ID', 'name'] + [name for name in FIELDS[kind] if name not in ('relationships', 'originals')]
-    if kind == 'calibration':
-        return ['date', 'author', 'partIDs', 'contextIDs', 'experimentIDs']
-    if '序列长度' in question:
-        question = question.replace('序列长度', 'sequenceLength')
-    return [name for name, words in FIELDS.get(kind, {}).items()
-            if any(re.search(re.escape(word), question, re.I) for word in words)]
 
 
 async def visible_fields(gpcs, result, obj, question: str, names: list[str], *, segment: int | None = None,
@@ -126,7 +116,7 @@ async def visible_fields(gpcs, result, obj, question: str, names: list[str], *, 
     lines = []
     for item in shown:
         value = text(result['answerLanguage'], 'field_missing') if item.state == 'missing' else text(result['answerLanguage'], 'unknown') if item.state == 'null' else readable(item.value, language=result['answerLanguage'])
-        label = item.name if result['answerLanguage'] == 'en' else FIELDS.get(obj['type'], {}).get(item.name, (item.name,))[0]
+        label = item.name if result['answerLanguage'] == 'en' else _FIELD_LABELS.get(obj['type'], {}).get(item.name, item.name)
         if item.representation != 'value':
             label += text(result['answerLanguage'], 'characters', start=item.offset + 1, end=item.offset + len(item.value), total=item.totalCharacters)
         lines.append(label + ':\n' + value)

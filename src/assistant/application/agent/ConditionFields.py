@@ -5,9 +5,8 @@ from dataclasses import dataclass
 from assistant.application.query.QueryPlan import MAX_SEARCH_CONDITIONS, Condition, DialogueAction, QueryPlan, Requirement, SearchAction
 from assistant.application.agent.ConditionOperands import predicate_ends_at, unit_matches, value_span
 from assistant.application.agent.QueryIntent import QUOTED_NAME, display_operand, without_format_examples
+from assistant.domain.Vocabulary import CONDITION_FIELD_ALIASES as FIELD_ALIASES
 
-
-FIELD_ALIASES: dict[str, str] = {'培养基': 'Medium'}
 
 # These descriptions were already supported for the two numeric fields.
 _FIELD_DESCRIPTIONS = {'温度': 'Temperature', '时间': 'Time'}
