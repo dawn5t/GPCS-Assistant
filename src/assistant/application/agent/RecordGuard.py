@@ -593,13 +593,19 @@ def _only_missing_experiment_unresolved(unresolved: list[str]) -> bool:
     return True
 
 
+_ZH_POSSESSIVE_PROJECTION = re.compile(
+    r'(?<=(?:列出|给出|给我|显示|提供|输出|核对|查看|查询|返回))\s*(?:它的|其|该记录的|这条记录的|这行的)',
+)
+
+
 def _apply_presentation(merged: QueryPlan, proposal: V2Proposal, message: str,
                         previous: QueryPlan | None = None) -> None:
     prev_pres = previous.presentation if previous is not None else None
     if prev_pres is None and merged.presentation.columns:
         probe = merged.model_copy(deep=True)
         probe.presentation.columns = []
-        record_projection(probe, message, previous=None)
+        probe_message = _ZH_POSSESSIVE_PROJECTION.sub('', message)
+        record_projection(probe, probe_message, previous=None)
         if probe.presentation.columns:
             explicit_cols = set(probe.presentation.columns)
             merged.presentation.columns = [

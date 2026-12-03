@@ -1125,8 +1125,11 @@ def test_multiturn_validation_retry_still_rejects_locked_continuation_change():
         expect_plan_unverified(client, 'mt-hijack-2', t2, conversationId=r1['conversationId'])
 
 
-def test_unrequested_record_id_column_is_trimmed_when_explicit_columns_exclude_it():
-    t1 = '请查记录号 1_5 的测量名、原值、单位和出处。'
+@pytest.mark.parametrize('t1', [
+    '请查记录号 1_5 的测量名、原值、单位和出处。',
+    '我只有记录号 1_5，想核对它的测量名、原值、单位和出处。',
+])
+def test_unrequested_record_id_column_is_trimmed_when_explicit_columns_exclude_it(t1):
     t2 = '所属实验是 Exp-Alpha，其他列要求不变。'
     p1 = {
         'action': {'tool': 'record_measurements', 'target': {'mode': 'reference', 'reference': 'demonstrative', 'type': 'experiment'}, 'recordId': '1_5'},
