@@ -26,7 +26,7 @@ from assistant.infrastructure.GPCSClient import GPCS
 INSTRUCTION = """
 Choose one read-only operation.
 For part_experiments (one row per experiment) and measurements of a part (one row per measurement),
-specify the complete literal target or a grounded page reference. To narrow relationships, put the
+specify the complete literal target (with match="exact" for named lookups) or a grounded page reference. To narrow relationships, put the
 relevant original words in scopeQuote. Displaying a relationship label does not narrow the set. With
 unrestricted links include direct-records AND context-records.
 For record_measurements (one saved measurement record of an experiment), bind target (type=experiment)
@@ -52,8 +52,10 @@ replacing a value, adding or removing one bound/filter), prefer returning the CO
 conditions list (omitting any condition removed by the user and keeping all unchanged ones).
 Use resultRange=all when the user requests the whole set. Retain columns in order and use
 sourcePlacement=afterTable when requested. In these migrated operations requirements and character
-offsets are optional. Do not invent missing constraints. For diagnostics return the COMPLETE proposal
-again. If given currentCandidates, use candidateId only when the user selects that entry; preserve the
+offsets are optional. Do not invent missing constraints. When fixing validationFeedback in the same turn,
+return the COMPLETE proposal again changing only the disputed field(s) and keeping the same continuation
+and basis as previousPlan (never set continuation="revision" or basis="failed" to describe a retry).
+If given currentCandidates, use candidateId only when the user selects that entry; preserve the
 original operation and output. A different explicit task starts a new query with continuation="new".
 For other tools follow the compatibility contract below, including its requirements.
 """
@@ -469,6 +471,13 @@ async def propose(model, message, payload, legacy_instruction, current, previous
             errors = model.validation_errors
         else:
             plan = proposal.query_plan()
+            if (baseline is not None and active_last is None and active_failed_request is None
+                    and 'continuation' not in allowed and 'basis' not in allowed
+                    and baseline.continuation == 'new' and baseline.basis is None
+                    and plan.continuation == 'revision' and plan.basis in (None, 'failed')):
+                plan.continuation = 'new'
+                plan.basis = None
+                proposal = proposal.model_copy(update={'continuation': 'new', 'basis': None})
             effective_allowed = (
                 allowed | {'presentation'}
                 if ('tool' in allowed and isinstance(plan.action, DialogueAction))

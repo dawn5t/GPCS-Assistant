@@ -1049,3 +1049,78 @@ def test_switch_to_new_followed_by_retry_feedback_updates_previous_plan_continua
     assert calls[-1]['previousPlan'].get('continuation', 'new') == 'new'
     assert queries == [{'hosts': ['Escherichia coli']}]
 
+
+def test_first_turn_validation_retry_ignores_spurious_revision_failed_label():
+    q = '查元件 DupPart 直接或背景关联了哪些实验。'
+    p_call1 = {
+        'continuation': 'new',
+        'action': {
+            'tool': 'part_experiments',
+            'target': {'mode': 'name', 'type': 'part', 'value': 'DupPart', 'match': 'contains'},
+            'relationshipKinds': ['direct-records', 'context-records'],
+        },
+        'presentation': {'columns': ['experimentId', 'source']},
+    }
+    p_call2 = {
+        'continuation': 'revision',
+        'basis': 'failed',
+        'action': {
+            'tool': 'part_experiments',
+            'target': {'mode': 'name', 'type': 'part', 'value': 'DupPart', 'match': 'exact'},
+            'relationshipKinds': ['direct-records', 'context-records'],
+        },
+        'presentation': {'columns': ['experimentId', 'source']},
+    }
+
+    def handler(request):
+        if request.url.path == '/api/part/view':
+            if 'filter' in request.url.params:
+                return httpx.Response(200, json={'items': [{'ID': 101, 'name': 'DupPart'}, {'ID': 102, 'name': 'DupPart'}]})
+            return httpx.Response(200, json={'items': []})
+        if request.url.path == '/api/part/detail/101':
+            return httpx.Response(200, json={'ID': 101, 'name': 'DupPart'})
+        if request.url.path == '/api/part/detail/102':
+            return httpx.Response(200, json={'ID': 102, 'name': 'DupPart'})
+        raise AssertionError(request.url.path)
+
+    client, calls = v2_client({q: [p_call1, p_call2]}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = ask(client, 'retry-rev-1', q)
+    assert ans['status'] == 'clarification'
+    assert len(ans['candidates']) == 2
+    assert len(calls) == 2
+
+
+def test_multiturn_validation_retry_still_rejects_locked_continuation_change():
+    t1 = '查找培养基为 LB 的实验。'
+    t2 = '查找宿主为大肠杆菌的实验。'
+    p1 = {'action': {'tool': 'experiment_search', 'conditions': [{'field': 'Medium', 'op': 'eq', 'value': 'LB'}]}}
+    p2_bad = {
+        'continuation': 'new',
+        'action': {'tool': 'experiment_search', 'hosts': [{'value': 'Escherichia coli', 'match': 'exact'}], 'includeMethods': True},
+    }
+    p2_hijack = {
+        'continuation': 'revision',
+        'basis': 'failed',
+        'action': {'tool': 'experiment_search', 'hosts': [{'value': 'Escherichia coli', 'match': 'exact'}], 'includeMethods': False},
+    }
+
+    def handler(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        if request.url.path == '/api/experiment/search':
+            conds = [json.loads(c) for c in request.url.params.get_list('condition')]
+            return httpx.Response(200, json={
+                'generation': 'g1', 'total': 0, 'items': [], 'hasMore': False, 'nextCursor': None,
+                'conditionFieldChecks': [{'field': c['field'], 'state': 'present'} for c in conds],
+            })
+        raise AssertionError(request.url.path)
+
+    client, _ = v2_client({t1: p1, t2: [p2_bad, p2_hijack]}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'mt-hijack-1', t1)
+        assert r1['status'] == 'empty'
+        expect_plan_unverified(client, 'mt-hijack-2', t2, conversationId=r1['conversationId'])
+
