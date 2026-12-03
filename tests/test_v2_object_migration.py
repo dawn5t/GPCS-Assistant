@@ -827,3 +827,30 @@ def test_page_scoped_part_revision_works_after_active_and_planned_execution_fail
     assert len(calls2) == 2 and a2['status'] == 'answer'
     assert any(s['sourceId'] == 'part:85' for s in a2['sources'])
     assert a2['appliedQuery']['relationshipKinds'] == ['direct-records']
+
+
+def test_part_reference_preserves_excluded_page_and_failed_target_disambiguation():
+    # 1. Excluded page part must not be read via demonstrative reference.
+    reads: list[str] = []
+    q_excl = '不是元件 85，列出这个元件的关联实验。'
+    p_demo = {'action': {'tool': 'part_experiments', 'target': {'mode': 'reference', 'type': 'part', 'reference': 'demonstrative'}}}
+    client1, _ = v2_client({q_excl: p_demo}, base_upstream(reads))
+    with client1:
+        client1.get('/assistant/capabilities')
+        r_excl = ask(client1, 'ex-1', q_excl, pageObject={'type': 'part', 'id': '85'})
+    assert r_excl['status'] == 'clarification'
+    assert not any('/part/85/' in r or '/part/detail/85' in r for r in reads)
+
+    # 2. Failed part request followed by demonstrative reference on a different page must disambiguate.
+    reads.clear()
+    q_fail = '列出元件 84 的关联实验。'
+    q_follow = '列出它的关联实验。'
+    client2, _ = v2_client({q_fail: httpx.Response(503, json={'error': 'temporary'}), q_follow: p_demo}, base_upstream(reads))
+    with client2:
+        client2.get('/assistant/capabilities')
+        err = client2.post('/assistant/query', json={'requestId': 'fp-d1', 'scopeKey': 'fixture', 'locale': 'zh', 'message': q_fail})
+        assert err.status_code == 503
+        cid = err.json()['conversationId']
+        r_dis = ask(client2, 'fp-d2', q_follow, {'conversationId': cid}, pageObject={'type': 'part', 'id': '85'})
+    assert r_dis['status'] == 'clarification'
+    assert not any('/part/85/' in r or '/part/detail/85' in r for r in reads)

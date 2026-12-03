@@ -119,7 +119,7 @@ _HOST_REMOVE_CUE = re.compile(
     re.I,
 )
 _NEGATED_CONDITION_OP = re.compile(
-    r'!=|≠|不等于|不为|不叫|不是\s*["“「『]?$|'
+    r'!=|≠|不等于|不为|不叫|不是\s*(?:["“「『]|$)|'
     r'\b(?:not\s+equal(?:\s+to)?|does\s+not\s+(?:equal|contain)|doesn[\'’]t\s+(?:equal|contain)|is\s+not|isn[\'’]t)\b',
     re.I,
 )

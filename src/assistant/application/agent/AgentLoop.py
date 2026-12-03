@@ -19,7 +19,7 @@ from assistant.application.agent.QueryIntent import (
 from assistant.application.agent.RecordGuard import PendingRecordState
 from assistant.application.agent.RecordProjection import record_projection
 from assistant.application.agent.SearchGuard import PendingSearchState
-from assistant.application.agent.Validation import identifies_successful_task, resolve_reference
+from assistant.application.agent.Validation import identifies_successful_task
 from assistant.application.conversation.Conversation import PendingChoice, PendingClarification, QueryState
 from assistant.application.query.QueryPlan import (
     CatalogAction, DialogueAction, MethodAction, ObjectAction, PlannedQuery, PlanUnverified, QueryPlan,
@@ -476,12 +476,7 @@ def _evaluate_part(proposal: V2Proposal, plan: QueryPlan, message: str,
             and not has_verified_prev_part):
         issues['target'] = 'The previous part is unavailable. Ask for its identity.'
     if not issues:
-        bound: SessionObject | None = None
-        if plan.action.target.mode == 'id':
-            bound = {'type': 'part', 'id': plan.action.target.id}
-        elif plan.action.target.mode == 'reference':
-            bound = resolve_reference(plan.action.target, current, previous)
-        return ExecutePlan(plan, message, bound_target=bound, page=current)
+        return ExecutePlan(plan, message)
     if 'capacity' in issues:
         if issues['capacity'].startswith('Clarify'):
             reason = 'association_scope' if 'association_scope' in issues['capacity'] else 'association_context_measurements'

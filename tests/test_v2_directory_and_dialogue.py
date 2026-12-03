@@ -568,3 +568,13 @@ def test_v2_unplanned_or_short_value_narrowing_executes_and_negation_is_blocked(
         w_neg = ask(client_neg, 'orn-1', q1)
         r_neg = ask(client_neg, 'orn-2', q2_neg, w_neg)
     assert len(calls_neg) == 2 and r_neg['status'] == 'unsupported' and reads == []
+
+    # Whole-clause quoted negation combined with host filter must NOT be silently widened when model drops negation.
+    reads.clear()
+    q_drop_neg = '查宿主为酿酒酵母且培养基不是“LB”的实验。'
+    p_widened = {'action': {'tool': 'experiment_search', 'hosts': [{'value': 'Saccharomyces cerevisiae', 'match': 'exact'}]}}
+    client_w, calls_w, _ = v2_client({q_drop_neg: p_widened}, base_upstream(reads))
+    with client_w:
+        client_w.get('/assistant/capabilities')
+        ans_w = ask(client_w, 'dn-1', q_drop_neg)
+    assert len(calls_w) == 1 and ans_w['status'] == 'unsupported' and reads == []
