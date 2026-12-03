@@ -7,11 +7,11 @@ from typing import Literal
 from assistant.contracts.Contracts import Answer, Notice, Query
 from assistant.infrastructure.History import History
 from assistant.application.query.QueryPlan import DataIntent
-from assistant.application.query.QueryPlan import ExperimentSearch
 from assistant.Settings import Settings
 from assistant.application.query.QueryPlan import MissingSlot, PlannedQuery, PlanUnverified, QueryPlan, SessionObject, Target, TargetKind, UnverifiedDraft
 from assistant.application.query.Associations import AssociationState
 from assistant.application.query.AssociationSummary import SummaryState
+from assistant.application.query.Pagination import SearchPageState
 from assistant.application.conversation.Reply import ReplyOptions, reply_options
 from assistant.i18n.Catalog import Language, text
 from uuid import uuid4
@@ -28,28 +28,12 @@ class PendingChoice:
     method_directory: bool = False
 
 @dataclass
-class PendingPage:
-    token: str
-    question: str
-    search: ExperimentSearch
-    cursor: str
-    generation: str
-    query_id: str
-    total: int
-    seen_count: int
-    last_id: int
-    reply: ReplyOptions = field(default_factory=ReplyOptions)
-    plan: QueryPlan | None = None
-    kind: Literal['experiment_search'] = 'experiment_search'
-
-
-@dataclass
 class PendingQuery:
     token: str
     plan: QueryPlan
     reply: ReplyOptions
-    kind: Literal['part_experiments','fields','method_search']
-    state: AssociationState | SummaryState | None = None
+    kind: Literal['experiment_search', 'part_experiments', 'fields', 'method_search']
+    state: SearchPageState | AssociationState | SummaryState | None = None
     query_id: str = ''
     generation: str | None = None
 
@@ -81,7 +65,7 @@ class QueryState:
     related: list[SessionObject] = field(default_factory=list)
     current: SessionObject | None = None
     page: SessionObject | None = None
-    pending_page: PendingPage | PendingQuery | None = None
+    pending_page: PendingQuery | None = None
     clarification: PendingClarification | None = None
     last_query: PlannedQuery | None = None
     failed_request: Query | None = None

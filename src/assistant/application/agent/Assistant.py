@@ -8,7 +8,7 @@ from uuid import uuid4
 
 
 from assistant.contracts.Failure import Failure
-from assistant.application.conversation.Reply import QueryError, ReplyOptions, reply_options
+from assistant.application.conversation.Reply import ReplyOptions, reply_options
 from assistant.i18n.Catalog import condition_field_label, entity_label, error_text, text
 from assistant.contracts.Contracts import ObjectRef
 from assistant.application.conversation.Conversation import PendingChoice, PendingClarification, QueryState, SessionObject
@@ -27,7 +27,7 @@ from assistant.application.query.QueryPlan import ExperimentSearch, SearchCondit
 from assistant.application.query.Associations import association_page, AssociationState
 from assistant.application.query.AssociationSummary import summary_page
 from assistant.application.query.Measurements import record_measurements
-from assistant.application.query.Pagination import search_pages
+from assistant.application.query.Pagination import SearchPageState, search_pages
 from assistant.application.agent.Summary import summarize
 from assistant.application.agent.QueryIntent import (
     OVERALL, has_named_target, numbered_mentions, record_operand_texts, short_context_scope, typed_reference,
@@ -181,20 +181,41 @@ class Assistant:
         if body.pageCursor:
             if pending is None or pending.token != body.pageCursor:
                 raise Failure(409, 'page_expired', 'Pagination cursor does not match active state.')
-            options=pending.reply
-            result.update(answerLanguage=options.language,responseStyle=options.style)
-            if isinstance(pending,PendingQuery):
-                proposal=pending.plan
-                selected_obj = (resolve_reference(proposal.action.target, page, session.current)
-                                if isinstance(proposal.action, ObjectAction) else None)
-            else:
-                await search_pages(gpcs,result,None,session,body,plan=pending.plan)
-                if pending.plan:
-                    result['display']=dict(format=pending.plan.presentation.format,columns=pending.plan.presentation.columns,sourcePlacement=pending.plan.presentation.sourcePlacement,unavailableColumns=[c for c in pending.plan.presentation.columns if c not in SUPPORTED_COLUMNS['experiment_search']],columnIssues=[])
-                    _applied_search(result, pending.plan.action)
-                    if session.pending_page: session.pending_page.plan=pending.plan
-                self._limit_continuation(session,result)
+            options = pending.reply
+            result.update(answerLanguage=options.language, responseStyle=options.style)
+            proposal = pending.plan
+            if pending.kind == 'experiment_search':
+                if not isinstance(pending.state, SearchPageState):
+                    raise Failure(409, 'page_expired', 'Experiment search continuation state is missing.')
+                try:
+                    state = await search_pages(
+                        gpcs, result, None,
+                        query_id=pending.state.query_id,
+                        all_results=isinstance(proposal.action, SearchAction) and proposal.action.resultRange == 'all',
+                        state=pending.state,
+                    )
+                except Failure as exc:
+                    if exc.status == 409:
+                        session.pending_page = None
+                    raise
+                session.pending_page = (
+                    PendingQuery(state.token, proposal, options, 'experiment_search', state, query_id=state.query_id)
+                    if state else None
+                )
+                if proposal:
+                    result['display'] = dict(
+                        format=proposal.presentation.format,
+                        columns=proposal.presentation.columns,
+                        sourcePlacement=proposal.presentation.sourcePlacement,
+                        unavailableColumns=[c for c in proposal.presentation.columns if c not in SUPPORTED_COLUMNS['experiment_search']],
+                        columnIssues=[],
+                    )
+                    if isinstance(proposal.action, SearchAction):
+                        _applied_search(result, proposal.action)
+                self._limit_continuation(session, result)
                 return result
+            selected_obj = (resolve_reference(proposal.action.target, page, session.current)
+                            if isinstance(proposal.action, ObjectAction) else None)
         elif selection:
             choice=session.pending
             obj=choice.candidates.get(selection) if choice else None
@@ -332,8 +353,8 @@ class Assistant:
                 reason = action.reason if action.reason in ('greeting', 'thanks', 'help', 'query_paused') else 'help'
                 result.update(status='answer', summary=text(options.language, reason))
             return result
-        if isinstance(action,SearchAction):
-            operators={'eq':'=','contains':'#','gt':'>','gte':'>=','lt':'<','lte':'<='}
+        if isinstance(action, SearchAction):
+            operators = {'eq': '=', 'contains': '#', 'gt': '>', 'gte': '>=', 'lt': '<', 'lte': '<='}
             search = ExperimentSearch(
                 hosts=[host.value for host in action.hosts],
                 conditions=[SearchCondition(condition.field, operators[condition.op], condition.value,
@@ -341,12 +362,23 @@ class Assistant:
                             for condition, requested in zip(action.conditions, requested_fields, strict=True)],
                 methods=action.includeMethods, host_groups=any(host.match == 'group' for host in action.hosts),
             )
-            await search_pages(gpcs,result,search,session,body,plan=proposal)
+            session.pending_page = None
+            try:
+                state = await search_pages(
+                    gpcs, result, search,
+                    query_id=body.requestId,
+                    all_results=action.resultRange == 'all',
+                )
+            except Failure as exc:
+                if exc.status == 409:
+                    session.pending_page = None
+                raise
+            session.pending_page = (
+                PendingQuery(state.token, proposal, options, 'experiment_search', state, query_id=state.query_id)
+                if state else None
+            )
             _applied_search(result, action)
-            if session.pending_page:
-                session.pending_page.plan=proposal
-                session.pending_page.reply=options
-            self._limit_continuation(session,result)
+            self._limit_continuation(session, result)
             _remember_query(session, result, proposal, question, requested_fields)
             return result
         if isinstance(action,CatalogAction):
@@ -479,17 +511,14 @@ class Assistant:
             _remember_query(session, result, proposal, question, obj=obj)
         return result
 
-    def _limit_continuation(self,session,result):
-        pending=session.pending_page
+    def _limit_continuation(self, session, result):
+        pending = session.pending_page
         if pending is None or pending.plan is None:
             return
-        size=len(pending.plan.model_dump_json().encode())+len(pending.token.encode())+len((pending.generation or '').encode())
-        if isinstance(pending,PendingQuery):
-            if pending.state is not None:
-                size+=len(json.dumps(asdict(pending.state),ensure_ascii=False).encode())
-        else:
-            size+=len(json.dumps(asdict(pending.search),ensure_ascii=False).encode())+len(pending.cursor.encode())
-        if size<=self.config.continuation_state_bytes:
+        size = len(pending.plan.model_dump_json().encode()) + len(pending.token.encode()) + len((pending.generation or '').encode())
+        if pending.state is not None:
+            size += len(json.dumps(asdict(pending.state), ensure_ascii=False).encode())
+        if size <= self.config.continuation_state_bytes:
             return
         session.pending_page=None
         if result.get('experimentSearch'): result['experimentSearch']['coverage']['nextCursor']=None

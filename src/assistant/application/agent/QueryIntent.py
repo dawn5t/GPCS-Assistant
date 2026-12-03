@@ -2,8 +2,14 @@
 import re
 from typing import Literal
 from assistant.application.query.QueryPlan import Target, TargetKind
-from assistant.application.conversation.Reply import QueryError
 from assistant.contracts.Contracts import ObjectRef, EntityKind
+from assistant.i18n.Catalog import text
+
+
+class QueryError(ValueError):
+    def __init__(self, code: str):
+        self.code = code
+        super().__init__(text('zh', code))
 
 
 METHOD_ENTITY = r'(?:实验)?方法|\bmethods?\b'
