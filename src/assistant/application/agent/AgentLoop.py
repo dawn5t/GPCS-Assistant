@@ -19,7 +19,7 @@ from assistant.application.agent.QueryIntent import (
 from assistant.application.agent.RecordGuard import PendingRecordState
 from assistant.application.agent.RecordProjection import record_projection
 from assistant.application.agent.SearchGuard import PendingSearchState
-from assistant.application.agent.Validation import identifies_successful_task
+from assistant.application.agent.Validation import identifies_successful_task, resolve_reference
 from assistant.application.conversation.Conversation import PendingChoice, PendingClarification, QueryState
 from assistant.application.query.QueryPlan import (
     CatalogAction, DialogueAction, MethodAction, ObjectAction, PlannedQuery, PlanUnverified, QueryPlan,
@@ -476,7 +476,12 @@ def _evaluate_part(proposal: V2Proposal, plan: QueryPlan, message: str,
             and not has_verified_prev_part):
         issues['target'] = 'The previous part is unavailable. Ask for its identity.'
     if not issues:
-        return ExecutePlan(plan, message)
+        bound: SessionObject | None = None
+        if plan.action.target.mode == 'id':
+            bound = {'type': 'part', 'id': plan.action.target.id}
+        elif plan.action.target.mode == 'reference':
+            bound = resolve_reference(plan.action.target, current, previous)
+        return ExecutePlan(plan, message, bound_target=bound, page=current)
     if 'capacity' in issues:
         if issues['capacity'].startswith('Clarify'):
             reason = 'association_scope' if 'association_scope' in issues['capacity'] else 'association_context_measurements'
@@ -506,7 +511,7 @@ def _evaluate_proposal(proposal: V2Proposal, plan: QueryPlan, message: str,
             return SwitchToNew()
         if RecordGuard.record_read(proposal):
             return RecordGuard.check_record_new(
-                proposal, pending.question + '\n' + message, current or pending.page, previous,
+                proposal, pending.question + '\n' + message, pending.page or current, previous,
             )
         return SwitchToNew()
 
@@ -659,11 +664,23 @@ def _evaluate_proposal(proposal: V2Proposal, plan: QueryPlan, message: str,
                         )
                     if action.target.mode in ('id', 'name'):
                         rebuilt = proposal.model_copy(update={'continuation': 'new', 'basis': None})
+                        cur_ids = requested_object_ids(
+                            numbered_mentions(message, request_kind=action.target.type),
+                            action.target.type,
+                        )
+                        eval_msg = (
+                            message
+                            if (action.target.mode == 'id' and cur_ids == {action.target.id}
+                                and action.tool in ('part_experiments', 'object_details', 'measurements'))
+                            or (action.target.mode == 'name' and has_named_target(message)
+                                and action.tool in ('part_experiments', 'object_details', 'measurements'))
+                            else combined_msg
+                        )
                         if ActionGuard.part_read(rebuilt):
-                            return _with_failed_page(_evaluate_part(rebuilt, rebuilt.query_plan(), combined_msg, failed_page, None, context))
+                            return _with_failed_page(_evaluate_part(rebuilt, rebuilt.query_plan(), eval_msg, failed_page, None, context))
                         if RecordGuard.record_read(rebuilt):
-                            return _with_failed_page(RecordGuard.check_record_new(rebuilt, combined_msg, failed_page, None))
-                        return _with_failed_page(ObjectGuard.check_object_new(rebuilt, combined_msg, failed_page, None))
+                            return _with_failed_page(RecordGuard.check_record_new(rebuilt, eval_msg, failed_page, None))
+                        return _with_failed_page(ObjectGuard.check_object_new(rebuilt, eval_msg, failed_page, None))
                 elif isinstance(action, SearchAction):
                     rebuilt = proposal.model_copy(update={'continuation': 'new', 'basis': None})
                     return SearchGuard.check_search_new(rebuilt, combined_msg)

@@ -148,17 +148,20 @@ def test_all_five_guard_modules_respect_dependency_boundaries():
         tree = ast.parse((agent_dir / name).read_text(encoding='utf-8'), filename=name)
         forbidden = forbidden_all + (
             ('assistant.application.agent.ObjectGuard', 'assistant.application.agent.SearchGuard')
-            if name == 'DirectoryGuard.py' else ()
+            if name == 'DirectoryGuard.py'
+            else ('assistant.application.agent.ConditionFields',) if name == 'SearchGuard.py' else ()
         )
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     assert not any(alias.name == f or alias.name.startswith(f + '.') for f in forbidden), (name, alias.name)
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                assert not any(node.module == f or node.module.startswith(f + '.') for f in forbidden), (name, node.module)
-                for alias in node.names:
-                    full = f'{node.module}.{alias.name}'
-                    assert not any(full == f or full.startswith(f + '.') for f in forbidden), (name, full)
+            elif isinstance(node, ast.ImportFrom):
+                assert node.level == 0, (name, node.module, node.level)
+                if node.module:
+                    assert not any(node.module == f or node.module.startswith(f + '.') for f in forbidden), (name, node.module)
+                    for alias in node.names:
+                        full = f'{node.module}.{alias.name}'
+                        assert not any(full == f or full.startswith(f + '.') for f in forbidden), (name, full)
 
 
 def test_v2_instruction_is_self_contained_with_all_eight_clauses():
@@ -537,3 +540,31 @@ def test_v2_unplanned_condition_reply_retains_original_condition_with_short_valu
         r2 = ask(client, 'ucr-2', q2, w1)
     assert len(calls) == 2 and r2['status'] == 'answer'
     assert any('/experiment/search' in r for r in reads)
+
+
+def test_v2_unplanned_or_short_value_narrowing_executes_and_negation_is_blocked():
+    reads: list[str] = []
+    q1 = '查培养基为 LB 或 YPD 的实验。'
+    p1 = {'action': {'tool': 'unsupported', 'reason': 'condition_combination'}}
+    q2_ok = '就 LB'
+    q2_neg = '不是 LB'
+    p2 = {
+        'continuation': 'clarification',
+        'action': {'tool': 'experiment_search', 'conditions': [{'field': 'Medium', 'op': 'eq', 'value': 'LB', 'scope': 'record'}]},
+    }
+    client, calls, _ = v2_client({q1: p1, q2_ok: p2}, base_upstream(reads))
+    with client:
+        client.get('/assistant/capabilities')
+        w1 = ask(client, 'or-1', q1)
+        assert w1['status'] == 'unsupported' and reads == []
+        r2 = ask(client, 'or-2', q2_ok, w1)
+    assert len(calls) == 2 and r2['status'] == 'answer'
+    assert any('/experiment/search' in r for r in reads)
+
+    reads.clear()
+    client_neg, calls_neg, _ = v2_client({q1: p1, q2_neg: p2}, base_upstream(reads))
+    with client_neg:
+        client_neg.get('/assistant/capabilities')
+        w_neg = ask(client_neg, 'orn-1', q1)
+        r_neg = ask(client_neg, 'orn-2', q2_neg, w_neg)
+    assert len(calls_neg) == 2 and r_neg['status'] == 'unsupported' and reads == []

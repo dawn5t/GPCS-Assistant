@@ -161,11 +161,13 @@ def test_guard_modules_do_not_import_planning_conversation_or_i18n():
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     assert not any(alias.name == f or alias.name.startswith(f + '.') for f in forbidden), (name, alias.name)
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                assert not any(node.module == f or node.module.startswith(f + '.') for f in forbidden), (name, node.module)
-                for alias in node.names:
-                    full = f'{node.module}.{alias.name}'
-                    assert not any(full == f or full.startswith(f + '.') for f in forbidden), (name, full)
+            elif isinstance(node, ast.ImportFrom):
+                assert node.level == 0, (name, node.module, node.level)
+                if node.module:
+                    assert not any(node.module == f or node.module.startswith(f + '.') for f in forbidden), (name, node.module)
+                    for alias in node.names:
+                        full = f'{node.module}.{alias.name}'
+                        assert not any(full == f or full.startswith(f + '.') for f in forbidden), (name, full)
 
 
 @pytest.mark.parametrize('question', [
@@ -736,3 +738,92 @@ def test_revoked_part_single_probe_context_budget_and_contrastive_name():
     assert len(calls2) == 1
     assert rc['status'] == 'clarification'
     assert {c['id'] for c in rc['candidates']} == {'5', '6'}
+
+
+def test_pending_target_allows_explicit_same_entity_tool_switches():
+    # 1. Pending object_details(experiment) -> explicit experiment_method switches tools.
+    reads: list[str] = []
+    q_det_wait = '查看那个实验的基本信息。'
+    p_det_wait = {'action': {'tool': 'object_details', 'target': {'mode': 'reference', 'type': 'experiment', 'reference': 'demonstrative'}}}
+    q_to_meth = '实验 77 登记了什么方法？'
+    p_to_meth = {'action': {'tool': 'experiment_method', 'target': {'mode': 'id', 'type': 'experiment', 'id': '77'}, 'content': 'registration'}}
+    client1, _ = v2_client({q_det_wait: p_det_wait, q_to_meth: p_to_meth}, base_upstream(reads))
+    with client1:
+        client1.get('/assistant/capabilities')
+        w1 = ask(client1, 'ts-1', q_det_wait)
+        assert w1['status'] == 'clarification' and reads == []
+        r1 = ask(client1, 'ts-2', q_to_meth, w1)
+    assert r1['status'] == 'answer' and any(s['sourceId'] == 'method:5' for s in r1['sources'])
+
+    # 2. Pending experiment_method(experiment) -> explicit object_details switches tools.
+    reads.clear()
+    q_meth_wait = '那个实验登记了什么方法？'
+    p_meth_wait = {'action': {'tool': 'experiment_method', 'target': {'mode': 'reference', 'type': 'experiment', 'reference': 'demonstrative'}, 'content': 'registration'}}
+    q_to_det = '查看实验 77 的详情。'
+    p_to_det = {'action': {'tool': 'object_details', 'target': {'mode': 'id', 'type': 'experiment', 'id': '77'}}}
+    client2, _ = v2_client({q_meth_wait: p_meth_wait, q_to_det: p_to_det}, base_upstream(reads))
+    with client2:
+        client2.get('/assistant/capabilities')
+        w2 = ask(client2, 'ts-3', q_meth_wait)
+        r2 = ask(client2, 'ts-4', q_to_det, w2)
+    assert r2['status'] in ('answer', 'sources_only')
+    assert not any('/method/detail/' in r for r in reads)
+
+    # 3. Pending object_details(experiment) -> explicit record_measurements switches tools.
+    reads.clear()
+    q_to_rec = '查实验 77 的记录 QA-2_5 的原值。'
+    p_to_rec = {'action': {'tool': 'record_measurements', 'target': {'mode': 'id', 'type': 'experiment', 'id': '77'}, 'recordId': 'QA-2_5'}}
+    client3, _ = v2_client({q_det_wait: p_det_wait, q_to_rec: p_to_rec}, base_upstream(reads))
+    with client3:
+        client3.get('/assistant/capabilities')
+        w3 = ask(client3, 'ts-5', q_det_wait)
+        r3 = ask(client3, 'ts-6', q_to_rec, w3)
+    assert r3['status'] == 'answer'
+    assert [(f['recordId'], f['value']) for f in r3['facts']] == [('QA-2_5', 0)]
+
+
+def test_page_scoped_part_revision_works_after_active_and_planned_execution_failure():
+    # 1. Execution-stage 503 (failed_plan is not None) on page-scoped part_experiments -> revision keeps part 85 in 1 call.
+    reads: list[str] = []
+    fail_85 = {'flag': True}
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        if request.url.path == '/api/part/85/experiments' and fail_85['flag']:
+            return httpx.Response(503, json={'detail': 'Temporary outage'})
+        return base_upstream(reads)(request)
+
+    q1 = '列出当前页元件的关联实验。'
+    q2 = '只看直接关联的。'
+    p1 = {'action': {'tool': 'part_experiments', 'target': {'mode': 'reference', 'type': 'part', 'reference': 'page'}}}
+    p2 = {
+        'continuation': 'revision',
+        'action': {'tool': 'part_experiments', 'target': {'mode': 'reference', 'type': 'part', 'reference': 'page'},
+                   'relationshipKinds': ['direct-records']},
+        'scopeQuote': '只看直接关联',
+    }
+    client, calls = v2_client({q1: p1, q2: p2}, upstream)
+    with client:
+        client.get('/assistant/capabilities')
+        err = client.post('/assistant/query', json={
+            'requestId': 'pf-1', 'scopeKey': 'fixture', 'locale': 'zh',
+            'message': q1, 'pageObject': {'type': 'part', 'id': '85'},
+        })
+        assert err.status_code == 503
+        cid = err.json()['conversationId']
+        fail_85['flag'] = False
+        r2 = ask(client, 'pf-2', q2, {'conversationId': cid})
+    assert len(calls) == 2 and r2['status'] == 'answer'
+    assert any(s['sourceId'] == 'part:85' for s in r2['sources'])
+    assert r2['appliedQuery']['relationshipKinds'] == ['direct-records']
+
+    # 2. Successful page-scoped activeTask -> revision keeping reference='page' after leaving page stays on part 85.
+    reads.clear()
+    client2, calls2 = v2_client({q1: p1, q2: p2}, base_upstream(reads))
+    with client2:
+        client2.get('/assistant/capabilities')
+        a1 = ask(client2, 'pa-1', q1, pageObject={'type': 'part', 'id': '85'})
+        assert a1['status'] == 'answer'
+        a2 = ask(client2, 'pa-2', q2, a1)
+    assert len(calls2) == 2 and a2['status'] == 'answer'
+    assert any(s['sourceId'] == 'part:85' for s in a2['sources'])
+    assert a2['appliedQuery']['relationshipKinds'] == ['direct-records']

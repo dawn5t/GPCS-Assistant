@@ -119,8 +119,8 @@ _HOST_REMOVE_CUE = re.compile(
     re.I,
 )
 _NEGATED_CONDITION_OP = re.compile(
-    r'!=|≠|不等于|不为|不叫|不是\s*["“「『]|'
-    r'\b(?:not\s+equal(?:\s+to)?|does\s+not\s+(?:equal|contain)|doesn[\'’]t\s+(?:equal|contain)|is\s+not)\b',
+    r'!=|≠|不等于|不为|不叫|不是\s*["“「『]?$|'
+    r'\b(?:not\s+equal(?:\s+to)?|does\s+not\s+(?:equal|contain)|doesn[\'’]t\s+(?:equal|contain)|is\s+not|isn[\'’]t)\b',
     re.I,
 )
 _NEGATED_CONTAINS = re.compile(r'不(?:含|包含)', re.I)
@@ -1403,6 +1403,13 @@ def check_unplanned_condition_reply(
             cond, orig_wording, require_field=True, allow_missing_unit=True,
         )
         if norm_orig is not None and err_orig in (None, 'MISSING_UNIT'):
+            norm_cur_val, _, err_cur_val = _ground_condition(
+                cond, cur_wording, require_field=False, allow_missing_unit=True,
+            )
+            if err_cur_val == 'UNSUPPORTED_NEGATION':
+                return DialogueReply(DialogueAction(tool='unsupported', reason='condition_combination'), message)
+            if norm_cur_val is not None and err_cur_val in (None, 'MISSING_UNIT'):
+                used_current = True
             if err_orig == 'MISSING_UNIT':
                 missing_unit_any = True
             final_conds.append(norm_orig)
@@ -1434,7 +1441,7 @@ def check_unplanned_condition_reply(
     if not used_current and not _SUBSET_SELECT_CUE.search(semantic):
         return ClarifyTask(pending.question, 'condition', keep_pending=True)
 
-    merged = proposal.query_plan()
+    merged = proposal.model_copy(deep=True).query_plan()
     merged.continuation = 'clarification'
     merged.basis = None
     merged.unresolvedRequirements = []

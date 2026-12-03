@@ -115,8 +115,8 @@ WRITE_INTENT = re.compile(
     re.I,
 )
 _SAFE_READ_PHRASE = re.compile(
-    r'保存的值|已保存的值|原(?:始)?值|登记的值|存储的值|'
-    r'\b(?:saved|stored|raw|recorded)\s+values?\b',
+    r'保存的值|已保存的值|(?<!修改)(?<!更新)(?<!删除)(?<!覆盖)(?<!改写)原(?:始)?值|登记的值|存储的值|'
+    r'\b(?<!modify\s)(?<!update\s)(?<!delete\s)(?:saved|stored|raw|recorded)\s+values?\b',
     re.I,
 )
 _EXTERNAL_OR_WRITE = re.compile(

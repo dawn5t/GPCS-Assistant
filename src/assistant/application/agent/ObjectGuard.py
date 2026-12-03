@@ -177,10 +177,9 @@ def _clause_bounds(text: str, pos: int) -> tuple[int, int]:
 
 _CONTRAST_RESET = re.compile(r'而是|但是?|不过|\b(?:rather|instead|but)\b', re.I)
 _OVERVIEW_RESET_CUE = re.compile(r'概览|全部信息|基本信息|\b(?:overview|all\s+details|summary)\b', re.I)
-_DIFFERENT_TOOL_OPERATION = re.compile(
-    r'关联(?:的)?实验|用在哪些实验|哪些实验(?:用到|使用|关联)|逐条(?:测量|记录)|测量值|所有测量|'
-    r'方法步骤|步骤原文|操作流程|登记(?:的)?方法|搜索方法|序列|原件|作者|日期|备注|标注|'
-    r'\b(?:associated\s+experiments?|all\s+measurements?|method\s+steps?|registered\s+method|sequence|author|date|operations?)\b',
+_OBJECT_DETAILS_EXPLICIT = re.compile(
+    r'详情|基本信息|概览|简介|全部信息|字段|'
+    r'\b(?:details?|overview|summary|info(?:rmation)?|fields?)\b',
     re.I,
 )
 
@@ -467,6 +466,11 @@ def check_object_new(
         action = proposal.action
         promoted = True
 
+    def _maybe_promote_unlock(outcome: GuardOutcome) -> GuardOutcome:
+        if promoted and isinstance(outcome, RetryFeedback):
+            return RetryFeedback(outcome.issues, unlock=outcome.unlock | frozenset({'tool', 'fields', 'content'}))
+        return outcome
+
     # Part object_details must not hijack part association reads or capability boundaries.
     if action.tool == 'object_details' and action.target.type == 'part' and action.fields != ['relationships']:
         assoc = association_intent(wording, assumed_part=True)
@@ -483,31 +487,31 @@ def check_object_new(
 
     if action.tool == 'experiment_method':
         if action.target.type != 'experiment':
-            return RetryFeedback(
+            return _maybe_promote_unlock(RetryFeedback(
                 {'target': 'experiment_method requires an experiment target.'},
                 unlock=frozenset({'target'}),
-            )
+            ))
         if action.fields or action.recordId or action.chooseRelated:
-            return RetryFeedback(
+            return _maybe_promote_unlock(RetryFeedback(
                 {'fields': 'experiment_method does not accept fields, recordId or chooseRelated.'},
                 unlock=frozenset({'fields', 'recordId', 'chooseRelated'}),
-            )
+            ))
         expected_content = method_evidence_content(wording)
         if expected_content is None:
-            return RetryFeedback(
+            return _maybe_promote_unlock(RetryFeedback(
                 {'tool': 'The request does not ask for a registered method or procedure; use object_details for an overview.'},
                 unlock=frozenset({'tool', 'presentation'}),
-            )
+            ))
         if expected_content == 'steps' and action.content != 'steps':
-            return RetryFeedback(
+            return _maybe_promote_unlock(RetryFeedback(
                 {'content': 'The request asks for method steps/procedure; set content to steps.'},
                 unlock=frozenset({'content'}),
-            )
+            ))
         if expected_content == 'registration' and action.content == 'steps':
-            return RetryFeedback(
+            return _maybe_promote_unlock(RetryFeedback(
                 {'content': 'The request does not ask for method steps; set content to registration.'},
                 unlock=frozenset({'content'}),
-            )
+            ))
 
     elif action.tool == 'object_details':
         if action.fields:
@@ -679,8 +683,25 @@ def check_object_revision(
     named_change = has_named_target(wording) or (action.target.mode == 'name' and action.target != base_action.target)
     page_switch = scope == 'page'
 
-    # Reject ungrounded target.reference='page' when wording gave no page scope.
-    if scope is None and action.target.mode == 'reference' and action.target.reference == 'page':
+    base_bound: SessionObject | None = base.bound_target
+    if base_bound is None:
+        base_bound = resolve_reference(base_action.target, base.page or page, previous)
+        if base_bound is None and base_action.target.mode == 'id':
+            base_bound = {'type': base_action.target.type, 'id': base_action.target.id}
+
+    same_page_carry = bool(
+        scope is None
+        and action.target.mode == 'reference' and action.target.reference == 'page'
+        and (
+            action.target == base_action.target
+            or (page is not None and base_bound is not None and page == base_bound)
+            or (page is None and base_bound is not None and explicit_context_scope(base.question) == 'page')
+        )
+    )
+
+    # Reject ungrounded target.reference='page' when switching away from a non-page base target without page wording.
+    if (scope is None and action.target.mode == 'reference' and action.target.reference == 'page'
+            and not same_page_carry):
         if (page and previous and page['type'] == previous['type'] == merged_action.target.type
                 and page['id'] != previous['id'] and _BARE_PRONOUN.search(semantic)):
             clarify_plan = merged.model_copy(deep=True)
@@ -697,7 +718,7 @@ def check_object_revision(
         explicit_ids
         or named_change
         or page_switch
-        or (action.target != base_action.target and action.target.reference != 'previous')
+        or (action.target != base_action.target and action.target.reference != 'previous' and not same_page_carry)
     )
 
     bound_target: SessionObject | None
@@ -725,12 +746,11 @@ def check_object_revision(
                 _apply_part_presentation_edit(clarify_plan, proposal, message, base.plan)
             return ClarifyTask(message, 'target', merged_action.target.type, plan=clarify_plan, previous=previous)
         # Keep the verified base target identity.
-        if base.bound_target is not None:
-            bound_target = base.bound_target
-        else:
-            bound_target = resolve_reference(base_action.target, base.page or page, previous)
-            if bound_target is None and base_action.target.mode == 'id':
-                bound_target = {'type': base_action.target.type, 'id': base_action.target.id}
+        bound_target = base_bound
+        if base_action.target.mode == 'reference' and base_action.target.reference == 'page':
+            resolved_page = base.page or page
+            if bound_target is not None and bound_target['type'] != 'sample' and (page is None or page != bound_target):
+                merged_action.target = Target(mode='id', type=bound_target['type'], id=bound_target['id'])
 
     # Tool-specific revision semantics.
     if part_read(proposal):
@@ -976,10 +996,13 @@ def _is_object_topic_switch(proposal: V2Proposal, wording: str, pending: Pending
         if action.target.type != pending.plan.action.target.type:
             return not standalone_target(wording, action.target)
         if action.tool != pending.plan.action.tool:
-            # Do not let a bare target reply ("实验 77") downgrade a pending tool (e.g. experiment_method -> object_details).
-            if _DIFFERENT_TOOL_OPERATION.search(semantic):
-                return True
-            return False
+            # Do not let a bare target/scope reply or implicit detail downgrade override the pending tool.
+            if standalone_target(wording, action.target) or short_context_scope(wording) is not None:
+                return False
+            if (action.tool == 'object_details' and not action.fields and action.recordId is None
+                    and not _OBJECT_DETAILS_EXPLICIT.search(semantic)):
+                return False
+            return True
     if proposal.continuation == 'new' and not isinstance(action, ObjectAction):
         return True
     return False

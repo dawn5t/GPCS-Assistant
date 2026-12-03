@@ -365,6 +365,8 @@ def _has_unique_grounded_target(wording: str, kind: TargetKind | None,
     semantic = QUOTED_NAME.sub(' ', wording)
     if _TARGET_AMBIGUITY.search(semantic):
         return False
+    if len(QUOTED_NAME.findall(wording)) > 1 and re.search(r'或者?|\bor\b', semantic, re.I):
+        return False
     if has_named_target(wording):
         return True
     mentions = numbered_mentions(wording, request_kind=kind)
