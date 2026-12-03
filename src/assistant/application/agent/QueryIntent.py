@@ -24,6 +24,35 @@ QUOTED_NAME = re.compile(
 )
 _FORMAT_EXAMPLE = re.compile(r'(?:格式|表格)示例|\b(?:format(?:ting)?|table)\s+examples?\b', re.I)
 _EXAMPLE_END = re.compile(r'[。？！；?!;\r\n]|\.(?=\s|$)|[,，]\s*(?=实际|真正|actually\b)', re.I)
+_INLINE_PAREN_EXAMPLE = re.compile(
+    r'[（(]\s*(?:例如|比如|举例(?:说明)?|示例\s*[:：]|\be\.g\.|\bfor\s+example\b)[^）)\n]*[）)]',
+    re.I,
+)
+_INLINE_CLAUSE_EXAMPLE = re.compile(
+    r'(?:^|[，,。；;：:\s])(?:例如|比如|举例(?:说明)?|示例\s*[:：]|\be\.g\.|\bfor\s+example\b)'
+    r'\s*[:：，,]?\s*(?:(?!(?:实际|真正|不过|但是|\b(?:actually|but)\b))[^，,。；;！？!?\n])*',
+    re.I,
+)
+_TITLE_CLAUSE_END = re.compile(r'[,，;；。!?！？\n]|\.(?=\s|$)')
+_TITLE_UNCERTAIN = re.compile(
+    r"不(?:确定|知道|清楚)|可能|也许|要么|或者|"
+    r"\b(?:maybe|perhaps|either|unsure|uncertain|not sure|(?:don['’]t|do not) know|or)\b", re.I,
+)
+_TITLE_EXCLUDED = re.compile(
+    r"不是|不对|排除|(?:先)?(?:别|不要|不用|暂缓|暂停)查|"
+    r"\b(?:not|never|exclude\w*|(?:don|doesn|didn|isn|aren|won)['’]t)\b", re.I,
+)
+_TITLE_OTHER_SLOT = re.compile(r'样本|元件|温度|浓度|\b(?:sample|part|temperature|concentration)\b', re.I)
+_TITLE_RECORD_LABEL = re.compile(r'记录|\brecord\b', re.I)
+_TITLE_CHANGE_TOPIC = re.compile(
+    r'^\s*(?:算了|换(?:个|一个)问题|换个话题|先不查(?:这|那)|(?:请)?改查|'
+    r'(?:never mind|forget that|new question|different question)\b)', re.I,
+)
+_TITLE_QUESTION = re.compile(
+    r'(?:^|[,，。;；!?！？]\s*|\.\s+)(?:请(?:帮我)?(?:查|找|列)|(?:列出|查询|查一下)|'
+    r'(?:what|which|how|where|who)\b)|\b(?:show|find|list|look up)\s+|'
+    r'(?:是什么|有哪些|怎么做|用在哪些)', re.I,
+)
 
 _NUMBER_LABEL_SUFFIX = r'\s*(?:为|是|\bis\b|[:=])?\s*'
 _CHINESE_DEMONSTRATIVE = r'(?:这(?:个|项)|那(?:个|项)|该)'
@@ -139,6 +168,26 @@ def without_format_examples(message: str) -> str:
     return ''.join(editable)
 
 
+def strip_inline_examples(message: str) -> str:
+    """Mask format examples and inline example clauses while preserving offsets."""
+    base = without_format_examples(message)
+    base = _INLINE_PAREN_EXAMPLE.sub(lambda match: ' ' * len(match[0]), base)
+    return _INLINE_CLAUSE_EXAMPLE.sub(lambda match: ' ' * len(match[0]), base)
+
+
+def literal_experiment_title(message: str) -> str | None:
+    """Recognize a standalone title supplied right after an experiment prompt."""
+    wording = without_format_examples(message)
+    plain = QUOTED_NAME.sub(' ', wording)
+    name = wording.strip().rstrip('。.!！').rstrip()
+    if (wording != message or not 0 < len(name) <= 200 or _TITLE_RECORD_LABEL.search(plain)
+            or _TITLE_CLAUSE_END.search(name) or _TITLE_UNCERTAIN.search(plain) or _TITLE_EXCLUDED.search(plain)
+            or _TITLE_OTHER_SLOT.search(plain) or name.translate(ID_WIDTH).isdecimal() or numbered_mentions(message)
+            or _TITLE_CHANGE_TOPIC.match(plain) or _TITLE_QUESTION.search(plain)):
+        return None
+    return name
+
+
 def has_named_target(question: str) -> bool:
     """Recognize explicit typed names without treating quoted examples as targets."""
     question = without_format_examples(question)
@@ -242,7 +291,8 @@ def _cited_spans(text: str, evidence: tuple[str, ...]) -> list[tuple[int, int]]:
 
 def numbered_mentions(question: str, *, target_evidence: tuple[str, ...] = (),
                       reference_kind: TargetKind | None = None,
-                      literal_operands: bool = False) -> list[tuple[ObjectRef, re.Match[str]]]:
+                      literal_operands: bool = False,
+                      request_kind: TargetKind | None = None) -> list[tuple[ObjectRef, re.Match[str]]]:
     question = without_format_examples(question)
     text = QUOTED_NAME.sub(lambda match: ' ' * len(match[0]), question).translate(ID_WIDTH)
     cited_spans = _cited_spans(question, target_evidence)
@@ -273,11 +323,13 @@ def numbered_mentions(question: str, *, target_evidence: tuple[str, ...] = (),
                                      or NON_ENTITY_NUMBER.search(prefix))
             selected_operand = known_mention
             if not known_mention:
-                if (not (cited_spans or kind == reference_kind) or _NUMBER_VALUE_TAIL.match(tail)
+                if (not (cited_spans or kind == reference_kind or kind == request_kind)
+                        or _NUMBER_VALUE_TAIL.match(tail)
                         or _TITLE_WORDS_TAIL.match(tail) or NON_ENTITY_NUMBER.search(prefix)):
                     continue
-                selected_operand = _request_operand(text, match, prefix, has_target_quote=bool(cited_spans))
-                if not selected_operand and not (cited_spans and _ALTERNATIVE_OPERAND.search(prefix)):
+                has_quote_or_request = bool(cited_spans) or kind == request_kind
+                selected_operand = _request_operand(text, match, prefix, has_target_quote=has_quote_or_request)
+                if not selected_operand and not (has_quote_or_request and _ALTERNATIVE_OPERAND.search(prefix)):
                     continue
             labelled = pattern is REVERSE_ID or (pattern is FORWARD_ID and bool(match['label'] or match['hash']))
             identity = _identifier_digits(match['id'], labelled=labelled)
@@ -287,14 +339,14 @@ def numbered_mentions(question: str, *, target_evidence: tuple[str, ...] = (),
                 if known_mention:
                     raise QueryError('number_invalid')
                 continue
-            if selected_operand and any(start <= match.start() and match.end() <= end for start, end in cited_spans):
+            if selected_operand and (kind == request_kind or any(start <= match.start() and match.end() <= end for start, end in cited_spans)):
                 cited_kinds.add(kind)
             target_mentions = mentions if known_mention else without_known_tail
             target_mentions.append((ObjectRef(type=kind, id=identity), match))
     # A quote can establish a typed operand without classifying its next verb.
     # Keep unquoted alternatives of that type visible to conflict detection.
     mentions.extend((ref, span) for ref, span in without_known_tail
-                    if ref.type in cited_kinds or ref.type == reference_kind)
+                    if ref.type in cited_kinds or ref.type == reference_kind or ref.type == request_kind)
     return mentions
 
 

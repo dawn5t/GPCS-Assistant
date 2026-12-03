@@ -1,17 +1,18 @@
 """Bind proposed part association reads to their target, scope and requested rows."""
 from dataclasses import dataclass
 import re
+from typing import Literal
 
 from assistant.application.agent.AssociationIntent import (
     DOUBLE_NEGATION_PREFIX, POSTPOSED_EXCLUDE_ZH, SCOPE_PATH, association_intent, association_wording,
     requests_record_listing,
 )
 from assistant.application.agent.QueryIntent import (
-    QUOTED_NAME, display_operand, explicit_context_scope, numbered_mentions, requested_object_ids,
-    without_format_examples,
+    ENTITY, QUOTED_NAME, display_operand, explicit_context_scope, numbered_mentions, requested_object_ids,
+    typed_reference, without_format_examples,
 )
 from assistant.application.query.QueryPlan import (
-    DialogueAction, MissingSlot, ObjectAction, PlannedQuery, QueryPlan, SessionObject, TargetKind, V2Proposal,
+    DialogueAction, MissingSlot, ObjectAction, PlannedQuery, QueryPlan, SessionObject, Target, TargetKind, V2Proposal,
 )
 
 
@@ -35,6 +36,7 @@ class ClarifyTask:
     condition_field: str | None = None
     condition_options: tuple[str, str] | None = None
     keep_pending: bool = False
+    failed_target: Target | Literal['ambiguous'] | None = None
 
 
 @dataclass(frozen=True)
@@ -210,6 +212,22 @@ _ONLY_PREFIX = re.compile(
 _QUOTE_PAIRS = (('「', '」'), ('『', '』'), ('“', '”'), ('"', '"'), ('‘', '’'), ("'", "'"), ('《', '》'), ('`', '`'))
 _NAME_FRAGMENT = re.compile(r'(?:名(?:字|称)?[^，。；]{0,12}(?:包含|含有)|\bnames?\s+(?:(?:that|which)\s+)?contain\w*|\bname fragment\b)', re.I)
 _DEICTIC = re.compile(r'本页|这页|当前|该元件|这个元件|它|上一|刚才|\b(?:this|current|previous|that|it|its|above)\b', re.I)
+_ANY_ENTITY_DEICTIC = re.compile(
+    rf'本页|这页|当前|上一|刚才|它|(?:该|这(?:个|项)|那(?:个|项))\s*(?:{ENTITY}|样本)|'
+    r'\b(?:this|current|previous|that|it|its|above)\b',
+    re.I,
+)
+_CHOOSE_RELATED_CUE = re.compile(
+    r'哪(?:一个|个)?样本|有哪些样本|哪(?:一个|个)?关联实验|\bwhich\s+(?:sample|experiment)\b',
+    re.I,
+)
+_BOTH_WIDENING = re.compile(
+    r'两类(?:关联|关系)?(?:都|均|全部|一起|全(?:要|看|列|查|收))|'
+    r'(?:直接|实测)和(?:遗传|生物)?背景(?:都|均|全部)|'
+    r'\bboth\s+(?:(?:relationship|association)\s+)?(?:kinds?|types?|scopes?)\b|'
+    r'\b(?:include|show|use|restore|all)\s+both\b',
+    re.I,
+)
 
 
 def part_read(proposal: V2Proposal) -> bool:
@@ -219,6 +237,14 @@ def part_read(proposal: V2Proposal) -> bool:
 
 def references_context(message: str) -> bool:
     return bool(_DEICTIC.search(message))
+
+
+def references_context_any_kind(message: str) -> bool:
+    return bool(_ANY_ENTITY_DEICTIC.search(message) or typed_reference(message) is not None)
+
+
+def choose_related_cue(message: str) -> bool:
+    return bool(_CHOOSE_RELATED_CUE.search(message))
 
 
 def requests_complete(message: str) -> bool:
@@ -404,20 +430,35 @@ def _grounded_scope(quote: str | None, scope_semantic: str, kind: str) -> bool:
     return False
 
 
-def check(proposal: V2Proposal, message: str, page: SessionObject | None,
-          previous: SessionObject | None, *, selected: bool = False) -> dict[str, str]:
+def has_scope_intent(message: str) -> tuple[bool, bool]:
+    """Return (has_any_scope_intent, is_both_widening) for an association turn."""
+    cleaned_message = _V2_BARE_LABELS.sub(
+        lambda m: ' ' * len(m[0]), _OMITTED_COLUMN.sub(lambda m: ' ' * len(m[0]), message),
+    )
+    scope_semantic = _scope_wording(cleaned_message)
+    if _BOTH_WIDENING.search(scope_semantic):
+        return True, True
+    positive, negated, exclusive, inclusive, _ = _analyze_scope(scope_semantic)
+    if positive or negated or exclusive or inclusive:
+        return True, False
+    if _UNION.search(scope_semantic) and not _ONLY_SCOPE.search(scope_semantic):
+        return True, True
+    intent = association_intent(cleaned_message, assumed_part=True)
+    if intent and (intent.explicit_scope or intent.clarification):
+        return True, False
+    return False, False
+
+
+def check_scope_and_grain(proposal: V2Proposal, message: str, *,
+                          require_scope_grounding: bool = True,
+                          check_grain: bool = True,
+                          check_range: bool = True,
+                          allow_both_widening: bool = False) -> dict[str, str]:
+    """Validate association relationship scope, grain and range independently of target binding."""
     action = proposal.action
     wording = without_format_examples(message)
     semantic = QUOTED_NAME.sub(' ', wording)
-    issues = {}
-    target_error = None if selected else _target_issue(proposal, wording, page, previous)
-    if target_error:
-        issues['target'] = target_error
-    if proposal.unresolvedRequirements:
-        issues['unresolvedRequirements'] = 'Resolve missing inputs before executing.'
-    for field in ('recordId', 'chooseRelated', 'fields'):
-        if getattr(action, field):
-            issues[field] = f'{field} is incompatible with this association read. Preserve the other verified fields.'
+    issues: dict[str, str] = {}
     if _WRITE.search(semantic) or _FILTER.search(semantic):
         issues['capacity'] = 'This operation cannot perform writes or apply the requested data filter.'
     cleaned_message = _V2_BARE_LABELS.sub(
@@ -427,7 +468,7 @@ def check(proposal: V2Proposal, message: str, page: SessionObject | None,
     scope_semantic = _scope_wording(cleaned_message)
     intent = association_intent(cleaned_message, assumed_part=True)
     if intent and intent.clarification:
-        issues['capacity'] = 'Clarify the executable relationship or experiment-wide measurement scope.'
+        issues['capacity'] = f'Clarify {intent.clarification}: executable relationship or measurement scope.'
     kinds = set(action.relationshipKinds)
     if not kinds or len(kinds) != len(action.relationshipKinds):
         issues['relationshipKinds'] = 'Use a nonempty set of distinct relationship kinds.'
@@ -436,7 +477,9 @@ def check(proposal: V2Proposal, message: str, page: SessionObject | None,
         skipped = inclusive | display
         expected = None
         if negated == BOTH or (positive & negated) or len(exclusive) > 1:
-            issues['capacity'] = 'Clarify the executable relationship or experiment-wide measurement scope.'
+            issues['capacity'] = 'Clarify association_scope: executable relationship scope is contradictory.'
+        elif allow_both_widening and _BOTH_WIDENING.search(scope_semantic) and not negated and not exclusive:
+            expected = BOTH
         elif len(negated) == 1:
             expected = BOTH - negated
         elif len(exclusive) == 1:
@@ -451,7 +494,7 @@ def check(proposal: V2Proposal, message: str, page: SessionObject | None,
             expected = {'context-records'}
         if expected is not None and kinds != expected:
             issues['relationshipKinds'] = 'Retain the relationship limit or exclusion in the original request.'
-        elif len(kinds) == 1 and not selected:
+        elif len(kinds) == 1 and require_scope_grounding:
             kind = next(iter(kinds))
             primary, req_quotes = _scope_quotes(proposal)
             invalid_quotes = any(not _grounded_scope(extra, scope_semantic, kind) for extra in req_quotes)
@@ -460,15 +503,33 @@ def check(proposal: V2Proposal, message: str, page: SessionObject | None,
                     issues['relationshipKinds'] = 'Ground the narrower scope in the request. Display instructions do not narrow the rows.'
             elif invalid_quotes or (proposal.scopeQuote is not None and not _grounded_scope(proposal.scopeQuote, scope_semantic, kind)):
                 issues['relationshipKinds'] = 'Ground the narrower scope in the request. Display instructions do not narrow the rows.'
-    records = requests_record_listing(scope_semantic) or bool(_EACH_RECORD.search(scope_semantic))
-    experiment_rows = not records and (
-        bool(_EXPERIMENT_ROWS.search(scope_semantic))
-        or (intent is not None and intent.tool == 'part_experiments')
-    )
-    if records and action.tool != 'measurements':
-        issues['tool'] = 'Return the requested individual measurements, not a deduplicated experiment list.'
-    elif action.tool == 'measurements' and experiment_rows:
-        issues['tool'] = 'Use experiment rows. A measurement can describe the relationship instead of the requested output.'
-    if _ALL.search(semantic) and action.resultRange != 'all':
+    if check_grain:
+        records = requests_record_listing(scope_semantic) or bool(_EACH_RECORD.search(scope_semantic))
+        experiment_rows = not records and (
+            bool(_EXPERIMENT_ROWS.search(scope_semantic))
+            or (intent is not None and intent.tool == 'part_experiments')
+        )
+        if records and action.tool != 'measurements':
+            issues['tool'] = 'Return the requested individual measurements, not a deduplicated experiment list.'
+        elif action.tool == 'measurements' and experiment_rows:
+            issues['tool'] = 'Use experiment rows. A measurement can describe the relationship instead of the requested output.'
+    if check_range and _ALL.search(semantic) and action.resultRange != 'all':
         issues['resultRange'] = 'The request asks for the complete set. Preserve coverage and continuation.'
+    return issues
+
+
+def check(proposal: V2Proposal, message: str, page: SessionObject | None,
+          previous: SessionObject | None, *, selected: bool = False) -> dict[str, str]:
+    action = proposal.action
+    wording = without_format_examples(message)
+    issues = {}
+    target_error = None if selected else _target_issue(proposal, wording, page, previous)
+    if target_error:
+        issues['target'] = target_error
+    if proposal.unresolvedRequirements:
+        issues['unresolvedRequirements'] = 'Resolve missing inputs before executing.'
+    for field in ('recordId', 'chooseRelated', 'fields'):
+        if getattr(action, field):
+            issues[field] = f'{field} is incompatible with this association read. Preserve the other verified fields.'
+    issues.update(check_scope_and_grain(proposal, message, require_scope_grounding=not selected))
     return issues

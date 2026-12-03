@@ -6,18 +6,22 @@ import re
 from time import perf_counter
 from typing import Literal
 
-from assistant.application.agent import ActionGuard, RecordGuard, SearchGuard
+from assistant.application.agent import ActionGuard, ObjectGuard, RecordGuard, SearchGuard
 from assistant.application.agent.ActionGuard import (
     ClarifyTask, DialogueReply, ExecutePlan, GuardOutcome, HandoffLegacy, RetryFeedback, SwitchToNew,
 )
 from assistant.application.agent.AssociationIntent import association_intent
-from assistant.application.agent.QueryIntent import numbered_mentions
+from assistant.application.agent.ObjectGuard import PendingObjectState
+from assistant.application.agent.QueryIntent import (
+    explicit_context_scope, has_named_target, literal_experiment_title, numbered_mentions, requested_object_ids,
+)
 from assistant.application.agent.RecordGuard import PendingRecordState
 from assistant.application.agent.RecordProjection import record_projection
 from assistant.application.agent.SearchGuard import PendingSearchState
+from assistant.application.agent.Validation import identifies_successful_task
 from assistant.application.conversation.Conversation import PendingChoice, PendingClarification, QueryState
 from assistant.application.query.QueryPlan import (
-    DialogueAction, ObjectAction, PlannedQuery, PlanUnverified, QueryPlan, SearchAction, SessionObject, Target, V2Proposal,
+    DialogueAction, ObjectAction, PlannedQuery, PlanUnverified, QueryPlan, SearchAction, SessionObject, Target, TargetKind, V2Proposal,
 )
 from assistant.contracts.Failure import Failure
 from assistant.infrastructure.GPCSClient import GPCS
@@ -76,6 +80,7 @@ class ProposalContext:
     active_task: dict | None = None
     failed_task: dict | None = None
     clear_pending: bool = False
+    previous_object: SessionObject | None = None
 
 
 _PICK = re.compile(
@@ -99,12 +104,18 @@ def is_search_action(action) -> bool:
     return isinstance(action, SearchAction)
 
 
+def is_object_action(action) -> bool:
+    return isinstance(action, ObjectAction) and not is_part_action(action) and not is_record_action(action)
+
+
 def is_migrated_action(action) -> bool:
-    return is_part_action(action) or is_record_action(action) or is_search_action(action)
+    return isinstance(action, ObjectAction) or is_search_action(action)
 
 
 def is_migrated_clarification(clarification: PendingClarification) -> bool:
-    if (clarification.missing in ('target', 'record')
+    if clarification.missing == 'target':
+        return True
+    if (clarification.missing == 'record'
             and clarification.plan is not None and is_record_action(clarification.plan.action)):
         return True
     if clarification.missing == 'unit':
@@ -121,11 +132,12 @@ def explicit_part_request(message: str) -> bool:
     return any(ref.type == 'part' for ref, _ in numbered_mentions(message, literal_operands=True))
 
 
-def _choosing(message: str, target_type: Literal['part', 'experiment'] = 'part') -> bool:
-    return bool(
-        _PICK.search(message) and not _NEW_TASK.search(message)
-        and all(ref.type == target_type for ref, _ in numbered_mentions(message, literal_operands=True))
-    )
+def _choosing(message: str, target_type: TargetKind = 'part') -> bool:
+    if not (_PICK.search(message) and not _NEW_TASK.search(message)):
+        return False
+    if target_type == 'sample':
+        return not numbered_mentions(message, literal_operands=True)
+    return all(ref.type == target_type for ref, _ in numbered_mentions(message, literal_operands=True))
 
 
 def _indicated_candidates(choices: dict[str, SessionObject], message: str) -> list[str]:
@@ -137,17 +149,24 @@ def _indicated_candidates(choices: dict[str, SessionObject], message: str) -> li
                 if re.search(r'(?<![\w.-])' + re.escape(obj['id']) + r'(?![\w-]|\.\w)', message, re.ASCII)]
     if numbered:
         return numbered
-    return [key for key, obj in choices.items() if obj.get('name')
-            and re.search(r'(?<![A-Za-z0-9_])' + re.escape(obj['name']) + r'(?![A-Za-z0-9_])', message, re.I)]
+    return [key for key, obj in choices.items()
+            if (obj.get('sampleId') and re.search(r'(?<![A-Za-z0-9_])' + re.escape(obj['sampleId']) + r'(?![A-Za-z0-9_])', message, re.I))
+            or (obj.get('name') and re.search(r'(?<![A-Za-z0-9_])' + re.escape(obj['name']) + r'(?![A-Za-z0-9_])', message, re.I))]
 
 
 def _compact_page(obj: SessionObject | None) -> dict[str, str] | None:
     if not obj:
         return None
-    return {'type': obj['type'], 'id': obj['id']}
+    compact = {'type': obj['type'], 'id': obj['id']}
+    if obj['type'] == 'sample':
+        if obj.get('experimentId'):
+            compact['experimentId'] = obj['experimentId']
+        if obj.get('sampleId'):
+            compact['sampleId'] = obj['sampleId']
+    return compact
 
 
-def _project_pending_task(pending: PendingClarification | None) -> dict | None:
+def _project_pending_task(pending: PendingClarification | None, message: str = '') -> dict | None:
     if pending is None or not is_migrated_clarification(pending):
         return None
     data: dict = {
@@ -162,8 +181,17 @@ def _project_pending_task(pending: PendingClarification | None) -> dict | None:
         data['conditionField'] = pending.condition_field
     if pending.condition_options:
         data['conditionOptions'] = list(pending.condition_options)
+    if pending.failed_target is not None:
+        data['failedTarget'] = (
+            pending.failed_target if isinstance(pending.failed_target, str)
+            else pending.failed_target.model_dump(exclude_none=True)
+        )
     if pending.plan is not None:
         data['verified'] = pending.plan.model_dump(include={'action', 'presentation'})
+    elif pending.missing == 'target' and pending.target == 'experiment' and message:
+        possible = literal_experiment_title(message)
+        if possible:
+            data['possibleTitle'] = possible
     if pending.revision_base is not None:
         data['revisionBase'] = pending.revision_base.plan.model_dump(include={'action', 'presentation'})
     return data
@@ -176,13 +204,13 @@ def _project_active_task(last: PlannedQuery | None) -> dict | None:
 
 
 def _project_failed_task(state: QueryState) -> dict | None:
-    if (state.failed_request is None or state.failed_plan is None
-            or not is_migrated_action(state.failed_plan.plan.action)):
+    if state.failed_request is None or state.failed_draft is not None:
         return None
-    data: dict = {
-        'message': state.failed_request.message,
-        'plan': state.failed_plan.plan.model_dump(include={'action', 'presentation'}),
-    }
+    if state.failed_plan is not None and not is_migrated_action(state.failed_plan.plan.action):
+        return None
+    data: dict = {'message': state.failed_request.message}
+    if state.failed_plan is not None:
+        data['plan'] = state.failed_plan.plan.model_dump(include={'action', 'presentation'})
     if state.failed_request.pageObject is not None:
         data['pageObject'] = state.failed_request.pageObject.model_dump()
     return data
@@ -223,70 +251,147 @@ def _apply_context_budget(request: dict, limit: int = MAX_CONTEXT_CHARS) -> None
 async def project_context(gpcs: GPCS, state: QueryState, message: str, verify_access: Callable[[], None]) -> ProposalContext:
     turns = []
     candidates = {}
+    verified_previous: SessionObject | None = None
     choice = state.pending
     verify_access()
-    choice_action = choice.plan.action if choice and choice.plan and isinstance(choice.plan.action, ObjectAction) else None
-    choice_kind: Literal['part', 'experiment'] | None = (
-        'part'
-        if choice_action and is_part_action(choice_action) and choice_action.target.mode == 'name'
-        else 'experiment'
-        if choice_action and is_record_action(choice_action) and choice_action.target.mode == 'name'
-        else None
-    )
+    candidate_types = {obj['type'] for obj in choice.candidates.values()} if choice and choice.candidates else set()
+    choice_kind: TargetKind | None = next(iter(candidate_types)) if len(candidate_types) == 1 else None
     if choice and choice_kind and _choosing(message, choice_kind):
-        # Duplicate-name choices require current detail-grade identity evidence. Only the item
-        # explicitly selected in this request may be checked before planning.
+        # Verify only the single candidate explicitly selected in this request before planning.
         keys = _indicated_candidates(choice.candidates, message)
         if len(keys) != 1 or gpcs.calls + 1 >= gpcs.http_limit:
             return ProposalContext([], {}, choice, verify_access, needs_choice=True)
         key = keys[0]
         obj = choice.candidates[key]
-        try:
-            await gpcs.detail(choice_kind, obj['id'], target_detail=True, expected_name=obj.get('name'))
-        except Failure as exc:
-            if exc.code != 'object_not_found':
-                raise
-            raise Failure(409, 'candidate_changed', 'Selected candidate changed before planning.') from None
-        candidates[key] = SessionObject(type=choice_kind, id=obj['id'], name=obj.get('name', obj['id']))
+        if choice.method_directory and choice_kind == 'method':
+            rows = await gpcs.catalog_page('method', 1, 'ID=' + obj['id'], page_size=1)
+            expected_name = obj.get('name')
+            if (len(rows) != 1 or str(rows[0].ID) != obj['id']
+                    or (expected_name is not None and rows[0].name.strip().casefold() != expected_name.strip().casefold())):
+                raise Failure(409, 'candidate_changed', 'Selected method candidate changed before planning.')
+            candidates[key] = SessionObject(type='method', id=obj['id'], name=obj.get('name', obj['id']))
+        elif choice_kind == 'sample':
+            try:
+                await gpcs.detail('experiment', obj['experimentId'], target_detail=True, sample_id=obj.get('sampleId'))
+            except Failure as exc:
+                if exc.code != 'object_not_found':
+                    raise
+                raise Failure(409, 'candidate_changed', 'Selected sample candidate changed before planning.') from None
+            candidates[key] = SessionObject(
+                type='sample', id=obj['id'], name=obj.get('name', obj['id']),
+                experimentId=obj['experimentId'], sampleId=obj['sampleId'],
+            )
+        else:
+            try:
+                await gpcs.detail(choice_kind, obj['id'], target_detail=True, expected_name=obj.get('name'))
+            except Failure as exc:
+                if exc.code != 'object_not_found':
+                    raise
+                raise Failure(409, 'candidate_changed', 'Selected candidate changed before planning.') from None
+            candidates[key] = SessionObject(type=choice_kind, id=obj['id'], name=obj.get('name', obj['id']))
 
     last_action = state.last_query.plan.action if state.last_query else None
+    no_explicit_target = (
+        state.current is not None and state.failed_request is None and state.clarification is None
+        and not _NEW_TASK.search(message) and not numbered_mentions(message, literal_operands=True)
+        and not has_named_target(message)
+    )
     part_active = last_action is None or is_part_action(last_action)
-    if (state.clarification is None and part_active
-            and state.association_turns and state.current and state.current['type'] == 'part'
-            and not _NEW_TASK.search(message) and not numbered_mentions(message, literal_operands=True)
+    if (no_explicit_target and part_active and state.association_turns
+            and state.current['type'] == 'part'
             and ActionGuard.references_context(message) and gpcs.calls + 1 < gpcs.http_limit):
         identity = state.current['id']
         rows = await gpcs.catalog_page('part', 1, 'ID=' + identity, page_size=1)
         if len(rows) == 1 and str(rows[0].ID) == identity:
             turns = [dict(tool=item.tool, partId=identity)
                      for item in state.association_turns if item.part_id == identity]
+            verified_previous = SessionObject(type='part', id=identity)
 
-    pending_task = _project_pending_task(state.clarification)
+    if verified_previous is None and no_explicit_target:
+        current_kind = state.current['type']
+        has_deictic = ActionGuard.references_context_any_kind(message)
+        has_related_cue = ActionGuard.choose_related_cue(message)
+        skip_for_record_or_search = (
+            current_kind != 'sample'
+            and last_action is not None
+            and (is_record_action(last_action) or is_search_action(last_action))
+        )
+        active_already_covers = (
+            has_related_cue and not has_deictic
+            and isinstance(last_action, ObjectAction)
+            and last_action.target.mode == 'id'
+            and last_action.target.type == current_kind
+            and last_action.target.id == state.current['id']
+        )
+        if (has_deictic or has_related_cue) and not skip_for_record_or_search and not active_already_covers and gpcs.calls + 1 < gpcs.http_limit:
+            if current_kind == 'sample':
+                try:
+                    await gpcs.detail(
+                        'experiment', state.current['experimentId'],
+                        target_detail=True, sample_id=state.current.get('sampleId'),
+                    )
+                except Failure as exc:
+                    if exc.code != 'object_not_found':
+                        raise
+                else:
+                    verified_previous = SessionObject(
+                        type='sample', id=state.current['id'],
+                        experimentId=state.current['experimentId'],
+                        sampleId=state.current['sampleId'],
+                    )
+            else:
+                identity = state.current['id']
+                rows = await gpcs.catalog_page(current_kind, 1, 'ID=' + identity, page_size=1)
+                if len(rows) == 1 and str(rows[0].ID) == identity:
+                    verified_previous = SessionObject(type=current_kind, id=identity)
+
+    pending_task = _project_pending_task(state.clarification, message)
     active_task = _project_active_task(state.last_query)
     failed_task = _project_failed_task(state)
     verify_access()
     return ProposalContext(
         turns, candidates, choice, verify_access,
         pending_task=pending_task, active_task=active_task, failed_task=failed_task,
+        previous_object=verified_previous,
     )
 
 
 def _selection(proposal: V2Proposal, context: ProposalContext, message: str) -> PlannedQuery:
     candidate = context.candidates.get(proposal.candidateId)
     choice = context.choice
-    if not candidate or not choice or not choice.plan or not isinstance(choice.plan.action, ObjectAction):
+    if not candidate or not choice:
         raise PlanUnverified()
-    saved_kind = choice.plan.action.target.type
-    if saved_kind not in ('part', 'experiment') or not _choosing(message, saved_kind):
+    obj = choice.candidates[proposal.candidateId]
+    saved_kind = obj['type']
+    if not _choosing(message, saved_kind):
         raise PlanUnverified()
     # Bind the choice to an identifying value supplied by the user this turn.
     mentioned = _indicated_candidates(context.candidates, message)
     if mentioned != [proposal.candidateId]:
         raise PlanUnverified()
-    saved = choice.plan.model_copy(deep=True)
-    obj = choice.candidates[proposal.candidateId]
-    saved.action.target = Target(mode='id', type=obj['type'], id=obj['id'])
     proposed = proposal.action
+
+    # Planless page-or-previous candidate selection.
+    if choice.plan is None:
+        scope = choice.scopes.get(proposal.candidateId)
+        if not scope or not isinstance(proposed, ObjectAction) or proposed.target.type != saved_kind:
+            raise PlanUnverified()
+        saved = proposal.query_plan()
+        saved.action.target = Target(mode='reference', type=saved_kind, reference=scope)
+        saved.action.chooseRelated = None
+        saved.continuation = 'new'
+        saved.basis = None
+        saved.unresolvedRequirements = []
+        return PlannedQuery(saved, choice.question, bound_target=obj)
+
+    if not isinstance(choice.plan.action, ObjectAction):
+        raise PlanUnverified()
+    saved = choice.plan.model_copy(deep=True)
+    saved.action.chooseRelated = None
+    if saved_kind == 'sample':
+        saved.action.target = Target(mode='reference', type='sample', reference='previous')
+    else:
+        saved.action.target = Target(mode='id', type=obj['type'], id=obj['id'])
 
     if is_record_action(choice.plan.action):
         if (not RecordGuard.record_read(proposal) or proposed.target.type != 'experiment'
@@ -297,25 +402,32 @@ def _selection(proposal: V2Proposal, context: ProposalContext, message: str) -> 
             record_projection(saved, message, previous=saved.presentation)
         return PlannedQuery(saved, choice.question, bound_target=obj)
 
-    if not ActionGuard.part_read(proposal):
-        raise PlanUnverified()
-    if (proposed.tool != saved.action.tool or proposed.target.type != 'part'
-            or proposed.target.mode == 'id' and proposed.target.id != obj['id']):
-        raise PlanUnverified()
-    intent = association_intent(message, assumed_part=True)
-    if intent and intent.explicit_scope:
-        saved.action.relationshipKinds = list(proposed.relationshipKinds)
-    elif set(proposed.relationshipKinds) != set(saved.action.relationshipKinds):
-        raise PlanUnverified()
-    # Display-only edits need current wording; unrequested defaults inherit the saved output.
-    if re.search(r'列|表格|表后|来源|\b(?:columns?|table|sources?|IDs?|names?)\b', message, re.I):
-        if not proposal.presentation.columns:
+    if is_part_action(choice.plan.action):
+        if not ActionGuard.part_read(proposal):
             raise PlanUnverified()
-        saved.presentation = proposal.presentation
-    if proposed.resultRange == 'all' and ActionGuard.requests_complete(message):
-        saved.action.resultRange = 'all'
-    checked = proposal.model_copy(update={'action': saved.action, 'presentation': saved.presentation})
-    if ActionGuard.check(checked, message, None, None, selected=True):
+        if (proposed.tool != saved.action.tool or proposed.target.type != 'part'
+                or proposed.target.mode == 'id' and proposed.target.id != obj['id']):
+            raise PlanUnverified()
+        intent = association_intent(message, assumed_part=True)
+        if intent and intent.explicit_scope:
+            saved.action.relationshipKinds = list(proposed.relationshipKinds)
+        elif set(proposed.relationshipKinds) != set(saved.action.relationshipKinds):
+            raise PlanUnverified()
+        # Display-only edits need current wording; unrequested defaults inherit the saved output.
+        if re.search(r'列|表格|表后|来源|\b(?:columns?|table|sources?|IDs?|names?)\b', message, re.I):
+            if not proposal.presentation.columns:
+                raise PlanUnverified()
+            saved.presentation = proposal.presentation
+        if proposed.resultRange == 'all' and ActionGuard.requests_complete(message):
+            saved.action.resultRange = 'all'
+        checked = proposal.model_copy(update={'action': saved.action, 'presentation': saved.presentation})
+        if ActionGuard.check(checked, message, None, None, selected=True):
+            raise PlanUnverified()
+        return PlannedQuery(saved, choice.question, bound_target=obj)
+
+    if not isinstance(proposed, ObjectAction) or proposed.tool != saved.action.tool:
+        raise PlanUnverified()
+    if saved_kind != 'sample' and (proposed.target.type != saved_kind or (proposed.target.mode == 'id' and proposed.target.id != obj['id'])):
         raise PlanUnverified()
     return PlannedQuery(saved, choice.question, bound_target=obj)
 
@@ -344,8 +456,10 @@ def _evaluate_part(proposal: V2Proposal, plan: QueryPlan, message: str,
     if not issues:
         return ExecutePlan(plan, message)
     if 'capacity' in issues:
-        reason = 'association_context_measurements' if issues['capacity'].startswith('Clarify') else 'readonly'
-        return DialogueReply(DialogueAction(tool='unsupported', reason=reason), message)
+        if issues['capacity'].startswith('Clarify'):
+            reason = 'association_scope' if 'association_scope' in issues['capacity'] else 'association_context_measurements'
+            return DialogueReply(DialogueAction(tool='clarification', missingSlot='relationship', reason=reason), message)
+        return DialogueReply(DialogueAction(tool='unsupported', reason='readonly'), message)
     if issues.get('target', '').startswith('The page and previous'):
         return ClarifyTask(message, 'target', 'part', plan=plan, previous=previous)
     return RetryFeedback(issues, unlock=frozenset(issues))
@@ -364,6 +478,16 @@ def _evaluate_proposal(proposal: V2Proposal, plan: QueryPlan, message: str,
         state = PendingRecordState(pending.question, pending.missing, pending.plan, pending.page, pending.previous)
         return RecordGuard.check_record_continuation(proposal, message, state, current, previous)
 
+    if pending is not None and pending.missing == 'target':
+        obj_state = PendingObjectState(
+            pending.question, 'target', pending.target, pending.plan, pending.page,
+            pending.previous, pending.failed_target,
+        )
+        if pending.plan is not None and isinstance(pending.plan.action, ObjectAction):
+            return ObjectGuard.check_object_continuation(proposal, message, obj_state, current, previous)
+        if pending.plan is None:
+            return ObjectGuard.check_planless_target_continuation(proposal, message, obj_state, current, previous)
+
     if (pending is not None and pending.missing in ('condition', 'unit')
             and is_migrated_clarification(pending)):
         search_state = PendingSearchState(
@@ -375,18 +499,119 @@ def _evaluate_proposal(proposal: V2Proposal, plan: QueryPlan, message: str,
     if pending is not None and proposal.continuation == 'clarification':
         return HandoffLegacy(plan, clear_pending=False)
 
+    # Unified dual-baseline adjudication whenever an unresolved failed_request exists.
+    selected_success = False
+    if failed_request is not None:
+        selected_success = bool(
+            last is not None and identifies_successful_task(message, last.plan.action, proposal.action)
+        )
+        if proposal.basis == 'last' and not selected_success:
+            unlock_fields = {'basis', 'continuation', 'target'}
+            if isinstance(proposal.action, SearchAction):
+                unlock_fields |= {'hosts', 'conditions', 'removeConditions'}
+            elif isinstance(proposal.action, ObjectAction):
+                unlock_fields |= {'recordId', 'fields', 'content', 'relationshipKinds'}
+            return RetryFeedback(
+                {'basis': 'An unqualified revision belongs to the failed task. Explicitly identify a return to the last successful task.'},
+                unlock=frozenset(unlock_fields),
+            )
+        if selected_success and last is not None:
+            promoted = proposal.model_copy(update={'continuation': 'revision', 'basis': 'last'})
+            if RecordGuard.record_read(promoted) and is_record_action(last.plan.action):
+                return RecordGuard.check_record_revision(
+                    promoted, message, last, current, previous,
+                    last=last, failed_request_message=failed_request.message,
+                )
+            if SearchGuard.search_read(promoted) and is_search_action(last.plan.action):
+                return SearchGuard.check_search_revision(
+                    promoted, message, last,
+                    last=last, failed_request_message=failed_request.message,
+                )
+            if ObjectGuard.any_object_read(promoted) and isinstance(last.plan.action, ObjectAction):
+                return ObjectGuard.check_object_revision(
+                    promoted, message, last, current, previous,
+                    last=last, failed_request=failed_request, failed_plan=failed_plan,
+                    selected_success=True,
+                )
+        if failed_plan is None and not selected_success:
+            is_unqualified_followup = (
+                proposal.continuation == 'revision'
+                or proposal.basis == 'failed'
+                or (isinstance(proposal.action, ObjectAction)
+                    and proposal.action.target.mode == 'reference'
+                    and proposal.action.target.reference == 'previous')
+            )
+            if is_unqualified_followup and isinstance(proposal.action, ObjectAction):
+                failed_page = failed_request.pageObject.model_dump() if failed_request.pageObject else None
+                action = proposal.action
+                if action.target.mode == 'reference' and action.target.reference == 'previous':
+                    failed_ids = requested_object_ids(
+                        numbered_mentions(failed_request.message, request_kind=action.target.type),
+                        action.target.type,
+                    )
+                    if len(failed_ids) == 1:
+                        rebuilt_action = action.model_copy(
+                            update={'target': Target(mode='id', type=action.target.type, id=next(iter(failed_ids)))}
+                        )
+                        rebuilt = proposal.model_copy(update={'action': rebuilt_action, 'continuation': 'new', 'basis': None})
+                        combined_msg = failed_request.message + '\n' + message
+                        if ActionGuard.part_read(rebuilt):
+                            return _evaluate_part(rebuilt, rebuilt.query_plan(), combined_msg, failed_page, None, context)
+                        if RecordGuard.record_read(rebuilt):
+                            return RecordGuard.check_record_new(rebuilt, combined_msg, failed_page, None)
+                        return ObjectGuard.check_object_new(rebuilt, combined_msg, failed_page, None)
+                    if failed_page and failed_page['type'] == action.target.type and explicit_context_scope(failed_request.message) == 'page':
+                        rebuilt_action = action.model_copy(
+                            update={'target': Target(mode='reference', type=action.target.type, reference='page')}
+                        )
+                        rebuilt = proposal.model_copy(update={'action': rebuilt_action, 'continuation': 'new', 'basis': None})
+                        combined_msg = failed_request.message + '\n' + message
+                        if ActionGuard.part_read(rebuilt):
+                            return _evaluate_part(rebuilt, rebuilt.query_plan(), combined_msg, failed_page, None, context)
+                        if RecordGuard.record_read(rebuilt):
+                            return RecordGuard.check_record_new(rebuilt, combined_msg, failed_page, None)
+                        return ObjectGuard.check_object_new(rebuilt, combined_msg, failed_page, None)
+                    return RetryFeedback(
+                        {'target': 'Reconstruct the failed request and its actual target. No prior plan verified that target.'},
+                        unlock=frozenset({'target', 'continuation', 'basis'}),
+                    )
+                if action.target.mode in ('id', 'name'):
+                    rebuilt = proposal.model_copy(update={'continuation': 'new', 'basis': None})
+                    combined_msg = failed_request.message + '\n' + message
+                    if ActionGuard.part_read(rebuilt):
+                        return _evaluate_part(rebuilt, rebuilt.query_plan(), combined_msg, failed_page, None, context)
+                    if RecordGuard.record_read(rebuilt):
+                        return RecordGuard.check_record_new(rebuilt, combined_msg, failed_page, None)
+                    return ObjectGuard.check_object_new(rebuilt, combined_msg, failed_page, None)
+
     failed_search = (
         failed_plan if failed_request is not None and failed_plan is not None
         and is_search_action(failed_plan.plan.action) else None
     )
     last_search = last if last is not None and is_search_action(last.plan.action) else None
-    search_base = failed_search or last_search
+    search_base = failed_search if failed_request is not None else last_search
     if (search_base is not None and len(search_base.plan.action.conditions) > 1
             and SearchGuard.is_unspecified_removal(message)):
         return ClarifyTask(message, 'condition', revision_base=search_base)
 
     if allow_dialogue_reply and isinstance(proposal.action, DialogueAction) and proposal.action.tool in ('unsupported', 'clarification'):
         return DialogueReply(proposal.action, message)
+
+    failed_obj = (
+        failed_plan if failed_request is not None and failed_plan is not None
+        and isinstance(failed_plan.plan.action, ObjectAction)
+        and not is_record_action(failed_plan.plan.action) else None
+    )
+    last_obj = (
+        last if last is not None and isinstance(last.plan.action, ObjectAction)
+        and not is_record_action(last.plan.action) else None
+    )
+    obj_base = failed_obj if failed_request is not None else last_obj
+    if ObjectGuard.any_object_read(proposal) and obj_base is not None and ObjectGuard.looks_like_object_revision(proposal, message, obj_base):
+        return ObjectGuard.check_object_revision(
+            proposal, message, obj_base, current, previous,
+            last=last_obj, failed_request=failed_request, failed_plan=failed_plan,
+        )
 
     if ActionGuard.part_read(proposal) and proposal.continuation == 'new':
         return _evaluate_part(proposal, plan, message, current, previous, context)
@@ -397,7 +622,7 @@ def _evaluate_proposal(proposal: V2Proposal, plan: QueryPlan, message: str,
             and is_record_action(failed_plan.plan.action) else None
         )
         last_record = last if last is not None and is_record_action(last.plan.action) else None
-        record_base = failed_record or last_record
+        record_base = failed_record if failed_request is not None else last_record
         if record_base is not None and RecordGuard.looks_like_record_revision(proposal, message, record_base):
             return RecordGuard.check_record_revision(
                 proposal, message, record_base, current, previous,
@@ -405,6 +630,12 @@ def _evaluate_proposal(proposal: V2Proposal, plan: QueryPlan, message: str,
                 failed_request_message=failed_request.message if failed_record is not None else None,
             )
         return RecordGuard.check_record_new(proposal, message, current, previous)
+
+    if ObjectGuard.object_read(proposal):
+        return ObjectGuard.check_object_new(
+            proposal, message, current, previous,
+            failed_request=failed_request, failed_plan=failed_plan,
+        )
 
     if SearchGuard.search_read(proposal):
         if search_base is not None and SearchGuard.looks_like_search_revision(proposal, message, search_base):
@@ -424,8 +655,10 @@ async def propose(model, message, payload, legacy_instruction, current, previous
                   failed_request=None,
                   failed_plan: PlannedQuery | None = None) -> PlannedQuery | PendingClarification | QueryPlan:
     request = {key: payload[key] for key in ('message', 'pageObject', 'answerLanguage', 'publicFields')}
-    if context.recent_turns and previous:
-        request['previousObject'] = {'type': previous['type'], 'id': previous['id']}
+    if context.previous_object:
+        request['previousObject'] = _compact_page(context.previous_object)
+    elif context.recent_turns and previous:
+        request['previousObject'] = _compact_page(previous)
     if context.recent_turns:
         request['recentTurns'] = list(context.recent_turns)
     if context.candidates:
@@ -471,16 +704,23 @@ async def propose(model, message, payload, legacy_instruction, current, previous
             errors = model.validation_errors
         else:
             plan = proposal.query_plan()
-            if (baseline is not None and active_last is None and active_failed_request is None
+            cross_tool_or_first = (
+                active_last is None
+                or type(active_last.plan.action) is not type(plan.action)
+                or active_last.plan.action.tool != plan.action.tool
+            )
+            allowed_retry_bases = (None, 'failed') if active_last is None else ('failed',)
+            if (baseline is not None and active_failed_request is None and cross_tool_or_first
                     and 'continuation' not in allowed and 'basis' not in allowed
                     and baseline.continuation == 'new' and baseline.basis is None
-                    and plan.continuation == 'revision' and plan.basis in (None, 'failed')):
+                    and plan.continuation == 'revision' and plan.basis in allowed_retry_bases):
                 plan.continuation = 'new'
                 plan.basis = None
                 proposal = proposal.model_copy(update={'continuation': 'new', 'basis': None})
             effective_allowed = (
-                allowed | {'presentation'}
-                if ('tool' in allowed and isinstance(plan.action, DialogueAction))
+                allowed | {'presentation', 'continuation', 'basis'}
+                if ('tool' in allowed and (isinstance(plan.action, DialogueAction)
+                                           or (baseline is not None and isinstance(baseline.action, DialogueAction))))
                 else allowed
             )
             if baseline and _fixed_fields(plan, effective_allowed) != _fixed_fields(baseline, effective_allowed):
@@ -508,7 +748,8 @@ async def propose(model, message, payload, legacy_instruction, current, previous
                 request.pop('activeTask', None)
                 request.pop('failedTask', None)
                 plan.continuation = 'new'
-                proposal = proposal.model_copy(update={'continuation': 'new'})
+                plan.basis = None
+                proposal = proposal.model_copy(update={'continuation': 'new', 'basis': None})
                 outcome = _evaluate_proposal(
                     proposal, plan, message, current, previous, context,
                     pending=None, last=None, failed_request=None, failed_plan=None,
@@ -527,6 +768,7 @@ async def propose(model, message, payload, legacy_instruction, current, previous
                 return PendingClarification(
                     outcome.question, outcome.missing, outcome.target, current, outcome.plan,
                     outcome.previous, outcome.revision_base, outcome.condition_field,
+                    failed_target=outcome.failed_target,
                     condition_options=outcome.condition_options,
                 )
             if isinstance(outcome, DialogueReply):

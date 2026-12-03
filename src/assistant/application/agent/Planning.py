@@ -29,7 +29,9 @@ from assistant.application.agent.QueryIntent import (
     failed_request_target, pauses_lookup, short_context_scope, typed_reference, without_format_examples,
 )
 from assistant.application.agent.Validation import (
-    host_change_operands, identifies_successful_task, normalize_hosts, requires_exact_title, resolve_reference, validate_plan,
+    asks_experiment_registration, has_partial_name_match, host_change_operands, identifies_successful_task,
+    is_registration_state_question, method_evidence_content, name_selection, normalize_hosts, requires_exact_title,
+    resolve_reference, validate_plan,
 )
 from assistant.application.agent.PlanRepair import ActionCorrection, Correction, merge_correction, supports_record_evidence
 from assistant.contracts.Failure import Failure
@@ -113,88 +115,14 @@ _EXPERIMENT_COLUMNS = {'名字':'name', '名称':'name', 'name':'name', 'names':
 _SINGLE_COLUMN = re.compile(r'(?:(?:我)?只(?:看|要|列出|显示|给我)|(?:just|only)\s+(?:the\s+)?)?'
                             r'(?:实验|experiments?\s+)?(' + '|'.join(_EXPERIMENT_COLUMNS) + r')'
                             r'(?:(?:给我)?(?:就行|即可|就好)|\s+only)?', re.I)
-_EXPERIMENT_REGISTRATION = re.compile(
-    r'实验\s*(?:的\s*)?登记\s*(?:的\s*)?方法|'
-    r"\bexperiment(?:'s|’s)\s+registered\s+method\b|"
-    r'\bmethod\s+registered\s+for\s+(?:(?:that|this|the)\s+)?experiment\b', re.I,
-)
-_SKIPPED_REGISTRATION = re.compile(r'不(?:要|必|用|查|需要)|无需|忽略|\b(?:do not|don\x27t|ignore|skip)\b', re.I)
-_METHOD_STEPS = re.compile(r'步骤|操作流程|操作过程|\b(?:steps?|procedure|operations?)\b', re.I)
-_METHOD_SUBJECT = re.compile(r'方法|\b(?:methods?|protocols?)\b', re.I)
 _REGISTRATION_STATE = re.compile(
     r'(?:方法登记|登记(?:的)?方法)[^，。；！？]{0,28}(?:有(?:无)?条目|空(?:的|白)?|缺失)|'
     r'\bmethod[-\s]+registration(?:\s+(?:field|entry))?\s+(?:is\s+)?(?:populated|blank|empty|missing|present)\b', re.I,
 )
-_REGISTRATION_DISPLAY = re.compile(r'列名|表头|标题|用作|当作|\b(?:header|heading|caption|column\s+title)\b', re.I)
-_RAW_METHOD_ID = re.compile(
-    r'(?:(?:原始|原有|已保存的)\s*方法\s*(?:编号|ID)|\bmethodID\b|\b(?:raw|stored|saved)\s+method\s+ID\b)', re.I,
-)
 _DISPLAY_CLAUSE = re.compile(
     r'^\s*(?:请\s*)?(?:表头|列名|(?:把|将).{0,30}(?:叫做|标作|作为)(?:表头|列名)|'
     r'(?:(?:please\s+)?(?:name|label|call)\s+)?(?:the\s+)?(?:column|header|heading)\b)', re.I)
-_STEP_EXCLUSION = re.compile(r'\b(?:no|without|omit)\b', re.I)
 _CHOICE_SENTENCE_END = re.compile(r'[。；;？！!?\r\n]|\.(?=\s|$)')
-_NAME_MATCH_CLAUSE_END = re.compile(
-    rf'[，,]|(?:并(?:且)?|然后|再)(?=\s*(?:请\s*)?(?:实际\s*)?(?:查询|查找|检索|搜索))|{_CHOICE_SENTENCE_END.pattern}',
-)
-_PARTIAL_NAME_MATCH = re.compile(
-    r'(?:名称|名字)(?:中)?\s*(?:包含|含有?|包括)|'
-    r'(?:包含|模糊|子串|前缀|后缀)\s*(?:匹配|查找|搜索)|'
-    r'\b(?:names?|parts?)\s+(?:(?:that|which)\s+)?(?:contain(?:s|ing)?|include[sd]?|starts?\s+with|ends?\s+with)\b|'
-    r'\b(?:partial|substring|prefix|suffix|fuzzy)\s+(?:match(?:ing)?|search)\b', re.I,
-)
-_EXCLUDED_MATCH_MODE = re.compile(
-    r"(?:不要|不用|别|无需|请勿)\s*(?:按|用|采用)?\s*$|"
-    r"\b(?:do\s+not|don['’]t|never)\s+(?:use\s+)?$", re.I,
-)
-_DUPLICATE_CONDITION = re.compile(
-    r'(?:如果|若|假如|如有|仅当|只有)[^，,。；;？！!?\n]{0,24}(?:同名|重名|多[个条项]|不止一[个条项])|'
-    r'\b(?:if|when|in\s+case)\s+(?:(?:there\s+(?:are|is)|you\s+(?:find|see|get))\s+)?'
-    r'(?:duplicates?|more\s+than\s+one|(?:multiple|several)\s+(?:exact\s+)?(?:matches|matching|methods))\b', re.I)
-_NAME_CHOICE_VERB_ZH = r'(?:选(?:择)?(?!择)|挑(?:选)?(?!选)|确认)(?!\s*(?:表头|列名|列格式|布局|格式))'
-_CHOOSE_NAME = re.compile(
-    rf'(?:让我|请我|等我|由我)\s*(?:先)?{_NAME_CHOICE_VERB_ZH}|(?:先问我|问我选)|'
-    rf'我(?:有(?:目录)?编号(?:可以|可)|(?:会|再|可以)?(?:按|用)(?:目录)?编号)\s*{_NAME_CHOICE_VERB_ZH}|'
-    r'(?:先|只)(?:列出?|展示|显示|给我?)\s*(?:同名)?候选(?:项|方法)?|'
-    r"\b(?:(?:let|have)\s+me|(?:ask|wait\s+for)\s+me\s+to|i(?:['’]ll|\s+will))"
-    r"\s+(?:choose|pick|select|confirm)\b(?!\s+(?:(?:a|the|my)\s+)?(?:columns?|headers?|format|layout)\b)|"
-    r'\bi\s+can\s+(?:choose|pick|select)\s+(?:one\b|by\s+(?:method\s+)?(?:ID|number)\b)|'
-    r"\bwait\s+for\s+my\s+(?:choice|selection|confirmation)\b|"
-    r'\b(?:show|list|give)\s+(?:(?:me|the)\s+)*(?:candidates|choices|options)\b|'
-    r"\bask\s+me\s+(?:which|what)\s+(?:one|id|method|match)\b", re.I,
-)
-_SKIP_NAME_CHOICE = re.compile(
-    r"(?:不(?:要|用|必|需要)|别|无需|\b(?:do\s+not|don['’]t|never|no\s+need\s+to))\s*$", re.I,
-)
-_DECLINED_NAME_CHOICE = re.compile(
-    rf'(?:不(?:要|用|必|需要)|别|无需)\s*(?:(?:由我|让我|等我|我|先)\s*)?{_NAME_CHOICE_VERB_ZH}|'
-    r"\b(?:skip\s+(?:the\s+)?(?:selection|confirmation)|"
-    r"(?:do\s+not|don['’]t|no\s+need\s+to)\s+(?:(?:ask|wait\s+for)\s+me\s+to\s+(?:choose|pick|select|confirm)|"
-    r"wait\s+for\s+my\s+(?:choice|selection|confirmation)))\b",
-    re.I,
-)
-_SINGLE_OPTION = re.compile(
-    r'(?:即使|就算)\s*(?:只|仅)\s*有\s*(?:一|1)\s*(?:个|项|条)|'
-    r'\beven\s+if\s+(?:there\s+is|there[\x27’]s|you\s+find|it\s+has)\s+'
-    r'(?:(?:only|just)\s+one|a\s+single)\s+(?:match|result|option)\b', re.I,
-)
-
-
-def name_selection(question: str) -> Literal['required', 'on_duplicate'] | None:
-    """Read a named object choice request and its stated confirmation condition."""
-    wording = QUOTED_NAME.sub(' ', without_format_examples(question))
-    choices = [choice for choice in _CHOOSE_NAME.finditer(wording)
-               if not _SKIP_NAME_CHOICE.search(wording[:choice.start()])]
-    if not choices:
-        return None
-    choice = choices[-1]
-    if _DECLINED_NAME_CHOICE.search(wording, choice.end()):
-        return None
-    before = _CHOICE_SENTENCE_END.split(wording[:choice.start()])[-1]
-    after = _CHOICE_SENTENCE_END.split(wording[choice.end():], maxsplit=1)[0]
-    if not _SINGLE_OPTION.search(wording) and (_DUPLICATE_CONDITION.search(before) or _DUPLICATE_CONDITION.search(after)):
-        return 'on_duplicate'
-    return 'required'
 
 
 def _duplicate_part_choice_quote(message: str, quote: str, start: int) -> bool:
@@ -204,24 +132,11 @@ def _duplicate_part_choice_quote(message: str, quote: str, start: int) -> bool:
     lead = _CHOICE_SENTENCE_END.split(query[:start])[-1]
     if _DISPLAY_CLAUSE.match(lead + quote) or name_selection(quote) is None:
         return False
-    for clause in _NAME_MATCH_CLAUSE_END.split(QUOTED_NAME.sub(' ', query)):
-        if _DISPLAY_CLAUSE.match(clause):
-            continue
-        if any(not _EXCLUDED_MATCH_MODE.search(clause[:match.start()]) for match in _PARTIAL_NAME_MATCH.finditer(clause)):
-            return False
-    return True
+    return not has_partial_name_match(query)
 
 
 def _method_evidence_content(question: str) -> Literal['registration', 'steps'] | None:
-    wording = QUOTED_NAME.sub(' ', without_format_examples(question))
-    clauses = [clause for clause in re.split(r'[，,。；;？！?!\n]|\.(?=\s|$)', wording)
-               if not (_SKIPPED_REGISTRATION.search(clause) or _STEP_EXCLUSION.search(clause)
-                       or _DISPLAY_CLAUSE.match(clause))]
-    if any(_METHOD_STEPS.search(clause) for clause in clauses):
-        return 'steps'
-    if any(_METHOD_SUBJECT.search(clause) for clause in clauses):
-        return 'registration'
-    return None
+    return method_evidence_content(question)
 
 
 def _bind_registration_state(proposal: QueryPlan, question: str) -> None:
@@ -230,13 +145,7 @@ def _bind_registration_state(proposal: QueryPlan, question: str) -> None:
     if not (isinstance(action, ObjectAction) and action.tool == 'object_details'
             and action.target.type == 'experiment' and action.fields == ['methodID']):
         return
-    wording = QUOTED_NAME.sub(' ', without_format_examples(question))
-    clauses = [clause for clause in re.split(r'[，,。；;？！?!\n]|\.(?=\s|$)', wording) if not (
-        _SKIPPED_REGISTRATION.search(clause) or _REGISTRATION_DISPLAY.search(clause) or _DISPLAY_CLAUSE.match(clause)
-    )]
-    if any(_RAW_METHOD_ID.search(clause) for clause in clauses) or not any(
-        _REGISTRATION_STATE.search(clause) for clause in clauses
-    ):
+    if not is_registration_state_question(question):
         return
 
     action.tool = 'experiment_method'
@@ -325,7 +234,7 @@ async def plan(model, message, current, previous=None, *, language=None,
     if isinstance(prepared, PendingClarification):
         return prepared
     if prepared.bound_target is not None:
-        return replace(prepared, page=current)
+        return prepared if prepared.page is not None else replace(prepared, page=current)
     proposal = prepared.plan
     action = proposal.action
     page = current
@@ -356,9 +265,7 @@ async def plan(model, message, current, previous=None, *, language=None,
         return replace(prepared, page=page)
     deciding = message if proposal.continuation == 'revision' else prepared.question
     wording = QUOTED_NAME.sub(' ', without_format_examples(deciding))
-    registration = missing_target and any(
-        _EXPERIMENT_REGISTRATION.search(clause) and not _SKIPPED_REGISTRATION.search(clause)
-        for clause in re.split(r'[。；;？！?!\n]|\.(?=\s|$)', wording))
+    registration = missing_target and asks_experiment_registration(deciding)
     if registration and not association_intent(deciding):
         # The identity is missing, but the wording fixes the owning object and operation.
         target = Target(type='experiment', mode='reference', reference='demonstrative')

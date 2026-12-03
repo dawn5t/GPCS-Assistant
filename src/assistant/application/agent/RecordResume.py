@@ -10,8 +10,9 @@ from assistant.application.conversation.Conversation import PendingClarification
 from assistant.application.query.QueryPlan import ObjectAction, PlannedQuery, PlanUnverified, QueryPlan, QueryValue, Requirement, Target
 from assistant.application.agent.ConditionFields import condition_mentions
 from assistant.application.agent.QueryIntent import (
-    ID_WIDTH, QUOTED_NAME, excluded_object_mentions, explicit_context_scope, has_named_target, numbered_mentions,
-    record_reference_matches, single_record_reference, standalone_target, without_format_examples,
+    ID_WIDTH, QUOTED_NAME, excluded_object_mentions, explicit_context_scope, has_named_target,
+    literal_experiment_title, numbered_mentions, record_reference_matches, single_record_reference,
+    standalone_target, without_format_examples,
 )
 from assistant.application.agent.RecordProjection import (
     RECORD_FIELD_OWNER, keeps_record_presentation, only_record_projection, record_operand, record_reading_request,
@@ -594,19 +595,6 @@ def confirmed_record_parent(
     # citation could otherwise turn a quoted column label into a record ID.
     return RecordParentConfirmation(
         single_record_reference(pending.question, action.recordId, action.target.id), pending.question)
-
-
-def literal_experiment_title(message: str) -> str | None:
-    """Recognize a standalone title supplied right after an experiment prompt."""
-    wording = without_format_examples(message)
-    plain = QUOTED_NAME.sub(' ', wording)
-    name = wording.strip().rstrip('。.!！').rstrip()
-    if (wording != message or not 0 < len(name) <= 200 or _RECORD_LABEL.search(plain)
-            or _CLAUSE_END.search(name) or _UNCERTAIN.search(plain) or _EXCLUDED.search(plain)
-            or _OTHER_SLOT.search(plain) or name.translate(ID_WIDTH).isdecimal() or numbered_mentions(message)
-            or _CHANGE_TOPIC.match(plain) or _QUESTION.search(plain)):
-        return None
-    return name
 
 
 def _confirmed_target(reply: ExperimentReply, message: str, *, choices: tuple[str, ...] = ()) -> Target | None:

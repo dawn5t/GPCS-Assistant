@@ -255,13 +255,13 @@ class Assistant:
             has_unmigrated_last = last_action is not None and not is_migrated_action(last_action)
             migrated_failed = (
                 session.failed_request is None
-                or (session.failed_plan is not None and session.failed_draft is None
-                    and is_migrated_action(session.failed_plan.plan.action))
+                or (session.failed_draft is None
+                    and (session.failed_plan is None or is_migrated_action(session.failed_plan.plan.action)))
             )
             migrated_pending = clarification is None or is_migrated_clarification(clarification)
             migrated_choice = (
-                session.pending is not None and session.pending.plan is not None
-                and is_migrated_action(session.pending.plan.action)
+                session.pending is not None
+                and (session.pending.plan is None or is_migrated_action(session.pending.plan.action))
             )
             if (self.config.query_orchestrator_mode == 'v2' and verify_access is not None
                     and migrated_pending and migrated_failed
@@ -301,8 +301,18 @@ class Assistant:
                     summary = text(options.language, 'condition_unit')
                 elif prepared.missing == 'record':
                     summary = text(options.language, 'missing_record_in_new_experiment')
+                elif prepared.missing == 'result_kind':
+                    summary = text(options.language, 'association_grain')
+                elif prepared.missing == 'relationship':
+                    if (prepared.plan is not None and isinstance(prepared.plan.action, DialogueAction)
+                            and prepared.plan.action.reason == 'association_context_measurements'):
+                        summary = text(options.language, 'association_context_measurements')
+                    else:
+                        summary = text(options.language, 'association_scope')
                 elif prepared.revision_base:
                     summary = text(options.language, 'missing_condition_to_remove')
+                elif prepared.missing == 'condition' and not prepared.condition_field:
+                    summary = text(options.language, 'condition_required')
                 if prepared.previous and prepared.page:
                     _offer(result, session, prepared.question, 'overview', [prepared.page, prepared.previous],
                            page_or_previous=True)
@@ -360,6 +370,11 @@ class Assistant:
                         prompt = 'condition_unit'
                     elif action.reason == 'condition_required':
                         prompt = 'condition_required'
+                    elif action.reason == 'condition_field_ambiguous':
+                        prompt = 'condition_field_ambiguous'
+                    elif action.reason == 'invalid_search_name_symbols':
+                        result['summary'] = error_text(options.language, 'invalid_search_name_symbols')
+                        return result
                     else:
                         prompt = None if action.reason else ('condition_unit' if missing == 'unit' else 'condition_required')
                 else:
