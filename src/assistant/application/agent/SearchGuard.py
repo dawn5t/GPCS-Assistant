@@ -1,0 +1,1434 @@
+"""Ground and guard experiment_search proposals, chained bounds, and multi-turn revisions."""
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+import re
+from typing import Literal
+
+from assistant.application.agent.ActionGuard import (
+    ClarifyTask, DialogueReply, ExecutePlan, GuardOutcome, RetryFeedback, SwitchToNew, WRITE_INTENT,
+    requests_complete,
+)
+from assistant.application.agent.AssociationIntent import requests_record_listing
+from assistant.application.agent.QueryIntent import (
+    QUOTED_NAME, display_operand, numbered_mentions, without_format_examples,
+)
+from assistant.application.agent.RecordProjection import matched_experiment_rows, record_projection
+from assistant.application.agent.Validation import (
+    SPECIES_ALIASES, host_change_operands, host_label_in, identifies_successful_task, normalize_hosts,
+)
+from assistant.application.query.QueryPlan import (
+    Condition, DialogueAction, Host, MAX_SEARCH_CONDITIONS, PlannedQuery, QueryPlan, SearchAction, V2Proposal,
+)
+from assistant.domain.Vocabulary import CONDITION_FIELD_ALIASES, HOST_GROUP_ALIASES, UNIT_ALIASES
+
+
+@dataclass(frozen=True)
+class PendingSearchState:
+    question: str
+    missing: Literal['condition', 'unit']
+    plan: QueryPlan | None = None
+    revision_base: PlannedQuery | None = None
+    condition_field: str | None = None
+    condition_options: tuple[str, str] | None = None
+
+
+_EXTRA_FIELD_ALIASES: dict[str, str] = {
+    **CONDITION_FIELD_ALIASES,
+    '温度': 'Temperature',
+    '时间': 'Time',
+}
+_CANONICAL_KNOWN_FIELDS: dict[str, str] = {
+    'medium': 'Medium',
+    'temperature': 'Temperature',
+    'time': 'Time',
+}
+_FIELD_TO_ALIASES: dict[str, tuple[str, ...]] = {}
+for _alias, _canon in _EXTRA_FIELD_ALIASES.items():
+    _FIELD_TO_ALIASES.setdefault(_canon.casefold(), ())
+    _FIELD_TO_ALIASES[_canon.casefold()] = (*_FIELD_TO_ALIASES[_canon.casefold()], _alias)
+
+_ALL_UNIT_MAP: dict[str, str] = {}
+for _canon_unit, _u_aliases in UNIT_ALIASES.items():
+    _ALL_UNIT_MAP[_canon_unit.casefold()] = _canon_unit
+    for _ua in _u_aliases:
+        _ALL_UNIT_MAP[_ua.casefold()] = _canon_unit
+for _extra_u, _extra_canon in (
+    ('°c', 'C'), ('℃', 'C'), ('度', 'C'), ('celsius', 'C'),
+    ('f', 'F'), ('°f', 'F'), ('℉', 'F'), ('k', 'K'),
+    ('hr', 'h'), ('hrs', 'h'), ('hour', 'h'), ('hours', 'h'),
+    ('mins', 'min'), ('minute', 'min'), ('minutes', 'min'),
+    ('s', 's'), ('sec', 's'), ('secs', 's'), ('second', 's'), ('seconds', 's'), ('秒', 's'),
+    ('d', 'd'), ('day', 'd'), ('days', 'd'), ('天', 'd'),
+):
+    _ALL_UNIT_MAP.setdefault(_extra_u, _extra_canon)
+
+_TEMP_UNITS = frozenset(('C', 'F', 'K'))
+_TIME_UNITS = frozenset(('s', 'min', 'h', 'd'))
+
+_CLAUSE_END = re.compile(r'[，,。；;！？!?\n]|\.(?=\s|$)')
+_PAREN_EXAMPLE = re.compile(
+    r'[（(]\s*(?:例如|比如|举例(?:说明)?|示例\s*[:：]|\be\.g\.|\bfor\s+example\b)[^）)\n]*[）)]',
+    re.I,
+)
+_CLAUSE_EXAMPLE = re.compile(
+    r'(?:^|[，,。；;：:\s])(?:例如|比如|举例(?:说明)?|示例\s*[:：]|\be\.g\.|\bfor\s+example\b)'
+    r'\s*[:：，,]?\s*(?:(?!(?:实际|真正|不过|但是|\b(?:actually|but)\b))[^，,。；;！？!?\n])*',
+    re.I,
+)
+_HEADER_MENTION = re.compile(
+    r'表头|列名|列标题|\b(?:header|heading|caption|column\s+(?:label|name|title))\b',
+    re.I,
+)
+_LITERAL_FIELD_HINT = re.compile(r'字面字段|原样字段|\bliteral\s+field\b', re.I)
+_COMPLETE_SEARCH = re.compile(
+    r'(?:所有|全部|完整)(?:的)?(?:命中|匹配|符合条件)?(?:的)?实验|'
+    r'\b(?:all|every)\s+(?:(?:the|matching|matched|qualifying)\s+)*experiments?\b',
+    re.I,
+)
+_METHOD_REQUEST = re.compile(
+    r'登记(?:的)?方法|方法(?:编号|名称|名|信息|详情|ID)|附上方法|带(?:上)?方法|'
+    r'\b(?:registered\s+methods?|method\s*(?:IDs?|names?|details?)|include\s+methods?|with\s+(?:their\s+)?methods?)\b',
+    re.I,
+)
+_METHOD_NEGATION = re.compile(
+    r'(?:不要|不用|无需|不含|去掉|移除|不查|不列|排除)\s*(?:登记(?:的)?)?方法|'
+    r"\b(?:without|no|omit|exclude|drop|don['’]t\s+(?:include|show))\s+(?:(?:the|registered)\s+)?methods?\b",
+    re.I,
+)
+_CROSS_RECORD = re.compile(
+    r'不同记录|跨记录|可以不是同一条记录|不必(?:在)?同一条记录|无需同一条记录|'
+    r'\b(?:different|separate|across)\s+records?\b',
+    re.I,
+)
+_HOST_FILTER_CUE = re.compile(
+    r'宿主(?:标签|全称|全名|名称)?\s*(?:为|是|等于|限定为|[=＝])|'
+    r'\bhost(?:\s+label)?\s*(?:is|equals?|=)\b',
+    re.I,
+)
+_HOST_REMOVE_CUE = re.compile(
+    r'(?:去掉|去除|删掉|删除|移除|取消|不限|不要)\s*宿主|'
+    r'\b(?:remove|drop|delete|clear)\s+(?:the\s+)?host(?:\s+filter)?\b|\bany\s+host\b',
+    re.I,
+)
+_NEGATED_CONDITION_OP = re.compile(
+    r'!=|≠|不等于|不为|不叫|不是\s*["“「『]|'
+    r'\b(?:not\s+equal(?:\s+to)?|does\s+not\s+(?:equal|contain)|doesn[\'’]t\s+(?:equal|contain)|is\s+not)\b',
+    re.I,
+)
+_NEGATED_CONTAINS = re.compile(r'不(?:含|包含)', re.I)
+_BOUND_CONTEXT = re.compile(
+    r'下界|下限|上界|上限|大于|小于|边界|\b(?:lower|upper|bound|exclusive|strictly)\b',
+    re.I,
+)
+_LOWER_SIDE = re.compile(r'下界|下限|最低(?:值|限)?|\blower(?:\s+bound|\s+limit)?\b', re.I)
+_UPPER_SIDE = re.compile(r'上界|上限|最高(?:值|限)?|\bupper(?:\s+bound|\s+limit)?\b', re.I)
+_REMOVE_VERB = re.compile(
+    r'去掉|去除|删掉|删除|移除|取消|不要|不用|不限|不按|'
+    r'\b(?:remove|drop|delete|clear|without)\b',
+    re.I,
+)
+_UNSPECIFIED_REMOVAL = re.compile(
+    r'^(?:请\s*)?(?:帮我\s*)?(?:只\s*)?(?:删掉?|去掉|移除|取消)\s*(?:那|这|刚才那)(?:一)?(?:条|个)(?:条件|筛选)?\s*[。.!！]?$|'
+    r'^(?:please\s+)?(?:remove|drop|delete)\s+(?:that|this|the|one)(?:\s+(?:one|filter|condition))?\s*[.!]?$',
+    re.I,
+)
+_REMOVE_BOTH = re.compile(r'全部|所有|两[条个]|都(?:去掉|删)|both|all', re.I)
+_NEW_TOPIC_SIGNAL = re.compile(
+    r'^\s*(?:算了|换(?:个|一个)?(?:问题|话题|题)|先不查(?:这|那)|另查|(?:请)?改查|'
+    r'(?:never\s+mind|forget\s+that|new\s+(?:question|task)|different\s+question|switch\s+to)\b)',
+    re.I,
+)
+_CANNOT_SUPPLY = re.compile(
+    r'(?:暂时|还)?(?:没有|没法|无法|不能|不知|不确定)(?:提供|给出|知道)|'
+    r'\b(?:cannot|can[\'’]t|unable\s+to|don[\'’]t\s+have|not\s+yet|unsure)\b',
+    re.I,
+)
+_DEFERRED_VALUE = re.compile(
+    r'(?:下一轮|稍后|之后|待会|等下)(?:再)?(?:告诉|提供|给出|发|补)|还没(?:有)?(?:提供|给出)|'
+    r'\b(?:will\s+(?:send|tell|supply|provide)|still\s+need\s+to\s+(?:tell|supply|provide)|'
+    r'have\s+not\s+supplied|supply\s+that\s+entry\s+next)\b',
+    re.I,
+)
+_REVISION_CUES = re.compile(
+    r'照旧|不变|保持|沿用|保留|还是|仍然|改成|改为|换成|换为|去掉|去除|删掉|删除|移除|'
+    r'下界|下限|上界|上限|另外|再加|新增|加上|'
+    r'\b(?:keep|retain|unchanged|same|still|change|replace|switch|update|remove|drop|delete|'
+    r'lower|upper|add|also)\b',
+    re.I,
+)
+_KEEP_OTHER_FILTERS = re.compile(
+    r'(?:其他|其余|另外|剩余)(?:条件|筛选)?(?:都)?(?:不变|照旧|保留)|'
+    r'\b(?:keep\s+(?:the\s+)?(?:other|rest|remaining)|everything\s+else\s+(?:stays?|unchanged))\b',
+    re.I,
+)
+_AFTER_TABLE = re.compile(
+    r'(?:来源|出处|链接)\s*(?:放|列|写|附|置)?(?:在|于|到)?\s*表(?:格)?(?:的)?(?:后|下)|'
+    r'(?:sources?|links?|references?)\s+(?:go\s+)?(?:after|below|beneath|under)\s+(?:the\s+)?table',
+    re.I,
+)
+_DISPLAY_EDIT_CUE = re.compile(
+    r'列|表格|表后|来源|格式|字段|\b(?:columns?|table|brief|sources?|after\s+table)\b',
+    re.I,
+)
+_SCOPE_EXPERIMENT = re.compile(r'整体|全局|实验级|实验整体|\b(?:overall|global|experiment[-\s]+level)\b', re.I)
+_SCOPE_RECORD = re.compile(
+    r'同一(?:条)?记录|记录(?:级|内|中|条件)|\b(?:same\s+record|record[-\s]+level|in\s+(?:the\s+)?(?:same\s+)?record)\b',
+    re.I,
+)
+_SCOPE_EFFECTIVE = re.compile(r'有效(?:条件|值)?|\beffective\b', re.I)
+
+# Comparison operators ordered longest-first.
+_OP_GTE = re.compile(
+    r'>=|≥|大于等于|不小于|不低于|至少|不少于|最低(?:为|是)?|\b(?:at\s+least|greater\s+than\s+or\s+equal(?:\s+to)?)\b',
+    re.I,
+)
+_OP_GT = re.compile(r'>(?!\s*=)|大于(?!等于)|高于|超过|多于|\b(?:greater\s+than(?!\s+or\s+equal)|above|more\s+than|over)\b', re.I)
+_OP_LTE = re.compile(
+    r'<=|≤|小于等于|不大于|不超过|至多|最多|最高(?:为|是)?|\b(?:at\s+most|less\s+than\s+or\s+equal(?:\s+to)?)\b',
+    re.I,
+)
+_OP_LT = re.compile(r'<(?!\s*=)|小于(?!等于)|低于|少于|\b(?:less\s+than(?!\s+or\s+equal)|below|under)\b', re.I)
+_OP_CONTAINS = re.compile(r'包含|含有|带有|\b(?:contains?|containing|includes?|substring)\b', re.I)
+_OP_EQ = re.compile(
+    r'==|(?<![<>!])=(?!=)|＝|完整等于|精确等于|完全等于|等于|为|是|叫|名为|'
+    r'\b(?:equals?|equal\s+to|exact(?:ly)?|named|called|is)\b',
+    re.I,
+)
+_BOUND_INCLUSIVE_HINT = re.compile(r'(?:^|[\s，,（(])含(?!有)|包含边界|含边界|\binclusive\b', re.I)
+_BOUND_EXCLUSIVE_HINT = re.compile(r'不含(?!有)|不包含边界|不含边界|严格|\b(?:exclusive|strictly)\b', re.I)
+
+# Explicit condition/bound scanner for anti-omission & >3 detection.
+_EXPLICIT_CLAUSE_CMP = re.compile(
+    r'(?:(?:(?<![A-Za-z0-9_])[A-Za-z][A-Za-z0-9_.-]{0,59}|培养基|温度|时间)\s*'
+    r'(?:>=|<=|!=|≠|==|[=＝><≥≤]|大于等于|小于等于|大于|小于|不低于|不超过|不小于|不大于|'
+    r'完整等于|精确等于|完全等于|等于|包含|含有|叫|名为|为|是|'
+    r'\b(?:equals?|equal\s+to|contains?|above|below|greater\s+than(?:\s+or\s+equal(?:\s+to)?)?|'
+    r'less\s+than(?:\s+or\s+equal(?:\s+to)?)?|at\s+least|at\s+most)\b))|'
+    r'(?:(?:且|并且|并|而且|,|，|\band\b)\s*'
+    r'(?:>=|<=|!=|≠|[><≥≤]|大于等于|小于等于|大于|小于|不低于|不超过|不小于|不大于|'
+    r'\b(?:above|below|at\s+least|at\s+most|greater\s+than(?:\s+or\s+equal(?:\s+to)?)?|'
+    r'less\s+than(?:\s+or\s+equal(?:\s+to)?)?)\b)\s*[+-]?\d)',
+    re.I,
+)
+_ORDINAL_ONE = re.compile(r'^(?:选\s*)?(?:1|第\s*[一1１]\s*[个项]|前面?那(?:一)?[个项]|(?:the\s+)?first(?:\s+one)?)\s*[。.!！]?$', re.I)
+_ORDINAL_TWO = re.compile(r'^(?:选\s*)?(?:2|第\s*[二2２]\s*[个项]|后面?那(?:一)?[个项]|(?:the\s+)?second(?:\s+one)?)\s*[。.!！]?$', re.I)
+
+
+def search_read(proposal: V2Proposal) -> bool:
+    return isinstance(proposal.action, SearchAction)
+
+
+def is_unspecified_removal(message: str) -> bool:
+    plain = QUOTED_NAME.sub(' ', strip_examples(message)).strip()
+    return bool(_UNSPECIFIED_REMOVAL.fullmatch(plain))
+
+
+def strip_examples(message: str) -> str:
+    base = without_format_examples(message)
+    base = _PAREN_EXAMPLE.sub(lambda m: ' ' * len(m[0]), base)
+    return _CLAUSE_EXAMPLE.sub(lambda m: ' ' * len(m[0]), base)
+
+
+def _split_clauses(text: str) -> list[tuple[int, int, str]]:
+    masked = QUOTED_NAME.sub(lambda m: ' ' * len(m[0]), text)
+    clauses: list[tuple[int, int, str]] = []
+    pos = 0
+    for match in _CLAUSE_END.finditer(masked):
+        clauses.append((pos, match.start(), text[pos:match.start()]))
+        pos = match.end()
+    if pos < len(text):
+        clauses.append((pos, len(text), text[pos:]))
+    return clauses
+
+
+def _requests_methods(wording: str) -> bool:
+    plain = QUOTED_NAME.sub(' ', wording)
+    for _, _, clause in _split_clauses(plain):
+        if _HEADER_MENTION.search(clause) or _METHOD_NEGATION.search(clause):
+            continue
+        if _METHOD_REQUEST.search(clause):
+            return True
+    return False
+
+
+def _canonical_field(field: str, wording: str) -> tuple[str, str]:
+    """Return (canonical_field, requested_field) respecting literal field declarations."""
+    stripped = field.strip()
+    if _LITERAL_FIELD_HINT.search(wording):
+        return stripped, stripped
+    if stripped in _EXTRA_FIELD_ALIASES:
+        return _EXTRA_FIELD_ALIASES[stripped], stripped
+    lowered = stripped.casefold()
+    if lowered in _CANONICAL_KNOWN_FIELDS:
+        canon = _CANONICAL_KNOWN_FIELDS[lowered]
+        # Prefer Chinese alias as requested_field if user wrote only the alias (e.g. 培养基).
+        if not re.search(r'(?<![A-Za-z0-9_])' + re.escape(canon) + r'(?![A-Za-z0-9_])', wording, re.I):
+            for alias in _FIELD_TO_ALIASES.get(lowered, ()):
+                if alias in wording:
+                    return canon, alias
+        return canon, canon
+    return stripped, stripped
+
+
+def _field_appears_positively(canon_field: str, wording: str) -> bool:
+    """Verify the condition field or its alias occurs as a filter (not only header/negated)."""
+    plain = QUOTED_NAME.sub(' ', wording)
+    names = [canon_field, *_FIELD_TO_ALIASES.get(canon_field.casefold(), ())]
+    for _, _, clause in _split_clauses(plain):
+        if _HEADER_MENTION.search(clause):
+            continue
+        for name in names:
+            if name.isascii():
+                pat = re.compile(r'(?<![A-Za-z0-9_])' + re.escape(name) + r'(?![A-Za-z0-9_])', re.I)
+            else:
+                pat = re.compile(re.escape(name))
+            for match in pat.finditer(clause):
+                before = clause[:match.start()]
+                if display_operand(before, clause[match.end():]):
+                    continue
+                if re.search(r'(?:不要|不用|无需|不按|忽略|去掉|排除)\s*(?:筛选|按)?\s*$', before):
+                    continue
+                return True
+    return False
+
+
+def _normalize_host_list(hosts: list[Host], wording: str) -> tuple[list[Host], str | None]:
+    normalized: list[Host] = []
+    keep_literal = bool(re.search(r'标签|label', wording, re.I))
+    for host in hosts:
+        val = host.value.strip()
+        if host.match == 'group':
+            mapped = HOST_GROUP_ALIASES.get(val.casefold())
+            if mapped is None:
+                return [], f'Unknown host group "{val}". Use an exact host label or a supported group.'
+            normalized.append(Host(value=mapped, match='group'))
+        else:
+            if not keep_literal:
+                for canonical, aliases in SPECIES_ALIASES.items():
+                    if val in aliases or val.casefold() == canonical.casefold():
+                        val = canonical
+                        break
+            normalized.append(Host(value=val, match='exact'))
+    return normalized, None
+
+
+def _host_grounded(host: Host, wording: str) -> bool:
+    if host.match == 'group':
+        terms = [k for k, v in HOST_GROUP_ALIASES.items() if v == host.value]
+        return any(re.search(re.escape(t), wording, re.I) for t in terms)
+    keep_literal = bool(re.search(r'标签|label', wording, re.I))
+    candidates = (host.value,) if keep_literal else (host.value, *SPECIES_ALIASES.get(host.value, ()))
+    for label in candidates:
+        if not host_label_in(label, wording):
+            continue
+        # Ensure not only negated or inside a column header.
+        for _, _, clause in _split_clauses(wording):
+            if _HEADER_MENTION.search(clause) or not host_label_in(label, clause):
+                continue
+            plain = QUOTED_NAME.sub(' ', clause)
+            if re.search(r'(?:不要|排除|不是|非|\b(?:not|exclude)\b)\s*(?:宿主\s*(?:为|是)?)?\s*' + re.escape(label), plain, re.I):
+                continue
+            return True
+    return False
+
+
+def _wording_hosts_count(wording: str) -> int:
+    plain = QUOTED_NAME.sub(' ', wording)
+    mentioned: set[str] = set()
+    for canonical, aliases in SPECIES_ALIASES.items():
+        for name in (canonical, *aliases):
+            if host_label_in(name, wording):
+                mentioned.add(canonical)
+                break
+    for alias, group in HOST_GROUP_ALIASES.items():
+        # Don't double-count 酿酒酵母 as group 酵母.
+        if alias == '酵母' and '酿酒酵母' in plain and not re.search(r'(?<!酿酒)酵母', plain):
+            continue
+        if re.search((r'(?<![A-Za-z])' + re.escape(alias) + r'(?![A-Za-z])') if alias.isascii() else re.escape(alias), plain, re.I):
+            mentioned.add('group:' + group)
+    if mentioned:
+        return len(mentioned)
+    if _HOST_FILTER_CUE.search(plain):
+        return 1
+    return 0
+
+
+def _find_value_matches(value: str | int | float, wording: str, *, op: str) -> list[tuple[int, int, str]]:
+    """Return list of (start, end, clause_text) for strictly bounded positive value hits."""
+    hits: list[tuple[int, int, str]] = []
+    clauses = _split_clauses(wording)
+    quotes = list(QUOTED_NAME.finditer(wording))
+    quoted_spans = [(m.start(), m.end()) for m in quotes]
+    entity_spans = [m.span() for _, m in numbered_mentions(wording, literal_operands=True)]
+
+    def clause_for(pos: int) -> tuple[int, str] | None:
+        for cs, ce, ct in clauses:
+            if cs <= pos <= ce:
+                return cs, ct
+        return None
+
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        target_dec = Decimal(str(value))
+        num_pat = re.compile(r'(?<![A-Za-z0-9_.+/-])([+-]?(?:\d+(?:\.\d+)?|\.\d+))(?![A-Za-z0-9_./\-])')
+        for match in num_pat.finditer(wording):
+            if any(qs <= match.start() and match.end() <= qe for qs, qe in quoted_spans):
+                continue
+            if any(es <= match.start() and match.end() <= ee for es, ee in entity_spans):
+                continue
+            # Reject slicing out of tokens like 0.2%_16h where %_ follows immediately.
+            tail = wording[match.end():]
+            if re.match(r'%[A-Za-z0-9_]', tail):
+                continue
+            try:
+                if Decimal(match[1]) != target_dec:
+                    continue
+            except InvalidOperation:
+                continue
+            loc = clause_for(match.start())
+            if not loc:
+                continue
+            cs, ct = loc
+            rel_s, rel_e = match.start() - cs, match.end() - cs
+            if _HEADER_MENTION.search(ct) or display_operand(ct[:rel_s], ct[rel_e:]):
+                continue
+            hits.append((match.start(), match.end(), ct))
+        return hits
+
+    # String value: exact case-sensitive quoted or strictly bounded unquoted.
+    if not isinstance(value, str) or not value.strip():
+        return []
+    for match in quotes:
+        inner = match[0][1:-1]
+        if inner != value:
+            continue
+        loc = clause_for(match.start())
+        if not loc:
+            continue
+        cs, ct = loc
+        rel_s, rel_e = match.start() - cs, match.end() - cs
+        if _HEADER_MENTION.search(ct) or display_operand(ct[:rel_s], ct[rel_e:]):
+            continue
+        hits.append((match.start(), match.end(), ct))
+    if hits:
+        return hits
+
+    # Prevent silently slicing a strict substring out of a quoted literal for eq.
+    if op == 'eq' and any(value in match[0][1:-1] for match in quotes):
+        return []
+
+    right_boundary = r'(?![A-Za-z0-9_/-]|\.(?!\s|$))' if value.endswith('%') else r'(?![A-Za-z0-9_%/-]|\.(?!\s|$))'
+    pat = re.compile(r'(?<![A-Za-z0-9_.+/\-])' + re.escape(value) + right_boundary)
+    for match in pat.finditer(wording):
+        if any(qs <= match.start() and match.end() <= qe for qs, qe in quoted_spans):
+            continue
+        loc = clause_for(match.start())
+        if not loc:
+            continue
+        cs, ct = loc
+        rel_s, rel_e = match.start() - cs, match.end() - cs
+        if _HEADER_MENTION.search(ct) or display_operand(ct[:rel_s], ct[rel_e:]):
+            continue
+        hits.append((match.start(), match.end(), ct))
+    return hits
+
+
+def _local_op_window(wording: str, start: int, end: int) -> tuple[str, str]:
+    """Extract the immediate comparison prefix and short suffix around one value occurrence."""
+    # Look back up to the nearest conjunction/delimiter inside the same clause.
+    clause_start = 0
+    for sep in _CLAUSE_END.finditer(wording[:start]):
+        clause_start = sep.end()
+    before = wording[clause_start:start]
+    # Split on chained conjunctions ("且", "并", "、", "and", "到", "至") so chained bounds see only their own op.
+    chain_split = list(re.finditer(r'(?:[、；;]|且|并且|并|而且|到|至|\band\b)', before, re.I))
+    if chain_split:
+        before = before[chain_split[-1].end():]
+    after_end = len(wording)
+    tail_sep = _CLAUSE_END.search(wording, end)
+    if tail_sep:
+        after_end = tail_sep.start()
+    after = wording[end:min(after_end, end + 32)]
+    return before, after
+
+
+def _check_op_alignment(op: str, before: str, after: str, clause: str) -> str | None:
+    """Verify proposed op direction and inclusivity match local wording."""
+    if _NEGATED_CONDITION_OP.search(before):
+        return 'UNSUPPORTED_NEGATION'
+    if _NEGATED_CONTAINS.search(before) and not _BOUND_CONTEXT.search(clause):
+        return 'UNSUPPORTED_NEGATION'
+
+    has_gte = bool(_OP_GTE.search(before) or re.match(r'\s*(?:以上|及以上|\bor\s+(?:higher|more|greater)\b)', after, re.I))
+    has_gt = bool(_OP_GT.search(before)) and not has_gte
+    has_lte = bool(_OP_LTE.search(before) or re.match(r'\s*(?:以下|及以下|\bor\s+(?:lower|less|fewer)\b)', after, re.I))
+    has_lt = bool(_OP_LT.search(before)) and not has_lte
+    has_contains = bool(_OP_CONTAINS.search(before))
+    has_exact_eq = bool(re.search(r'完整等于|精确等于|完全等于|==|(?<![<>!])=(?!=)|＝|\bexact(?:ly)?\b', before, re.I))
+
+    # Bound-side wording like "下界改成含 42" or "上限改成 65".
+    if _BOUND_INCLUSIVE_HINT.search(before) and not _BOUND_EXCLUSIVE_HINT.search(before):
+        if _LOWER_SIDE.search(clause) and op == 'gt':
+            return 'The wording requests an inclusive lower bound (gte).'
+        if _UPPER_SIDE.search(clause) and op == 'lt':
+            return 'The wording requests an inclusive upper bound (lte).'
+    if _BOUND_EXCLUSIVE_HINT.search(before):
+        if _LOWER_SIDE.search(clause) and op == 'gte':
+            return 'The wording requests a strict lower bound (gt).'
+        if _UPPER_SIDE.search(clause) and op == 'lte':
+            return 'The wording requests a strict upper bound (lt).'
+
+    if has_gte and op != 'gte':
+        return 'Comparison operator disagrees with the requested ">=" / inclusive lower bound.'
+    if has_gt and op != 'gt':
+        return 'Comparison operator disagrees with the requested ">" strict lower bound.'
+    if has_lte and op != 'lte':
+        return 'Comparison operator disagrees with the requested "<=" / inclusive upper bound.'
+    if has_lt and op != 'lt':
+        return 'Comparison operator disagrees with the requested "<" strict upper bound.'
+    if has_contains and op != 'contains':
+        return 'Comparison operator disagrees with the requested substring match (contains).'
+    if has_exact_eq and op == 'contains':
+        return 'Comparison operator disagrees with the requested exact equality (eq).'
+    if op in ('gt', 'gte', 'lt', 'lte') and not (has_gte or has_gt or has_lte or has_lt):
+        # Allow range phrasing ("在 40 到 45 之间") or bound-side revision ("下界改成 42", "上限改成 65").
+        is_range = bool(re.search(r'之间|到|至|\bbetween\b', clause, re.I))
+        is_bound = bool((_LOWER_SIDE.search(clause) and op in ('gt', 'gte'))
+                        or (_UPPER_SIDE.search(clause) and op in ('lt', 'lte')))
+        if not (is_range or is_bound):
+            return f'Operator "{op}" is not supported by the wording around the value.'
+    return None
+
+
+def _unit_grounded(unit: str, after: str, clause: str) -> bool:
+    aliases = (unit, *UNIT_ALIASES.get(unit, ()))
+    # Also allow reverse alias lookup for case variations like °C / ℃.
+    extra = [k for k, v in _ALL_UNIT_MAP.items() if v == unit]
+    candidates = tuple(dict.fromkeys((*aliases, *extra)))
+    for tok in candidates:
+        if tok.isascii():
+            pat = re.compile(r'(?<![A-Za-z])' + re.escape(tok) + r'(?![A-Za-z])', re.I)
+        else:
+            pat = re.compile(re.escape(tok), re.I)
+        if pat.search(after) or pat.search(clause):
+            return True
+    return False
+
+
+def _scope_mismatch(scope: str, clause: str, wording: str) -> str | None:
+    if _SCOPE_EXPERIMENT.search(clause) and scope != 'experiment':
+        return 'The condition explicitly requests experiment-level (global/overall) scope.'
+    if _SCOPE_RECORD.search(clause) and scope != 'record':
+        return 'The condition explicitly requests record-level scope.'
+    if _SCOPE_EFFECTIVE.search(clause) and scope != 'effective':
+        return 'The condition explicitly requests effective scope.'
+    if scope == 'experiment' and not _SCOPE_EXPERIMENT.search(wording):
+        return 'Do not set experiment scope unless global/overall/experiment-level scope is requested.'
+    return None
+
+
+def _detect_explicit_or_kind(proposal: V2Proposal, wording: str) -> Literal['none', 'host_only', 'same_field_choice', 'unsupported']:
+    action = proposal.action
+    assert isinstance(action, SearchAction)
+    plain = QUOTED_NAME.sub(' ', wording)
+
+    if action.combination == 'or':
+        # Check host-only OR exemption.
+        if len(action.hosts) >= 2 and not action.conditions:
+            return 'host_only'
+        # Check same-field two-value text choice.
+        if len(action.conditions) == 2:
+            c0, c1 = action.conditions
+            if (c0.field.casefold() == c1.field.casefold() and c0.op == c1.op == 'eq'
+                    and isinstance(c0.value, str) and isinstance(c1.value, str) and c0.value != c1.value):
+                return 'same_field_choice'
+        return 'unsupported'
+
+    # Even when model proposed combination='and', independently detect unmodeled OR in wording!
+    for _, _, clause in _split_clauses(plain):
+        if _HEADER_MENTION.search(clause):
+            continue
+        for match in re.finditer(r'(?:或者?|(?<![A-Za-z])or(?![A-Za-z]))', clause, re.I):
+            left = clause[:match.start()].strip()
+            right = clause[match.end():].strip()
+            if not left or not right:
+                continue
+            # Ignore display/column/target wording ("编号或名称", "ID or name", "表或列表").
+            if re.search(r'(?:编号|名称|名字|来源|链接|表格|列表|ID|name|source|link|table|list)\s*$', left, re.I):
+                continue
+            left_has_host = bool(_HOST_FILTER_CUE.search(left) or any(
+                host_label_in(lbl, left) for can, als in SPECIES_ALIASES.items() for lbl in (can, *als)
+            ))
+            right_has_host = bool(_HOST_FILTER_CUE.search(right) or any(
+                host_label_in(lbl, right) for can, als in SPECIES_ALIASES.items() for lbl in (can, *als)
+            ))
+            left_has_cmp = bool(_EXPLICIT_CLAUSE_CMP.search(left) or re.search(r'[<>=≥≤]|大于|小于|等于|包含', left))
+            right_has_cmp = bool(_EXPLICIT_CLAUSE_CMP.search(right) or re.search(r'[<>=≥≤]|大于|小于|等于|包含', right))
+            # Host-union OR (both sides are hosts, neither side is a condition): ALLOWED!
+            if left_has_host and right_has_host and not right_has_cmp:
+                continue
+            # Cross-condition OR or host-vs-condition OR: UNSUPPORTED!
+            if (left_has_cmp and right_has_cmp) or (left_has_host and right_has_cmp) or (left_has_cmp and right_has_host):
+                return 'unsupported'
+            # Same-field alternative value OR (e.g. "培养基为 LB 或 M9" / "Medium = LB or M9") where model dropped OR!
+            if left_has_cmp and re.match(r'^(?:["“「『‘\']|[A-Za-z0-9\u4e00-\u9fff])', right):
+                # Ignore trailing question verbs ("还是怎么查").
+                if not re.match(r'^(?:其他|别|怎么|如何|什么|哪|all|other|not)\b', right, re.I):
+                    return 'unsupported'
+    return 'none'
+
+
+def _count_explicit_conditions(wording: str) -> tuple[int, bool]:
+    """Return (explicit_condition_count, has_unsupported_negation)."""
+    plain = QUOTED_NAME.sub(' "Q" ', wording)
+    count = 0
+    has_neg = False
+    for _, _, clause in _split_clauses(plain):
+        if _HEADER_MENTION.search(clause):
+            continue
+        # Remove host filter prefix without swallowing Chinese conjunctions like 且/并.
+        cleaned = re.sub(
+            r'宿主(?:标签|全称|全名|名称)?\s*(?:为|是|等于|限定为|[=＝])\s*[^，,。；;、且并\s]+(?:\s+[a-z]+)?',
+            ' ', clause,
+        )
+        cleaned = re.sub(
+            r'\bhost(?:\s+label)?\s*(?:is|equals?|=)\s*[^,.;\s]+(?:\s+[a-z]+)?',
+            ' ', cleaned, flags=re.I,
+        )
+        if _NEGATED_CONDITION_OP.search(cleaned):
+            has_neg = True
+        if _NEGATED_CONTAINS.search(cleaned) and not _BOUND_CONTEXT.search(cleaned):
+            has_neg = True
+        # Detect "between X and Y" / "在 X 到 Y 之间" as 2 bounds.
+        if re.search(r'(?:在\s*[+-]?\d+(?:\.\d+)?\s*(?:到|至)\s*[+-]?\d+(?:\.\d+)?\s*之间|\bbetween\s+[+-]?\d+(?:\.\d+)?\s+and\s+[+-]?\d+(?:\.\d+)?)', cleaned, re.I):
+            count += 2
+            continue
+        hits = list(_EXPLICIT_CLAUSE_CMP.finditer(cleaned))
+        # Filter out non-condition Chinese/English verbs that matched bare "是"/"为"/"is".
+        real_hits = []
+        for hit in hits:
+            tok = hit[0].strip()
+            head = re.split(r'\s+|>=|<=|!=|≠|==|[=＝><≥≤]|大于|小于|不低于|不超过|等于|包含|含有|叫|名为|为|是', tok, maxsplit=1)[0]
+            if head.casefold() in ('experiment', 'experiments', 'host', 'hosts', 'record', 'records', 'part', 'method',
+                                   'which', 'what', 'there', 'it', 'that', 'this', 'result', 'value', 'source'):
+                continue
+            real_hits.append(hit)
+        count += len(real_hits)
+    return count, has_neg
+
+
+def _ground_condition(cond: Condition, wording: str, *, require_field: bool = True,
+                      allow_missing_unit: bool = False) -> tuple[Condition | None, str | None, str | None]:
+    """
+    Validate one condition against wording.
+    Returns (normalized_condition, requested_field, error_code_or_message).
+    error_code_or_message can be 'MISSING_UNIT', 'UNSUPPORTED_NEGATION', or a feedback string.
+    """
+    if cond.op in ('gt', 'gte', 'lt', 'lte') and (isinstance(cond.value, bool) or not isinstance(cond.value, (int, float))):
+        return None, None, 'Numeric comparison requires a numeric value.'
+
+    canon_field, requested_field = _canonical_field(cond.field, wording)
+    if require_field and not _field_appears_positively(canon_field, wording):
+        return None, None, f'Condition field "{cond.field}" must appear as a filter in the request.'
+
+    hits = _find_value_matches(cond.value, wording, op=cond.op)
+    if not hits:
+        return None, None, f'Condition value "{cond.value}" must occur verbatim with complete boundaries in the request.'
+
+    last_err: str | None = None
+    matched_hit = False
+    for start, end, clause in hits:
+        before, after = _local_op_window(wording, start, end)
+        op_err = _check_op_alignment(cond.op, before, after, clause)
+        if op_err == 'UNSUPPORTED_NEGATION':
+            return None, None, 'UNSUPPORTED_NEGATION'
+        if op_err is not None:
+            last_err = op_err
+            continue
+        if cond.unit is not None and not _unit_grounded(cond.unit, after, clause):
+            last_err = f'Condition unit "{cond.unit}" must occur alongside its value in the request.'
+            continue
+        scope_err = _scope_mismatch(cond.scope, clause, wording)
+        if scope_err is not None:
+            last_err = scope_err
+            continue
+        matched_hit = True
+        break
+
+    if not matched_hit:
+        return None, None, last_err or f'Condition on "{cond.field}" does not match the wording in the request.'
+
+    norm_unit = cond.unit
+    if norm_unit is not None:
+        norm_unit = _ALL_UNIT_MAP.get(norm_unit.strip().casefold(), norm_unit.strip())
+
+    if (canon_field.casefold() in ('temperature', 'time')
+            and isinstance(cond.value, (int, float)) and not isinstance(cond.value, bool)
+            and not norm_unit and not allow_missing_unit):
+        return cond.model_copy(update={'field': canon_field}), requested_field, 'MISSING_UNIT'
+
+    return cond.model_copy(update={'field': canon_field, 'unit': norm_unit}), requested_field, None
+
+
+def _apply_search_presentation(merged: QueryPlan, proposal: V2Proposal, message: str,
+                               previous: QueryPlan | None = None) -> None:
+    if previous is not None:
+        if _DISPLAY_EDIT_CUE.search(message) and proposal.presentation.columns:
+            merged.presentation = proposal.presentation.model_copy(deep=True)
+        else:
+            merged.presentation = previous.presentation.model_copy(deep=True)
+            if _AFTER_TABLE.search(message):
+                merged.presentation.sourcePlacement = 'afterTable'
+            if re.search(r'表格|列成表|\btable\b', message, re.I):
+                merged.presentation.format = 'table'
+            elif re.search(r'简短|简洁|\bbrief\b', message, re.I):
+                merged.presentation.format = 'brief'
+    else:
+        if _AFTER_TABLE.search(message):
+            merged.presentation.sourcePlacement = 'afterTable'
+    record_projection(merged, message, previous=previous.presentation if previous is not None else None)
+
+
+def _check_common_capability(proposal: V2Proposal, message: str, wording: str, *,
+                             is_revision: bool, prev_action: SearchAction | None = None) -> GuardOutcome | None:
+    action = proposal.action
+    assert isinstance(action, SearchAction)
+    semantic = QUOTED_NAME.sub(' ', wording)
+
+    if WRITE_INTENT.search(semantic):
+        return DialogueReply(DialogueAction(tool='unsupported', reason='readonly'), message)
+    if not action.sameRecord or _CROSS_RECORD.search(semantic):
+        return DialogueReply(DialogueAction(tool='unsupported', reason='condition_combination'), message)
+    if action.resultKind != 'experiments':
+        if requests_record_listing(semantic) and not matched_experiment_rows(wording):
+            return RetryFeedback(
+                {'resultKind': 'A request for individual measurement rows cannot be satisfied with experiment_search.'},
+                unlock=frozenset({'tool'}),
+            )
+        return RetryFeedback(
+            {'resultKind': 'experiment_search returns experiments. Set action.resultKind to "experiments".'},
+            unlock=frozenset({'resultKind'}),
+        )
+    if requests_record_listing(semantic) and not matched_experiment_rows(wording):
+        return RetryFeedback(
+            {'resultKind': 'A request for individual measurement rows cannot be satisfied with experiment_search.'},
+            unlock=frozenset({'tool'}),
+        )
+
+    if not is_revision:
+        wants_methods = _requests_methods(wording)
+        if action.includeMethods and not wants_methods:
+            return RetryFeedback(
+                {'includeMethods': 'Set includeMethods=false unless the user explicitly asks for registered methods.'},
+                unlock=frozenset({'includeMethods'}),
+            )
+        if not action.includeMethods and wants_methods:
+            return RetryFeedback(
+                {'includeMethods': 'The user requested registered methods. Set includeMethods=true.'},
+                unlock=frozenset({'includeMethods'}),
+            )
+    if (requests_complete(semantic) or _COMPLETE_SEARCH.search(semantic)) and action.resultRange != 'all':
+        return RetryFeedback(
+            {'resultRange': 'The request asks for the complete set. Set resultRange="all".'},
+            unlock=frozenset({'resultRange'}),
+        )
+    return None
+
+
+def _extract_deferred_field(proposal: V2Proposal, wording: str) -> str | None:
+    plain = QUOTED_NAME.sub(' ', wording)
+    if not _DEFERRED_VALUE.search(plain) and not proposal.unresolvedRequirements:
+        return None
+    action = proposal.action
+    assert isinstance(action, SearchAction)
+    # Placeholder empty-value condition.
+    for cond in action.conditions:
+        if isinstance(cond.value, str) and not cond.value.strip():
+            canon, _ = _canonical_field(cond.field, wording)
+            return canon
+    if _DEFERRED_VALUE.search(plain):
+        for item in proposal.unresolvedRequirements:
+            for alias, canon in _EXTRA_FIELD_ALIASES.items():
+                if alias in item or re.search(r'\b' + re.escape(canon) + r'\b', item, re.I):
+                    return canon
+            m = re.search(r'\b([A-Za-z][A-Za-z0-9_.-]{1,59})\b\s+(?:value|not\s+provided)', item, re.I)
+            if m:
+                canon, _ = _canonical_field(m[1], wording)
+                return canon
+    return None
+
+
+def check_search_new(proposal: V2Proposal, message: str) -> GuardOutcome:
+    """Validate a new experiment_search proposal."""
+    action = proposal.action
+    assert isinstance(action, SearchAction)
+    wording = strip_examples(message)
+
+    if cap := _check_common_capability(proposal, message, wording, is_revision=False):
+        return cap
+
+    explicit_count, has_neg = _count_explicit_conditions(wording)
+    if has_neg:
+        return DialogueReply(DialogueAction(tool='unsupported', reason='condition_combination'), message)
+    if explicit_count > MAX_SEARCH_CONDITIONS:
+        return DialogueReply(DialogueAction(tool='clarification', missingSlot='condition', reason='conditions_limit'), message)
+
+    or_kind = _detect_explicit_or_kind(proposal, wording)
+    if or_kind == 'unsupported':
+        return DialogueReply(DialogueAction(tool='unsupported', reason='condition_combination'), message)
+    if or_kind == 'same_field_choice':
+        c0, c1 = action.conditions
+        canon_field, _ = _canonical_field(c0.field, wording)
+        if not _field_appears_positively(canon_field, wording):
+            return RetryFeedback({'conditions': f'Field "{c0.field}" must appear in the request.'},
+                                 unlock=frozenset({'conditions'}))
+        if not (_find_value_matches(c0.value, wording, op='eq') and _find_value_matches(c1.value, wording, op='eq')):
+            return RetryFeedback({'conditions': 'Both alternative values must occur verbatim in the request.'},
+                                 unlock=frozenset({'conditions'}))
+        norm_hosts, host_err = _normalize_host_list(action.hosts, wording)
+        if host_err:
+            return RetryFeedback({'hosts': host_err}, unlock=frozenset({'hosts'}))
+        if any(not _host_grounded(h, wording) for h in norm_hosts):
+            return RetryFeedback({'hosts': 'Every host must be grounded in the request.'}, unlock=frozenset({'hosts'}))
+        base_plan = proposal.query_plan()
+        base_plan.action.hosts = norm_hosts
+        base_plan.action.conditions = []
+        base_plan.action.combination = 'and'
+        base_plan.unresolvedRequirements = []
+        _apply_search_presentation(base_plan, proposal, wording)
+        return ClarifyTask(
+            message, 'condition', plan=base_plan, condition_field=canon_field,
+            condition_options=(str(c0.value), str(c1.value)),
+        )
+
+    # Deferred single condition value.
+    deferred_field = _extract_deferred_field(proposal, wording)
+    remaining_conditions = [
+        c for c in action.conditions
+        if not (deferred_field and isinstance(c.value, str) and not c.value.strip())
+    ]
+
+    if proposal.unresolvedRequirements and deferred_field is None:
+        return RetryFeedback({'unresolvedRequirements': 'Resolve missing inputs before executing.'})
+
+    norm_hosts, host_err = _normalize_host_list(action.hosts, wording)
+    if host_err:
+        return RetryFeedback({'hosts': host_err}, unlock=frozenset({'hosts'}))
+    for host in norm_hosts:
+        if not _host_grounded(host, wording):
+            return RetryFeedback(
+                {'hosts': f'Host "{host.value}" must appear positively in the request.'},
+                unlock=frozenset({'hosts'}),
+            )
+    expected_hosts = _wording_hosts_count(wording)
+    if expected_hosts > len(norm_hosts):
+        return RetryFeedback(
+            {'hosts': 'Include every host filter stated in the request in action.hosts.'},
+            unlock=frozenset({'hosts'}),
+        )
+
+    if not norm_hosts and not remaining_conditions and deferred_field is None:
+        return DialogueReply(DialogueAction(tool='clarification', missingSlot='condition', reason='condition_required'), message)
+
+    # Anti-omission check: never silently drop explicit conditions or chained second bounds.
+    if deferred_field is None and explicit_count > len(remaining_conditions):
+        return RetryFeedback(
+            {'conditions': 'Include every condition and bound stated in the request; do not drop any constraint.'},
+            unlock=frozenset({'conditions'}),
+        )
+
+    norm_conditions: list[Condition] = []
+    req_fields: list[str] = []
+    missing_unit_conds: list[Condition] = []
+    for cond in remaining_conditions:
+        norm_c, req_f, err = _ground_condition(cond, wording, require_field=True)
+        if err == 'UNSUPPORTED_NEGATION':
+            return DialogueReply(DialogueAction(tool='unsupported', reason='condition_combination'), message)
+        if err == 'MISSING_UNIT' and norm_c is not None:
+            missing_unit_conds.append(norm_c)
+            norm_conditions.append(norm_c)
+            req_fields.append(req_f or norm_c.field)
+            continue
+        if err is not None or norm_c is None:
+            return RetryFeedback({'conditions': err or 'Condition lacks grounding in the request.'},
+                                 unlock=frozenset({'conditions'}))
+        norm_conditions.append(norm_c)
+        req_fields.append(req_f or norm_c.field)
+
+    cleaned = proposal.query_plan()
+    cleaned.continuation = 'new'
+    cleaned.basis = None
+    cleaned.unresolvedRequirements = []
+    cleaned.action.hosts = norm_hosts
+    cleaned.action.conditions = norm_conditions
+    cleaned.action.removeConditions = []
+    cleaned.action.combination = 'and'
+    normalize_hosts(cleaned, wording)
+    _apply_search_presentation(cleaned, proposal, wording)
+
+    if deferred_field is not None:
+        return ClarifyTask(message, 'condition', plan=cleaned, condition_field=deferred_field)
+    if missing_unit_conds:
+        return ClarifyTask(message, 'unit', plan=cleaned)
+    return ExecutePlan(cleaned, message, requested_fields=tuple(req_fields))
+
+
+def _extract_removed_indices(wording: str, prev_conditions: list[Condition]) -> tuple[set[int], bool]:
+    """Identify condition indices explicitly requested for removal and whether removal is ambiguous."""
+    if not prev_conditions:
+        return set(), False
+    plain = QUOTED_NAME.sub(' ', wording)
+    if _UNSPECIFIED_REMOVAL.fullmatch(plain.strip()):
+        if len(prev_conditions) > 1:
+            return set(), True
+        return {0}, False
+
+    removed: set[int] = set()
+    ambiguous = False
+    for _, _, clause in _split_clauses(plain):
+        if _HEADER_MENTION.search(clause) or _HOST_REMOVE_CUE.search(clause):
+            continue
+        if not _REMOVE_VERB.search(clause):
+            continue
+        # Only examine the removal segment (before any contrast "保留/仍含/照旧").
+        segment = re.split(r'(?:保留|仍(?:然)?含|照旧|不变|\b(?:keep|retain)\b)', clause, maxsplit=1, flags=re.I)[0]
+        if not _REMOVE_VERB.search(segment):
+            continue
+
+        has_lower = bool(_LOWER_SIDE.search(segment))
+        has_upper = bool(_UPPER_SIDE.search(segment))
+
+        # Check which fields from prev_conditions are named in this removal segment.
+        named_fields: set[str] = set()
+        for cond in prev_conditions:
+            names = (cond.field, *_FIELD_TO_ALIASES.get(cond.field.casefold(), ()))
+            for name in names:
+                if name.isascii():
+                    if re.search(r'(?<![A-Za-z0-9_])' + re.escape(name) + r'(?![A-Za-z0-9_])', segment, re.I):
+                        named_fields.add(cond.field.casefold())
+                        break
+                elif name in segment:
+                    named_fields.add(cond.field.casefold())
+                    break
+
+        if has_lower and not has_upper:
+            matches = [
+                i for i, c in enumerate(prev_conditions)
+                if c.op in ('gt', 'gte') and (not named_fields or c.field.casefold() in named_fields)
+            ]
+            if len(matches) == 1:
+                removed.add(matches[0])
+            elif len(matches) > 1:
+                ambiguous = True
+            continue
+        if has_upper and not has_lower:
+            matches = [
+                i for i, c in enumerate(prev_conditions)
+                if c.op in ('lt', 'lte') and (not named_fields or c.field.casefold() in named_fields)
+            ]
+            if len(matches) == 1:
+                removed.add(matches[0])
+            elif len(matches) > 1:
+                ambiguous = True
+            continue
+        if named_fields:
+            for nf in named_fields:
+                matches = [i for i, c in enumerate(prev_conditions) if c.field.casefold() == nf]
+                if len(matches) == 1:
+                    removed.add(matches[0])
+                elif len(matches) > 1:
+                    if _REMOVE_BOTH.search(segment):
+                        removed.update(matches)
+                    else:
+                        ambiguous = True
+            continue
+        # Removal verb with no side and no named field: ambiguous if >1 condition exists.
+        if re.search(r'条件|筛选|那条|这条|那个|这个|一条|\b(?:condition|filter|that|this|one)\b', segment, re.I):
+            if len(prev_conditions) > 1:
+                ambiguous = True
+            else:
+                removed.add(0)
+    return removed, ambiguous
+
+
+def _extract_standalone_unit(message: str, field: str) -> str | None:
+    cleaned = message.strip(' \t\r\n.。，,?!？！')
+    allowed = _TEMP_UNITS if field.casefold() == 'temperature' else _TIME_UNITS if field.casefold() == 'time' else None
+    # Try exact match first, then token search.
+    direct = _ALL_UNIT_MAP.get(cleaned.casefold())
+    if direct and (allowed is None or direct in allowed):
+        return direct
+    for alias, canon in sorted(_ALL_UNIT_MAP.items(), key=lambda kv: len(kv[0]), reverse=True):
+        if allowed is not None and canon not in allowed:
+            continue
+        if alias.isascii():
+            if re.search(r'(?<![A-Za-z])' + re.escape(alias) + r'(?![A-Za-z])', cleaned, re.I):
+                return canon
+        elif alias in cleaned:
+            return canon
+    return None
+
+
+def _is_explicit_search_topic_switch(proposal: V2Proposal, wording: str) -> bool:
+    plain = QUOTED_NAME.sub(' ', wording)
+    if _NEW_TOPIC_SIGNAL.search(plain):
+        return True
+    if not search_read(proposal) and not isinstance(proposal.action, DialogueAction):
+        if numbered_mentions(wording, literal_operands=True):
+            return True
+    return False
+
+
+def check_search_clarification(proposal: V2Proposal, message: str, pending: PendingSearchState) -> GuardOutcome:
+    """Validate a reply to a pending experiment_search clarification."""
+    wording = strip_examples(message)
+    semantic = QUOTED_NAME.sub(' ', wording)
+
+    if WRITE_INTENT.search(semantic):
+        return DialogueReply(DialogueAction(tool='unsupported', reason='readonly'), message)
+    if _is_explicit_search_topic_switch(proposal, wording):
+        return SwitchToNew()
+
+    combined_question = pending.question + '\n' + message
+
+    # 1. Pending ambiguous removal (revision_base).
+    if pending.revision_base is not None and isinstance(pending.revision_base.plan.action, SearchAction):
+        base = pending.revision_base
+        prev_action = base.plan.action
+        prev_fields = list(base.requested_fields) or [c.field for c in prev_action.conditions]
+        # Treat reply as specifying which bound/field to drop (prepend "去掉 " if bare like "上限"/"Speed 的下限").
+        probe = wording if _REMOVE_VERB.search(wording) else ('去掉 ' + wording)
+        removed, ambiguous = _extract_removed_indices(probe, prev_action.conditions)
+        if ambiguous or len(removed) != 1:
+            return ClarifyTask(pending.question, 'condition', revision_base=base, keep_pending=True)
+        drop_idx = next(iter(removed))
+        final_conds = [c for i, c in enumerate(prev_action.conditions) if i != drop_idx]
+        final_fields = [f for i, f in enumerate(prev_fields) if i != drop_idx]
+        if not prev_action.hosts and not final_conds:
+            return DialogueReply(DialogueAction(tool='clarification', missingSlot='condition', reason='condition_required'), combined_question)
+        merged = base.plan.model_copy(deep=True)
+        merged.action.conditions = final_conds
+        merged.action.removeConditions = []
+        merged.continuation = 'revision'
+        merged.unresolvedRequirements = []
+        _apply_search_presentation(merged, proposal, message, previous=base.plan)
+        return ExecutePlan(merged, combined_question, requested_fields=tuple(final_fields))
+
+    # 2. Pending missing unit for numeric Temperature / Time.
+    if pending.missing == 'unit' and pending.plan is not None and isinstance(pending.plan.action, SearchAction):
+        saved = pending.plan
+        missing_idxs = [
+            i for i, c in enumerate(saved.action.conditions)
+            if c.field.casefold() in ('temperature', 'time')
+            and isinstance(c.value, (int, float)) and not isinstance(c.value, bool) and not c.unit
+        ]
+        if not missing_idxs:
+            return ClarifyTask(pending.question, 'unit', plan=saved, keep_pending=True)
+        target_field = saved.action.conditions[missing_idxs[0]].field
+        unit = _extract_standalone_unit(wording, target_field)
+        if unit is None:
+            return ClarifyTask(pending.question, 'unit', plan=saved, keep_pending=True)
+        merged = saved.model_copy(deep=True)
+        for idx in missing_idxs:
+            if merged.action.conditions[idx].field.casefold() == target_field.casefold():
+                merged.action.conditions[idx].unit = unit
+        merged.continuation = 'clarification'
+        merged.unresolvedRequirements = []
+        req_fields = tuple(_canonical_field(c.field, pending.question)[1] for c in merged.action.conditions)
+        _apply_search_presentation(merged, proposal, message, previous=saved)
+        return ExecutePlan(merged, combined_question, requested_fields=req_fields)
+
+    # 3. Pending alternative text value choice (condition_options).
+    if pending.condition_options and pending.condition_field and pending.plan is not None:
+        v1, v2 = pending.condition_options
+        chosen: str | None = None
+        stripped = wording.strip()
+        if _ORDINAL_ONE.fullmatch(stripped):
+            chosen = v1
+        elif _ORDINAL_TWO.fullmatch(stripped):
+            chosen = v2
+        else:
+            has_v1 = bool(_find_value_matches(v1, wording, op='eq'))
+            has_v2 = bool(_find_value_matches(v2, wording, op='eq'))
+            if has_v1 and not has_v2:
+                chosen = v1
+            elif has_v2 and not has_v1:
+                chosen = v2
+        if chosen is None:
+            return ClarifyTask(
+                pending.question, 'condition', plan=pending.plan,
+                condition_field=pending.condition_field, condition_options=pending.condition_options,
+                keep_pending=True,
+            )
+        merged = pending.plan.model_copy(deep=True)
+        merged.action.conditions.append(Condition(field=pending.condition_field, op='eq', value=chosen, scope='record'))
+        merged.action.combination = 'and'
+        merged.continuation = 'clarification'
+        merged.unresolvedRequirements = []
+        req_fields = tuple(_canonical_field(c.field, combined_question)[1] for c in merged.action.conditions)
+        _apply_search_presentation(merged, proposal, message, previous=pending.plan)
+        return ExecutePlan(merged, combined_question, requested_fields=req_fields)
+
+    # 4. Pending deferred condition value (condition_field).
+    if pending.condition_field and pending.plan is not None and isinstance(pending.plan.action, SearchAction):
+        if _CANNOT_SUPPLY.search(semantic):
+            return ClarifyTask(pending.question, 'condition', plan=pending.plan,
+                               condition_field=pending.condition_field, keep_pending=True)
+        if not search_read(proposal):
+            return ClarifyTask(pending.question, 'condition', plan=pending.plan,
+                               condition_field=pending.condition_field, keep_pending=True)
+        # Find the condition matching pending.condition_field in proposal.
+        target_cf = pending.condition_field.casefold()
+        supplied = [c for c in proposal.action.conditions if _canonical_field(c.field, combined_question)[0].casefold() == target_cf]
+        if len(supplied) != 1:
+            return ClarifyTask(pending.question, 'condition', plan=pending.plan,
+                               condition_field=pending.condition_field, keep_pending=True)
+        cond = supplied[0]
+        if isinstance(cond.value, str) and (not cond.value.strip() or _CANNOT_SUPPLY.search(cond.value)):
+            return ClarifyTask(pending.question, 'condition', plan=pending.plan,
+                               condition_field=pending.condition_field, keep_pending=True)
+        norm_c, req_f, err = _ground_condition(cond, wording, require_field=False)
+        if err is not None or norm_c is None:
+            return RetryFeedback(
+                {'conditions': err or 'Copy only the literal supplied condition value from this reply.'},
+                unlock=frozenset({'conditions'}),
+            )
+        # If user also changed host in this turn, apply host revision too.
+        merged = pending.plan.model_copy(deep=True)
+        _, new_host_frag = host_change_operands(wording)
+        if new_host_frag is not None:
+            norm_hosts, host_err = _normalize_host_list(proposal.action.hosts, wording)
+            if host_err or not norm_hosts or any(not _host_grounded(h, new_host_frag) for h in norm_hosts):
+                return RetryFeedback({'hosts': 'Supply the grounded new host requested in this turn.'},
+                                     unlock=frozenset({'hosts'}))
+            merged.action.hosts = norm_hosts
+        merged.action.conditions.append(norm_c)
+        merged.continuation = 'clarification'
+        merged.unresolvedRequirements = []
+        normalize_hosts(merged, combined_question)
+        req_fields = (
+            *(_canonical_field(c.field, pending.question)[1] for c in pending.plan.action.conditions),
+            req_f or norm_c.field,
+        )
+        _apply_search_presentation(merged, proposal, message, previous=pending.plan)
+        return ExecutePlan(merged, combined_question, requested_fields=req_fields)
+
+    return ClarifyTask(pending.question, pending.missing, plan=pending.plan, keep_pending=True)
+
+
+def looks_like_search_revision(proposal: V2Proposal, message: str, base: PlannedQuery) -> bool:
+    if not search_read(proposal):
+        return False
+    if proposal.continuation == 'revision':
+        return True
+    action = proposal.action
+    assert isinstance(action, SearchAction)
+    if action.removeConditions:
+        return True
+    wording = strip_examples(message)
+    plain = QUOTED_NAME.sub(' ', wording)
+    if _REVISION_CUES.search(plain) or _UNSPECIFIED_REMOVAL.fullmatch(plain.strip()):
+        return True
+    return False
+
+
+def _match_updated_index(p_cond: Condition, canon_field: str, prev_conds: list[Condition],
+                         used: set[int], removed: set[int], wording: str) -> int | None:
+    candidates = [
+        i for i, prev in enumerate(prev_conds)
+        if i not in used and i not in removed and prev.field.casefold() == canon_field.casefold()
+    ]
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        # Don't merge a second bound on the same field as an "update" if user is adding a new opposite bound!
+        idx = candidates[0]
+        prev = prev_conds[idx]
+        if prev.op in ('gt', 'gte') and p_cond.op in ('lt', 'lte') and not _LOWER_SIDE.search(wording):
+            return None
+        if prev.op in ('lt', 'lte') and p_cond.op in ('gt', 'gte') and not _UPPER_SIDE.search(wording):
+            return None
+        return idx
+    # Multiple previous conditions on same field (range bounds): disambiguate by bound side!
+    if p_cond.op in ('gt', 'gte'):
+        lowers = [i for i in candidates if prev_conds[i].op in ('gt', 'gte')]
+        return lowers[0] if len(lowers) == 1 else None
+    if p_cond.op in ('lt', 'lte'):
+        uppers = [i for i in candidates if prev_conds[i].op in ('lt', 'lte')]
+        return uppers[0] if len(uppers) == 1 else None
+    return None
+
+
+def check_search_revision(proposal: V2Proposal, message: str, base: PlannedQuery, *,
+                          last: PlannedQuery | None = None,
+                          failed_request_message: str | None = None) -> GuardOutcome:
+    """Unified deterministic merge engine supporting both full-state and delta-state search revisions."""
+    action = proposal.action
+    assert isinstance(action, SearchAction)
+    assert isinstance(base.plan.action, SearchAction)
+
+    wording = strip_examples(message)
+    semantic = QUOTED_NAME.sub(' ', wording)
+
+    if cap := _check_common_capability(proposal, message, wording, is_revision=True, prev_action=base.plan.action):
+        return cap
+
+    basis = proposal.basis
+    if failed_request_message is not None:
+        selected_success = last is not None and identifies_successful_task(message, last.plan.action, proposal.action)
+        if proposal.basis == 'last' and not selected_success:
+            return RetryFeedback(
+                {'basis': 'An unqualified revision refers to the failed task. Set basis="failed" or explicitly return to the last successful task.'},
+                unlock=frozenset({'basis'}),
+            )
+        if selected_success:
+            basis = 'last'
+            base = last
+        else:
+            basis = 'failed'
+
+    prev_action = base.plan.action
+    assert isinstance(prev_action, SearchAction)
+    prev_conds = list(prev_action.conditions)
+    prev_fields = list(base.requested_fields) if len(base.requested_fields) == len(prev_conds) else [c.field for c in prev_conds]
+
+    # Check OR & negated comparison on current turn.
+    _, has_neg = _count_explicit_conditions(wording)
+    if has_neg:
+        return DialogueReply(DialogueAction(tool='unsupported', reason='condition_combination'), message)
+    or_kind = _detect_explicit_or_kind(proposal, wording)
+    if or_kind == 'unsupported':
+        return DialogueReply(DialogueAction(tool='unsupported', reason='condition_combination'), message)
+
+    # Step 1: Identify explicitly requested removals (or ambiguous removal clarification).
+    removed_indices, removal_ambiguous = _extract_removed_indices(wording, prev_conds)
+    if removal_ambiguous:
+        return ClarifyTask(message, 'condition', revision_base=base)
+
+    # Step 2: Merge hosts deterministically.
+    norm_proposed_hosts, host_err = _normalize_host_list(action.hosts, wording)
+    if host_err:
+        return RetryFeedback({'hosts': host_err}, unlock=frozenset({'hosts'}))
+
+    _, host_dest = host_change_operands(wording)
+    removing_host = bool(_HOST_REMOVE_CUE.search(semantic))
+    prev_hosts = list(prev_action.hosts)
+
+    if host_dest is not None:
+        # User explicitly replaced host.
+        new_hosts = [h for h in norm_proposed_hosts if _host_grounded(h, host_dest)]
+        if not new_hosts:
+            return RetryFeedback(
+                {'hosts': 'The user changed the host. Supply the grounded replacement host in action.hosts.'},
+                unlock=frozenset({'hosts'}),
+            )
+        # Preserve any other previous hosts not being replaced if multiple existed and proposed included them.
+        final_hosts = new_hosts
+    elif removing_host:
+        for h in norm_proposed_hosts:
+            if h not in prev_hosts and not _host_grounded(h, wording):
+                return RetryFeedback({'hosts': f'Host "{h.value}" lacks grounding in this turn.'},
+                                     unlock=frozenset({'hosts'}))
+        final_hosts = norm_proposed_hosts
+    else:
+        if not norm_proposed_hosts:
+            final_hosts = prev_hosts
+        else:
+            # Must retain every previous host (no silent drops on multi-host searches).
+            prev_keys = {(h.value.casefold(), h.match) for h in prev_hosts}
+            prop_keys = {(h.value.casefold(), h.match) for h in norm_proposed_hosts}
+            if not prev_keys <= prop_keys:
+                # Could be Delta adding one additional host when user didn't repeat old hosts.
+                all_new_grounded = all(_host_grounded(h, wording) for h in norm_proposed_hosts)
+                if not all_new_grounded:
+                    return RetryFeedback(
+                        {'hosts': 'Preserve all unchanged hosts from the previous search.'},
+                        unlock=frozenset({'hosts'}),
+                    )
+                final_hosts = list(prev_hosts)
+                for h in norm_proposed_hosts:
+                    if (h.value.casefold(), h.match) not in prev_keys:
+                        final_hosts.append(h)
+            else:
+                final_hosts = list(prev_hosts)
+                for h in norm_proposed_hosts:
+                    if (h.value.casefold(), h.match) not in prev_keys:
+                        if not _host_grounded(h, wording):
+                            return RetryFeedback({'hosts': f'Added host "{h.value}" must appear in this turn.'},
+                                                 unlock=frozenset({'hosts'}))
+                        final_hosts.append(h)
+
+    # Step 3: Unified full-state & delta-state condition + requested_fields merge.
+    echoed_unchanged: dict[int, tuple[Condition, str]] = {}
+    updated: dict[int, tuple[Condition, str]] = {}
+    added: list[tuple[Condition, str]] = []
+    missing_unit_any = False
+
+    for p_cond in action.conditions:
+        canon_field, _ = _canonical_field(p_cond.field, wording)
+        # 3a: Exact match to an unchanged previous condition.
+        exact_idx = next(
+            (i for i, prev in enumerate(prev_conds)
+             if i not in echoed_unchanged and i not in updated
+             and prev.field.casefold() == canon_field.casefold()
+             and prev.op == p_cond.op and prev.value == p_cond.value
+             and prev.unit == p_cond.unit and prev.scope == p_cond.scope),
+            None,
+        )
+        if exact_idx is not None:
+            if exact_idx in removed_indices:
+                return RetryFeedback(
+                    {'conditions': 'Remove the condition explicitly dropped by the user.'},
+                    unlock=frozenset({'conditions', 'removeConditions'}),
+                )
+            echoed_unchanged[exact_idx] = (prev_conds[exact_idx], prev_fields[exact_idx])
+            continue
+
+        # 3b: Update to an existing condition on the same field (or bound side).
+        upd_idx = _match_updated_index(
+            p_cond, canon_field, prev_conds,
+            set(echoed_unchanged) | set(updated), removed_indices, wording,
+        )
+        if upd_idx is not None:
+            prev = prev_conds[upd_idx]
+            # Validate new value (and op/unit if changed), inheriting unchanged unit/scope.
+            if p_cond.op in ('gt', 'gte', 'lt', 'lte') and (isinstance(p_cond.value, bool) or not isinstance(p_cond.value, (int, float))):
+                return RetryFeedback({'conditions': 'Numeric comparison requires a numeric value.'},
+                                     unlock=frozenset({'conditions'}))
+            # Check bound-side alignment if the field has two bounds!
+            same_field_count = sum(1 for c in prev_conds if c.field.casefold() == canon_field.casefold())
+            if same_field_count > 1:
+                if _LOWER_SIDE.search(semantic) and not _UPPER_SIDE.search(semantic) and prev.op not in ('gt', 'gte'):
+                    return RetryFeedback({'conditions': 'Revise the lower bound as requested, not the upper bound.'},
+                                         unlock=frozenset({'conditions'}))
+                if _UPPER_SIDE.search(semantic) and not _LOWER_SIDE.search(semantic) and prev.op not in ('lt', 'lte'):
+                    return RetryFeedback({'conditions': 'Revise the upper bound as requested, not the lower bound.'},
+                                         unlock=frozenset({'conditions'}))
+            hits = _find_value_matches(p_cond.value, wording, op=p_cond.op)
+            if not hits:
+                return RetryFeedback(
+                    {'conditions': f'Updated value "{p_cond.value}" must appear verbatim in this turn.'},
+                    unlock=frozenset({'conditions'}),
+                )
+            # Check op consistency around the new value.
+            op_ok = False
+            last_op_err: str | None = None
+            for start, end, clause in hits:
+                before, after = _local_op_window(wording, start, end)
+                # When only changing the value (e.g. "培养基换成 M9"), allow inheriting prev.op if no conflicting op appears.
+                op_err = _check_op_alignment(p_cond.op, before, after, clause)
+                if op_err == 'UNSUPPORTED_NEGATION':
+                    return DialogueReply(DialogueAction(tool='unsupported', reason='condition_combination'), message)
+                if op_err is not None and p_cond.op == prev.op and 'is not supported by the wording' in op_err:
+                    op_err = None
+                if op_err is None:
+                    op_ok = True
+                    break
+                last_op_err = op_err
+            if not op_ok:
+                return RetryFeedback({'conditions': last_op_err or 'Updated comparison disagrees with current wording.'},
+                                     unlock=frozenset({'conditions'}))
+            # Inherit unit if omitted and previous had one; verify if changed.
+            new_unit = p_cond.unit
+            if new_unit is None:
+                new_unit = prev.unit
+            else:
+                new_unit = _ALL_UNIT_MAP.get(new_unit.strip().casefold(), new_unit.strip())
+                if new_unit != prev.unit and not any(_unit_grounded(new_unit, _local_op_window(wording, s, e)[1], c) for s, e, c in hits):
+                    return RetryFeedback({'conditions': f'Updated unit "{new_unit}" must appear in this turn.'},
+                                         unlock=frozenset({'conditions'}))
+            if (canon_field.casefold() in ('temperature', 'time')
+                    and isinstance(p_cond.value, (int, float)) and not isinstance(p_cond.value, bool)
+                    and not new_unit):
+                missing_unit_any = True
+            # Inherit scope unless wording explicitly changed scope.
+            new_scope = p_cond.scope
+            if not (_SCOPE_EXPERIMENT.search(semantic) or _SCOPE_RECORD.search(semantic) or _SCOPE_EFFECTIVE.search(semantic)):
+                new_scope = prev.scope
+            updated_cond = Condition(
+                field=prev.field, op=p_cond.op, value=p_cond.value, unit=new_unit, scope=new_scope,
+            )
+            updated[upd_idx] = (updated_cond, prev_fields[upd_idx])
+            continue
+
+        # 3c: Newly added condition in this revision.
+        norm_c, req_f, err = _ground_condition(p_cond, wording, require_field=True)
+        if err == 'UNSUPPORTED_NEGATION':
+            return DialogueReply(DialogueAction(tool='unsupported', reason='condition_combination'), message)
+        if err == 'MISSING_UNIT' and norm_c is not None:
+            missing_unit_any = True
+            added.append((norm_c, req_f or norm_c.field))
+            continue
+        if err is not None or norm_c is None:
+            return RetryFeedback({'conditions': err or 'Added condition lacks grounding in this turn.'},
+                                 unlock=frozenset({'conditions'}))
+        added.append((norm_c, req_f or norm_c.field))
+
+    # Reject unrequested removeConditions.
+    if action.removeConditions and not removed_indices:
+        return RetryFeedback(
+            {'removeConditions': 'Remove a condition only when explicitly requested by the user.'},
+            unlock=frozenset({'conditions', 'removeConditions'}),
+        )
+
+    # Check untouched previous conditions: inherit in Delta mode, reject silent drops in Full-state mode.
+    is_pure_delta = (not echoed_unchanged) and (not action.conditions or not removed_indices)
+    final_conds: list[Condition] = []
+    final_fields: list[str] = []
+    for i, prev in enumerate(prev_conds):
+        if i in echoed_unchanged:
+            c, f = echoed_unchanged[i]
+            final_conds.append(c)
+            final_fields.append(f)
+        elif i in updated:
+            c, f = updated[i]
+            final_conds.append(c)
+            final_fields.append(f)
+        elif i in removed_indices:
+            continue
+        elif is_pure_delta or (not action.conditions and removed_indices):
+            final_conds.append(prev)
+            final_fields.append(prev_fields[i])
+        else:
+            return RetryFeedback(
+                {'conditions': 'Preserve all unchanged conditions from the previous search unless explicitly removed.'},
+                unlock=frozenset({'conditions'}),
+            )
+
+    for c, f in added:
+        final_conds.append(c)
+        final_fields.append(f)
+
+    if len(final_conds) > MAX_SEARCH_CONDITIONS:
+        return DialogueReply(DialogueAction(tool='clarification', missingSlot='condition', reason='conditions_limit'), message)
+    if not final_hosts and not final_conds:
+        return DialogueReply(DialogueAction(tool='clarification', missingSlot='condition', reason='condition_required'), message)
+
+    # Inherit includeMethods and resultRange unless explicitly changed.
+    final_methods = prev_action.includeMethods
+    if _METHOD_NEGATION.search(semantic):
+        final_methods = False
+    elif _requests_methods(wording):
+        final_methods = True
+
+    final_range = prev_action.resultRange
+    if requests_complete(semantic) or _COMPLETE_SEARCH.search(semantic):
+        final_range = 'all'
+
+    merged = base.plan.model_copy(deep=True)
+    merged.continuation = 'revision'
+    merged.basis = basis
+    merged.unresolvedRequirements = []
+    merged.action.hosts = final_hosts
+    merged.action.conditions = final_conds
+    merged.action.removeConditions = []
+    merged.action.combination = 'and'
+    merged.action.sameRecord = True
+    merged.action.resultKind = 'experiments'
+    merged.action.resultRange = final_range
+    merged.action.includeMethods = final_methods
+    normalize_hosts(merged, wording)
+    _apply_search_presentation(merged, proposal, message, previous=base.plan)
+
+    if missing_unit_any:
+        return ClarifyTask(base.question + '\n' + message, 'unit', plan=merged)
+    return ExecutePlan(merged, base.question + '\n' + message, requested_fields=tuple(final_fields))

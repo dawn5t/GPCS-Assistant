@@ -6,7 +6,7 @@ import re
 from time import perf_counter
 from typing import Literal
 
-from assistant.application.agent import ActionGuard, RecordGuard
+from assistant.application.agent import ActionGuard, RecordGuard, SearchGuard
 from assistant.application.agent.ActionGuard import (
     ClarifyTask, DialogueReply, ExecutePlan, GuardOutcome, HandoffLegacy, RetryFeedback, SwitchToNew,
 )
@@ -14,9 +14,10 @@ from assistant.application.agent.AssociationIntent import association_intent
 from assistant.application.agent.QueryIntent import numbered_mentions
 from assistant.application.agent.RecordGuard import PendingRecordState
 from assistant.application.agent.RecordProjection import record_projection
+from assistant.application.agent.SearchGuard import PendingSearchState
 from assistant.application.conversation.Conversation import PendingChoice, PendingClarification, QueryState
 from assistant.application.query.QueryPlan import (
-    DialogueAction, ObjectAction, PlannedQuery, PlanUnverified, QueryPlan, SessionObject, Target, V2Proposal,
+    DialogueAction, ObjectAction, PlannedQuery, PlanUnverified, QueryPlan, SearchAction, SessionObject, Target, V2Proposal,
 )
 from assistant.contracts.Failure import Failure
 from assistant.infrastructure.GPCSClient import GPCS
@@ -39,6 +40,16 @@ record_measurements (including after an empty result), keep the previous experim
 explicitly switches experiments, and update recordId or columns as requested. If the user expresses
 uncertainty, asks a confirming question, excludes an experiment, or names a sample instead of an
 experiment, do not guess an experiment ID; keep demonstrative target or ask for clarification.
+For experiment_search (discover experiments matching hosts and 1-3 conditions on the same record),
+keep resultKind="experiments" and sameRecord=true. Include EVERY stated host and EVERY condition or
+chained range bound (for example, BackgroundMedian >= 40 AND BackgroundMedian <= 45 are two conditions
+on BackgroundMedian). Copy custom field names and exact literal string values verbatim (including spaces,
+slashes, percents and parentheses). Multiple hosts use hosts=[A, B] with combination="and". For two
+alternative text values of one field use combination="or" with both values; do not silently turn OR into
+AND. Include units on numeric Temperature/Time conditions when given, and set includeMethods=true only
+when registered methods are requested. When revising an active experiment_search (changing a bound,
+replacing a value, adding or removing one bound/filter), prefer returning the COMPLETE updated hosts and
+conditions list (omitting any condition removed by the user and keeping all unchanged ones).
 Use resultRange=all when the user requests the whole set. Retain columns in order and use
 sourcePlacement=afterTable when requested. In these migrated operations requirements and character
 offsets are optional. Do not invent missing constraints. For diagnostics return the COMPLETE proposal
@@ -82,12 +93,20 @@ def is_record_action(action) -> bool:
     return isinstance(action, ObjectAction) and action.tool == 'record_measurements'
 
 
+def is_search_action(action) -> bool:
+    return isinstance(action, SearchAction)
+
+
 def is_migrated_action(action) -> bool:
-    return is_part_action(action) or is_record_action(action)
+    return is_part_action(action) or is_record_action(action) or is_search_action(action)
 
 
 def is_migrated_clarification(clarification: PendingClarification) -> bool:
-    return clarification.plan is not None and is_migrated_action(clarification.plan.action)
+    if clarification.plan is not None and is_migrated_action(clarification.plan.action):
+        return True
+    if clarification.revision_base is not None and is_search_action(clarification.revision_base.plan.action):
+        return True
+    return clarification.missing == 'unit'
 
 
 def explicit_part_request(message: str) -> bool:
@@ -322,6 +341,24 @@ def _evaluate_proposal(proposal: V2Proposal, plan: QueryPlan, message: str,
         state = PendingRecordState(pending.question, pending.missing, pending.plan, pending.page, pending.previous)
         return RecordGuard.check_record_continuation(proposal, message, state, current, previous)
 
+    if (pending is not None and pending.missing in ('condition', 'unit')
+            and is_migrated_clarification(pending)):
+        search_state = PendingSearchState(
+            pending.question, pending.missing, pending.plan, pending.revision_base,
+            pending.condition_field, pending.condition_options,
+        )
+        return SearchGuard.check_search_clarification(proposal, message, search_state)
+
+    failed_search = (
+        failed_plan if failed_request is not None and failed_plan is not None
+        and is_search_action(failed_plan.plan.action) else None
+    )
+    last_search = last if last is not None and is_search_action(last.plan.action) else None
+    search_base = failed_search or last_search
+    if (search_base is not None and len(search_base.plan.action.conditions) > 1
+            and SearchGuard.is_unspecified_removal(message)):
+        return ClarifyTask(message, 'condition', revision_base=search_base)
+
     if allow_dialogue_reply and isinstance(proposal.action, DialogueAction):
         return DialogueReply(proposal.action, message)
 
@@ -342,6 +379,15 @@ def _evaluate_proposal(proposal: V2Proposal, plan: QueryPlan, message: str,
                 failed_request_message=failed_request.message if failed_record is not None else None,
             )
         return RecordGuard.check_record_new(proposal, message, current, previous)
+
+    if SearchGuard.search_read(proposal):
+        if search_base is not None and SearchGuard.looks_like_search_revision(proposal, message, search_base):
+            return SearchGuard.check_search_revision(
+                proposal, message, search_base,
+                last=last_search,
+                failed_request_message=failed_request.message if failed_search is not None else None,
+            )
+        return SearchGuard.check_search_new(proposal, message)
 
     return HandoffLegacy(plan, clear_pending=False)
 

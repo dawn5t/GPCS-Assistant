@@ -1,0 +1,704 @@
+"""Tests for v2 experiment_search grounding, chained bounds, and unified multi-turn revisions."""
+import ast
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from assistant.App import create_app
+from assistant.Settings import Settings
+from ModelReplies import model_content
+from QueryErrors import expect_plan_unverified
+
+
+def v2_client(proposals, upstream, **settings):
+    calls: list[dict] = []
+
+    def model(request):
+        payload = json.loads(json.loads(request.content)['messages'][-1]['content'])
+        calls.append(payload)
+        entry = proposals[payload['message']]
+        if callable(entry):
+            reply = entry(payload)
+        elif isinstance(entry, list):
+            index = min(len([c for c in calls if c['message'] == payload['message']]) - 1, len(entry) - 1)
+            reply = entry[index]
+        else:
+            reply = entry
+        content = reply if isinstance(reply, str) else model_content(request, reply)
+        return httpx.Response(200, json={'choices': [{'message': {'content': content}, 'finish_reason': 'stop'}]})
+
+    config = Settings(
+        access_mode='shared', scope_confirmed=True, scope_key='fixture',
+        gpcs_url='http://fixture', model_url='http://model/v1', model_name='fixture',
+        query_orchestrator_mode='v2', max_model_calls=2, **settings,
+    )
+    client = TestClient(create_app(
+        config, gpcs_transport=httpx.MockTransport(upstream), model_transport=httpx.MockTransport(model),
+    ))
+    return client, calls
+
+
+def ask(client, request_id, message, prior=None, **fields):
+    body = {'requestId': request_id, 'scopeKey': 'fixture', 'locale': 'zh', 'message': message, **fields}
+    if prior is not None:
+        body['conversationId'] = prior['conversationId']
+    response = client.post('/assistant/query', json=body)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def search_upstream(*, items=None, fail_on_call=None):
+    queries: list[dict] = []
+
+    def handler(request):
+        path = request.url.path
+        if path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        if path == '/api/experiment/search':
+            hosts = request.url.params.get_list('host')
+            conds = [json.loads(v) for v in request.url.params.get_list('condition')]
+            queries.append({'hosts': hosts, 'conditions': conds})
+            if fail_on_call is not None and len(queries) == fail_on_call:
+                raise httpx.ReadTimeout('fixture timeout', request=request)
+            checks = [{'field': field, 'state': 'present'} for field in dict.fromkeys(c['field'] for c in conds)]
+            return httpx.Response(200, json={
+                'items': items or [], 'total': len(items or []), 'hasMore': False,
+                'nextCursor': None, 'generation': 'g1', 'conditionFieldChecks': checks,
+            })
+        if path.startswith('/api/method/detail/'):
+            mid = int(path.rsplit('/', 1)[-1])
+            return httpx.Response(200, json={'ID': mid, 'name': f'Method-{mid}', 'operations': []})
+        raise AssertionError(f'Unexpected GPCS request: {path}')
+
+    return handler, queries
+
+
+def test_search_guard_has_strict_import_hygiene():
+    path = Path(__file__).resolve().parents[1] / 'src' / 'assistant' / 'application' / 'agent' / 'SearchGuard.py'
+    tree = ast.parse(path.read_text(encoding='utf-8'))
+    imported = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.extend(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.append(node.module)
+    for target in imported:
+        assert 'ConditionFields' not in target, f'Forbidden import {target}'
+        assert 'Followups' not in target, f'Forbidden import {target}'
+        assert 'RecordResume' not in target, f'Forbidden import {target}'
+        assert 'conversation' not in target, f'Forbidden import {target}'
+
+
+@pytest.mark.parametrize('revision_style', ['full', 'delta'])
+def test_chained_bounds_and_three_turn_range_revisions(revision_style):
+    t1 = '请筛选同一条记录中 BackgroundMedian 大于等于 40 且小于等于 45 的实验，给出实验编号和匹配记录号。'
+    t2 = '下界改成含 42，上界照旧。'
+    t3 = '只去掉上界，下界仍含 42。'
+
+    p1 = {
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [
+                {'field': 'BackgroundMedian', 'op': 'gte', 'value': 40, 'scope': 'record'},
+                {'field': 'BackgroundMedian', 'op': 'lte', 'value': 45, 'scope': 'record'},
+            ],
+        },
+        'presentation': {'columns': ['experimentId', 'recordId']},
+    }
+    if revision_style == 'full':
+        p2 = {
+            'continuation': 'revision',
+            'action': {
+                'tool': 'experiment_search',
+                'conditions': [
+                    {'field': 'BackgroundMedian', 'op': 'gte', 'value': 42, 'scope': 'record'},
+                    {'field': 'BackgroundMedian', 'op': 'lte', 'value': 45, 'scope': 'record'},
+                ],
+            },
+        }
+        p3 = {
+            'continuation': 'revision',
+            'action': {
+                'tool': 'experiment_search',
+                'conditions': [
+                    {'field': 'BackgroundMedian', 'op': 'gte', 'value': 42, 'scope': 'record'},
+                ],
+            },
+        }
+    else:
+        p2 = {
+            'continuation': 'revision',
+            'action': {
+                'tool': 'experiment_search',
+                'conditions': [
+                    {'field': 'BackgroundMedian', 'op': 'gte', 'value': 42, 'scope': 'record'},
+                ],
+            },
+        }
+        p3 = {
+            'continuation': 'revision',
+            'action': {
+                'tool': 'experiment_search',
+                'conditions': [],
+                'removeConditions': ['BackgroundMedian'],
+            },
+        }
+
+    handler, queries = search_upstream()
+    client, calls = v2_client({t1: p1, t2: p2, t3: p3}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'range-1', t1)
+        assert r1['status'] == 'empty'
+        assert r1['display']['columns'] == ['experimentId', 'matchingRecords']
+        r2 = ask(client, 'range-2', t2, r1)
+        assert r2['status'] == 'empty'
+        r3 = ask(client, 'range-3', t3, r2)
+        assert r3['status'] == 'empty'
+    assert len(calls) == 3
+    assert [[(c['op'], c['value']) for c in q['conditions']] for q in queries] == [
+        [('gte', 40), ('lte', 45)],
+        [('gte', 42), ('lte', 45)],
+        [('gte', 42)],
+    ]
+
+
+def test_exact_custom_values_with_spaces_slashes_percents_and_host_alias():
+    question = '请列出宿主为酿酒酵母，且同一条记录中 BiologicalReplicate 等于 2、Condition 完整等于 SC-Eth/Glu 0.2%_16h 的全部实验，给出实验编号、名称和来源链接。'
+    proposal = {
+        'action': {
+            'tool': 'experiment_search',
+            'hosts': [{'value': 'Saccharomyces cerevisiae', 'match': 'exact'}],
+            'conditions': [
+                {'field': 'BiologicalReplicate', 'op': 'eq', 'value': 2, 'scope': 'record'},
+                {'field': 'Condition', 'op': 'eq', 'value': 'SC-Eth/Glu 0.2%_16h', 'scope': 'record'},
+            ],
+            'resultRange': 'all',
+        },
+        'presentation': {'columns': ['experimentId', 'name', 'source']},
+    }
+    handler, queries = search_upstream(items=[{
+        'experimentId': 386, 'name': 'Yeast Run', 'methodId': None,
+        'contextIds': [10], 'recordIds': ['1_5'],
+        'conditions': [{'name': 'Condition', 'value': 'SC-Eth/Glu 0.2%_16h', 'unit': '', 'scope': 'record', 'recordId': '1_5'}],
+    }])
+    client, calls = v2_client({question: proposal}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = ask(client, 'custom-val', question)
+    assert ans['status'] == 'answer'
+    assert len(calls) == 1
+    assert queries == [{
+        'hosts': ['Saccharomyces cerevisiae'],
+        'conditions': [
+            {'field': 'BiologicalReplicate', 'op': 'eq', 'value': 2, 'scope': 'record', 'unit': None},
+            {'field': 'Condition', 'op': 'eq', 'value': 'SC-Eth/Glu 0.2%_16h', 'scope': 'record', 'unit': None},
+        ],
+    }]
+
+
+@pytest.mark.parametrize('question,bad_value,op', [
+    ('筛选 Condition = 0.2% 的实验', '2', 'eq'),
+    ('筛选 Offset = -2 的实验', '2', 'eq'),
+    ('筛选 Ratio = 1/2 的实验', '1', 'eq'),
+    ('筛选 Ratio = 1/2 的实验', '2', 'eq'),
+    ('筛选 Speed <= 40 的实验', 40, 'gte'),
+    ('筛选 Speed >= 40 的实验', 40, 'gt'),
+    ('筛选 Speed >= 40 的实验', '40', 'gte'),
+    ('筛选 Condition 完整等于 SC-Eth 的实验', 'SC-Eth', 'contains'),
+])
+def test_strict_value_boundaries_and_op_direction_reject_slicing_and_flips(question, bad_value, op):
+    field = question.split()[1]
+    proposal = {
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [{'field': field, 'op': op, 'value': bad_value, 'scope': 'record'}],
+        },
+    }
+    handler, queries = search_upstream()
+    client, _ = v2_client({question: [proposal, proposal]}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        expect_plan_unverified(client, 'bad-bound', question)
+    assert queries == []
+
+
+def test_over_three_conditions_intercepted_on_validation_error_without_retry():
+    question = '筛选 A = 1、B = 2、C = 3、D = 4 的实验。'
+    # Raw JSON with 4 conditions triggers Pydantic ValidationError (max_length=3).
+    raw_four = json.dumps({
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [
+                {'field': 'A', 'op': 'eq', 'value': 1},
+                {'field': 'B', 'op': 'eq', 'value': 2},
+                {'field': 'C', 'op': 'eq', 'value': 3},
+                {'field': 'D', 'op': 'eq', 'value': 4},
+            ],
+        },
+    })
+    handler, queries = search_upstream()
+    client, calls = v2_client({question: raw_four}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = ask(client, 'limit-pre', question)
+    assert ans['status'] == 'clarification'
+    assert '三项' in ans['summary']
+    assert len(calls) == 1
+    assert queries == []
+
+
+def test_over_three_conditions_intercepted_even_when_model_truncates_to_three():
+    question = '筛选 A = 1、B = 2、C = 3、D = 4 的实验。'
+    truncated = {
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [
+                {'field': 'A', 'op': 'eq', 'value': 1},
+                {'field': 'B', 'op': 'eq', 'value': 2},
+                {'field': 'C', 'op': 'eq', 'value': 3},
+            ],
+        },
+    }
+    handler, queries = search_upstream()
+    client, calls = v2_client({question: truncated}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = ask(client, 'limit-post', question)
+    assert ans['status'] == 'clarification'
+    assert '三项' in ans['summary']
+    assert len(calls) == 1
+    assert queries == []
+
+
+def test_host_union_or_is_allowed_while_condition_or_is_blocked_or_clarified():
+    # 1. Host-union OR is natively supported.
+    q_hosts = '查找宿主为酿酒酵母或大肠杆菌的实验。'
+    p_hosts = {
+        'action': {
+            'tool': 'experiment_search',
+            'hosts': [
+                {'value': 'Saccharomyces cerevisiae', 'match': 'exact'},
+                {'value': 'Escherichia coli', 'match': 'exact'},
+            ],
+        },
+    }
+    handler, queries = search_upstream()
+    client, _ = v2_client({q_hosts: p_hosts}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = ask(client, 'host-or', q_hosts)
+    assert ans['status'] == 'empty'
+    assert queries == [{'hosts': ['Saccharomyces cerevisiae', 'Escherichia coli'], 'conditions': []}]
+
+    # 2. Cross-field OR is rejected as unsupported without GET.
+    q_cross = '查找温度 > 30 C 或培养基为 LB 的实验。'
+    p_cross = {
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [
+                {'field': 'Temperature', 'op': 'gt', 'value': 30, 'unit': 'C'},
+                {'field': 'Medium', 'op': 'eq', 'value': 'LB'},
+            ],
+        },
+    }
+    handler2, queries2 = search_upstream()
+    client2, _ = v2_client({q_cross: p_cross}, handler2)
+    with client2:
+        client2.get('/assistant/capabilities')
+        ans2 = ask(client2, 'cross-or', q_cross)
+    assert ans2['status'] == 'unsupported'
+    assert queries2 == []
+
+    # 3. Same-field 2-value text OR offers choice and Turn 2 executes chosen value.
+    q_choice = '查找培养基为 LB 或 M9 的实验。'
+    t2_choice = '选第二个'
+    p_choice = {
+        'action': {
+            'tool': 'experiment_search',
+            'combination': 'or',
+            'conditions': [
+                {'field': 'Medium', 'op': 'eq', 'value': 'LB'},
+                {'field': 'Medium', 'op': 'eq', 'value': 'M9'},
+            ],
+        },
+    }
+    p_choice_t2 = {
+        'continuation': 'clarification',
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [{'field': 'Medium', 'op': 'eq', 'value': 'M9'}],
+        },
+    }
+    handler3, queries3 = search_upstream()
+    client3, _ = v2_client({q_choice: p_choice, t2_choice: p_choice_t2}, handler3)
+    with client3:
+        client3.get('/assistant/capabilities')
+        r1 = ask(client3, 'same-or-1', q_choice)
+        assert r1['status'] == 'unsupported' and '1. LB' in r1['summary'] and '2. M9' in r1['summary']
+        assert queries3 == []
+        r2 = ask(client3, 'same-or-2', t2_choice, r1)
+    assert r2['status'] == 'empty'
+    assert queries3 == [{'hosts': [], 'conditions': [{'field': 'Medium', 'op': 'eq', 'value': 'M9', 'scope': 'record', 'unit': None}]}]
+
+
+def test_missing_temperature_unit_prompts_and_completes_via_unit_aliases():
+    t1 = '筛选温度 > 30 的实验。'
+    t2 = '摄氏度'
+    p1 = {
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [{'field': 'Temperature', 'op': 'gt', 'value': 30, 'scope': 'record'}],
+        },
+    }
+    p2 = {
+        'continuation': 'clarification',
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [{'field': 'Temperature', 'op': 'gt', 'value': 30, 'unit': 'C', 'scope': 'record'}],
+        },
+    }
+    handler, queries = search_upstream()
+    client, _ = v2_client({t1: p1, t2: p2}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'unit-1', t1)
+        assert r1['status'] == 'clarification' and '单位' in r1['summary']
+        assert queries == []
+        r2 = ask(client, 'unit-2', t2, r1)
+    assert r2['status'] == 'empty'
+    assert queries == [{'hosts': [], 'conditions': [{'field': 'Temperature', 'op': 'gt', 'value': 30, 'scope': 'record', 'unit': 'C'}]}]
+
+
+def test_include_methods_guard_rejects_unrequested_methods_and_allows_requested():
+    q_no_m = '查找培养基为 LB 的实验。'
+    p_bad = {
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [{'field': 'Medium', 'op': 'eq', 'value': 'LB'}],
+            'includeMethods': True,
+        },
+    }
+    p_good = {
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [{'field': 'Medium', 'op': 'eq', 'value': 'LB'}],
+            'includeMethods': False,
+        },
+    }
+    handler, queries = search_upstream()
+    client, calls = v2_client({q_no_m: [p_bad, p_good]}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = ask(client, 'meth-guard', q_no_m)
+    assert ans['status'] == 'empty'
+    assert len(calls) == 2
+    assert 'validationFeedback' in calls[1]
+    assert len(queries) == 1
+
+
+def test_ambiguous_removal_clarifies_and_revises_failed_range_not_older_success():
+    t1 = '查记录条件 Speed >= 10 且记录条件 Speed <= 80 的实验。'
+    t2 = '查记录条件 Speed >= 20 且记录条件 Speed <= 90 的实验。'
+    t3 = '删那条。'
+    t4 = '上限'
+
+    def make_range(lo, hi):
+        return {
+            'action': {
+                'tool': 'experiment_search',
+                'conditions': [
+                    {'field': 'Speed', 'op': 'gte', 'value': lo, 'scope': 'record'},
+                    {'field': 'Speed', 'op': 'lte', 'value': hi, 'scope': 'record'},
+                ],
+            },
+        }
+
+    p3 = {'continuation': 'revision', 'basis': 'failed', 'action': {'tool': 'experiment_search', 'removeConditions': ['Speed']}}
+    p4 = {'continuation': 'clarification', 'action': {'tool': 'experiment_search', 'conditions': [{'field': 'Speed', 'op': 'gte', 'value': 20, 'scope': 'record'}]}}
+
+    handler, queries = search_upstream(fail_on_call=2)
+    client, _ = v2_client({t1: make_range(10, 80), t2: make_range(20, 90), t3: p3, t4: p4}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'fr-1', t1)
+        assert r1['status'] == 'empty'
+        r2_resp = client.post('/assistant/query', json={
+            'requestId': 'fr-2', 'conversationId': r1['conversationId'],
+            'scopeKey': 'fixture', 'locale': 'zh', 'message': t2,
+        })
+        assert r2_resp.status_code == 504
+        r3 = ask(client, 'fr-3', t3, r1)
+        assert r3['status'] == 'clarification' and len(queries) == 2
+        r4 = ask(client, 'fr-4', t4, r3)
+        assert r4['status'] == 'empty'
+    assert [[c['value'] for c in q['conditions']] for q in queries] == [[10, 80], [20, 90], [20]]
+
+
+def test_negated_comparison_and_cross_record_are_unsupported_without_get():
+    for idx, (question, proposal) in enumerate([
+        ('查找培养基不等于 LB 的实验。', {'action': {'tool': 'experiment_search', 'conditions': [{'field': 'Medium', 'op': 'eq', 'value': 'LB'}]}}),
+        ('查找不同记录分别满足温度 > 30 C 且培养基为 LB 的实验。', {'action': {'tool': 'experiment_search', 'sameRecord': False, 'conditions': [{'field': 'Medium', 'op': 'eq', 'value': 'LB'}]}}),
+    ]):
+        handler, queries = search_upstream()
+        client, _ = v2_client({question: proposal}, handler)
+        with client:
+            client.get('/assistant/capabilities')
+            ans = ask(client, f'unsup-{idx}', question)
+        assert ans['status'] == 'unsupported'
+        assert queries == []
+
+
+def test_silent_condition_drop_in_full_state_revision_is_rejected():
+    t1 = '查培养基为 LB 且 Condition = Active 的实验。'
+    t2 = '把培养基换成 M9，其他不变。'
+    p1 = {
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [
+                {'field': 'Medium', 'op': 'eq', 'value': 'LB'},
+                {'field': 'Condition', 'op': 'eq', 'value': 'Active'},
+            ],
+        },
+    }
+    # Model wrongly returns Condition = Active unchanged? No: test explicit partial echo drop
+    # with 3 conditions where model echoes 1 unchanged, edits 1, and silently drops the 3rd.
+    t1_three = '查培养基为 LB、Condition = Active 且 Batch = 2 的实验。'
+    p1_three = {
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [
+                {'field': 'Medium', 'op': 'eq', 'value': 'LB'},
+                {'field': 'Condition', 'op': 'eq', 'value': 'Active'},
+                {'field': 'Batch', 'op': 'eq', 'value': 2},
+            ],
+        },
+    }
+    p2_drop = {
+        'continuation': 'revision',
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [
+                {'field': 'Medium', 'op': 'eq', 'value': 'M9'},
+                {'field': 'Condition', 'op': 'eq', 'value': 'Active'},
+            ],
+        },
+    }
+    handler, queries = search_upstream()
+    client, _ = v2_client({t1_three: p1_three, t2: [p2_drop, p2_drop]}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'drop-1', t1_three)
+        assert r1['status'] == 'empty' and len(queries) == 1
+        expect_plan_unverified(client, 'drop-2', t2, prior=r1)
+    assert len(queries) == 1
+
+
+def test_deferred_condition_value_waits_and_completes_on_next_turn():
+    t1 = 'Show experiments for exact host Host-X with Medium equal to the value I will send next.'
+    t2_wait = 'I cannot supply it yet.'
+    t3_fill = 'Use Broth-A(Lot1) for Medium.'
+    p1 = {
+        'action': {
+            'tool': 'experiment_search',
+            'hosts': [{'value': 'Host-X', 'match': 'exact'}],
+            'conditions': [],
+        },
+        'unresolvedRequirements': ['Medium value not provided'],
+    }
+    p2 = {
+        'continuation': 'clarification',
+        'action': {
+            'tool': 'experiment_search',
+            'hosts': [{'value': 'Host-X', 'match': 'exact'}],
+            'conditions': [{'field': 'Medium', 'op': 'eq', 'value': 'I cannot supply it yet.'}],
+        },
+    }
+    p3 = {
+        'continuation': 'clarification',
+        'action': {
+            'tool': 'experiment_search',
+            'hosts': [{'value': 'Host-X', 'match': 'exact'}],
+            'conditions': [{'field': 'Medium', 'op': 'eq', 'value': 'Broth-A(Lot1)'}],
+        },
+    }
+    handler, queries = search_upstream()
+    client, _ = v2_client({t1: p1, t2_wait: p2, t3_fill: p3}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'def-1', t1, locale='en')
+        assert r1['status'] == 'clarification' and queries == []
+        r2 = ask(client, 'def-2', t2_wait, r1, locale='en')
+        assert r2['status'] == 'clarification' and queries == []
+        r3 = ask(client, 'def-3', t3_fill, r2, locale='en')
+    assert r3['status'] == 'empty'
+    assert queries == [{
+        'hosts': ['Host-X'],
+        'conditions': [{'field': 'Medium', 'op': 'eq', 'value': 'Broth-A(Lot1)', 'scope': 'record', 'unit': None}],
+    }]
+
+
+def test_host_group_normalization_and_unknown_host_group_rejection():
+    q_ok = '查找宿主为酵母且培养基为 LB 的实验。'
+    p_ok = {
+        'action': {
+            'tool': 'experiment_search',
+            'hosts': [{'value': '酵母', 'match': 'group'}],
+            'conditions': [{'field': 'Medium', 'op': 'eq', 'value': 'LB'}],
+        },
+    }
+    handler, queries = search_upstream()
+    client, _ = v2_client({q_ok: p_ok}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = ask(client, 'grp-ok', q_ok)
+    assert ans['status'] in ('empty', 'clarification')
+    # Unknown group must be rejected without GET.
+    q_bad = '查找宿主为真菌的实验。'
+    p_bad = {'action': {'tool': 'experiment_search', 'hosts': [{'value': 'fungi', 'match': 'group'}]}}
+    handler2, queries2 = search_upstream()
+    client2, _ = v2_client({q_bad: [p_bad, p_bad]}, handler2)
+    with client2:
+        client2.get('/assistant/capabilities')
+        expect_plan_unverified(client2, 'grp-bad', q_bad)
+    assert queries2 == []
+
+
+@pytest.mark.parametrize('change,operation,expected', [
+    ('去掉上限。', 'remove', [('gte', 10)]),
+    ('去掉 Speed 的下限。', 'remove', [('lte', 80)]),
+    ('把 Speed 上限改成 65。', 'replace', [('gte', 10), ('lte', 65)]),
+])
+def test_direct_bound_side_removal_and_update_in_v2(change, operation, expected):
+    initial = '查记录条件 Speed >= 10 且记录条件 Speed <= 80 的实验。'
+    p1 = {
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [
+                {'field': 'Speed', 'op': 'gte', 'value': 10, 'scope': 'record'},
+                {'field': 'Speed', 'op': 'lte', 'value': 80, 'scope': 'record'},
+            ],
+        },
+    }
+    p2 = (
+        {'continuation': 'revision', 'action': {'tool': 'experiment_search', 'removeConditions': ['Speed']}}
+        if operation == 'remove'
+        else {'continuation': 'revision', 'action': {'tool': 'experiment_search', 'conditions': [
+            {'field': 'Speed', 'op': 'lte', 'value': 65, 'scope': 'record'},
+        ]}}
+    )
+    handler, queries = search_upstream()
+    client, _ = v2_client({initial: p1, change: p2}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'bnd-1', initial)
+        assert r1['status'] == 'empty'
+        r2 = ask(client, 'bnd-2', change, r1)
+        assert r2['status'] == 'empty'
+    assert [[(c['op'], c['value']) for c in q['conditions']] for q in queries] == [
+        [('gte', 10), ('lte', 80)],
+        expected,
+    ]
+
+
+def test_failed_search_dual_baseline_explicit_return_to_previous_success():
+    t1 = '查记录条件 Speed >= 10 且记录条件 Speed <= 80 的实验。'
+    t2 = '查记录条件 Speed >= 20 且记录条件 Speed <= 90 的实验。'
+    t3 = '回到上次成功的查询，把 Speed 上限改成 65。'
+
+    def make_range(lo, hi):
+        return {
+            'action': {
+                'tool': 'experiment_search',
+                'conditions': [
+                    {'field': 'Speed', 'op': 'gte', 'value': lo, 'scope': 'record'},
+                    {'field': 'Speed', 'op': 'lte', 'value': hi, 'scope': 'record'},
+                ],
+            },
+        }
+
+    p3 = {
+        'continuation': 'revision', 'basis': 'last',
+        'action': {
+            'tool': 'experiment_search',
+            'conditions': [
+                {'field': 'Speed', 'op': 'gte', 'value': 10, 'scope': 'record'},
+                {'field': 'Speed', 'op': 'lte', 'value': 65, 'scope': 'record'},
+            ],
+        },
+    }
+    handler, queries = search_upstream(fail_on_call=2)
+    client, _ = v2_client({t1: make_range(10, 80), t2: make_range(20, 90), t3: p3}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'dual-1', t1)
+        r2 = client.post('/assistant/query', json={
+            'requestId': 'dual-2', 'conversationId': r1['conversationId'],
+            'scopeKey': 'fixture', 'locale': 'zh', 'message': t2,
+        })
+        assert r2.status_code == 504
+        r3 = ask(client, 'dual-3', t3, r1)
+        assert r3['status'] == 'empty'
+    assert [[c['value'] for c in q['conditions']] for q in queries] == [[10, 80], [20, 90], [10, 65]]
+
+
+def test_host_replacement_and_condition_removal_keep_requested_fields_synced():
+    t1 = '查找宿主为酿酒酵母且培养基为 LB、Condition = Active 的实验。'
+    t2 = '把宿主换成大肠杆菌，去掉培养基，保留 Condition。'
+    p1 = {
+        'action': {
+            'tool': 'experiment_search',
+            'hosts': [{'value': 'Saccharomyces cerevisiae', 'match': 'exact'}],
+            'conditions': [
+                {'field': 'Medium', 'op': 'eq', 'value': 'LB'},
+                {'field': 'Condition', 'op': 'eq', 'value': 'Active'},
+            ],
+        },
+    }
+    p2 = {
+        'continuation': 'revision',
+        'action': {
+            'tool': 'experiment_search',
+            'hosts': [{'value': 'Escherichia coli', 'match': 'exact'}],
+            'conditions': [{'field': 'Condition', 'op': 'eq', 'value': 'Active'}],
+        },
+    }
+    handler, queries = search_upstream()
+    client, _ = v2_client({t1: p1, t2: p2}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = ask(client, 'sync-1', t1)
+        assert r1['status'] == 'empty'
+        r2 = ask(client, 'sync-2', t2, r1)
+        assert r2['status'] == 'empty'
+    assert queries == [
+        {
+            'hosts': ['Saccharomyces cerevisiae'],
+            'conditions': [
+                {'field': 'Medium', 'op': 'eq', 'value': 'LB', 'scope': 'record', 'unit': None},
+                {'field': 'Condition', 'op': 'eq', 'value': 'Active', 'scope': 'record', 'unit': None},
+            ],
+        },
+        {
+            'hosts': ['Escherichia coli'],
+            'conditions': [
+                {'field': 'Condition', 'op': 'eq', 'value': 'Active', 'scope': 'record', 'unit': None},
+            ],
+        },
+    ]
+
+
+def test_write_intent_on_search_returns_readonly_unsupported():
+    q = '请删除培养基为 LB 的实验。'
+    p = {'action': {'tool': 'experiment_search', 'conditions': [{'field': 'Medium', 'op': 'eq', 'value': 'LB'}]}}
+    handler, queries = search_upstream()
+    client, _ = v2_client({q: p}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = ask(client, 'ro-search', q)
+    assert ans['status'] == 'unsupported'
+    assert queries == []
+
