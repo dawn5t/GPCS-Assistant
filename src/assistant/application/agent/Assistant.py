@@ -8,7 +8,8 @@ from uuid import uuid4
 
 
 from assistant.contracts.Failure import Failure
-from assistant.application.conversation.Reply import QueryError, ReplyOptions, reply_options, text, error_message
+from assistant.application.conversation.Reply import QueryError, ReplyOptions, reply_options
+from assistant.i18n.Catalog import condition_field_label, entity_label, error_text, text
 from assistant.contracts.Contracts import ObjectRef
 from assistant.application.conversation.Conversation import PendingChoice, PendingClarification, QueryState, SessionObject
 from assistant.infrastructure.GPCSClient import CatalogMatch, GPCS
@@ -179,7 +180,7 @@ class Assistant:
                 selection = candidates[ordinal - 1]
         if body.pageCursor:
             if pending is None or pending.token != body.pageCursor:
-                raise Failure(409,'page_expired','续查已失效，请重新提问。')
+                raise Failure(409, 'page_expired', 'Pagination cursor does not match active state.')
             options=pending.reply
             result.update(answerLanguage=options.language,responseStyle=options.style)
             if isinstance(pending,PendingQuery):
@@ -198,18 +199,18 @@ class Assistant:
             choice=session.pending
             obj=choice.candidates.get(selection) if choice else None
             if obj is None:
-                raise Failure(422,'invalid_request','候选不属于当前查询。')
+                raise Failure(422, 'invalid_request', 'Selected candidate does not belong to the active choice.')
             question=choice.question
             options=choice.reply
             if choice.plan is None:
                 scope = choice.scopes.get(selection)
                 pending_target = session.clarification
                 if not scope or not pending_target:
-                    raise Failure(422,'invalid_request','候选不属于当前查询。')
+                    raise Failure(422, 'invalid_request', 'Selected candidate scope does not match active clarification.')
                 prepared = await plan(model, question, pending_target.page, pending_target.previous,
                                       selected_scope=scope, language=options.language)
                 if not isinstance(prepared, PlannedQuery) or not isinstance(prepared.plan.action, ObjectAction):
-                    raise Failure(500, 'plan_unverified', '未能核实本次查询的要求，尚未执行。')
+                    raise Failure(500, 'plan_unverified', 'Query requirements could not be verified.')
                 proposal = prepared.plan
             else:
                 proposal=choice.plan.model_copy(deep=True)
@@ -260,15 +261,12 @@ class Assistant:
                     alternative = literal(prepared.failed_target.value or prepared.failed_target.id)
                     summary = text(options.language, 'target_failed_or_page', page_id=prepared.page['id'], previous=alternative)
                 if prepared.condition_field:
-                    field = '培养基' if options.language == 'zh' and prepared.condition_field == 'Medium' else prepared.condition_field
-                    summary = (f'What value should I use for {field}?' if options.language == 'en'
-                               else f'请提供{field}的值。')
+                    field = condition_field_label(options.language, prepared.condition_field)
+                    summary = text(options.language, 'missing_condition_value', field=field)
                 if prepared.missing == 'record':
-                    summary = ('Which record ID should I read in the new experiment?' if options.language == 'en'
-                               else '要查新实验里的哪条记录？请提供记录编号。')
+                    summary = text(options.language, 'missing_record_in_new_experiment')
                 elif prepared.revision_base:
-                    summary = ('Which condition should I remove? Specify the field or the upper or lower bound.'
-                               if options.language == 'en' else '你想去掉哪条条件？请指出字段或上、下限。')
+                    summary = text(options.language, 'missing_condition_to_remove')
                 if prepared.previous and prepared.page:
                     _offer(result, session, prepared.question, 'overview', [prepared.page, prepared.previous],
                            page_or_previous=True)
@@ -386,7 +384,7 @@ class Assistant:
                 obj=await self._resolve_name(gpcs,result,session,question,intent,NameRef(type=target.type,name=target.value),match=target.match)
             except Failure as exc:
                 if exc.code not in ('invalid_search_name','object_not_found'): raise
-                result.update(status='clarification',summary=error_message(exc.code,exc.message,options.language) if exc.code=='invalid_search_name' else text(options.language,'match_changed'))
+                result.update(status='clarification', summary=error_text(options.language, exc.message_key, fallback_code=exc.code) if exc.code == 'invalid_search_name' else text(options.language, 'match_changed'))
                 obj = None
             if session.pending:
                 session.pending.plan=proposal
@@ -465,7 +463,7 @@ class Assistant:
         except Failure as exc:
             if exc.code!='object_not_found': raise
             session.pending=None
-            result.update(status='clarification' if selection else 'empty',summary=text(options.language,'match_changed') if selection else text(options.language,'object_empty',kind=obj['type'],identity=obj['id']))
+            result.update(status='clarification' if selection else 'empty', summary=text(options.language, 'match_changed') if selection else text(options.language, 'object_empty', kind=entity_label(options.language, obj['type']), identity=obj['id']))
             return result
         session.pending=None
         session.current,session.page=obj,page
@@ -499,7 +497,7 @@ class Assistant:
         for field in ('visibleFields','methodSearch'):
             if result.get(field): result[field]['nextCursor']=None
         result['status']='partial'
-        notice(result,'continuation_limit','查询范围过大，请缩小范围后重新提问。' if result['answerLanguage']=='zh' else 'The continuation is too large. Please narrow the query.')
+        notice(result, 'continuation_limit', text(result['answerLanguage'], 'continuation_limit'))
 
     async def _resolve_name(self, gpcs, result, session, question, intent: DataIntent, target: NameRef, *, match: str = 'exact') -> SessionObject | None:
         kind = target.type or {'part_experiments': 'part', 'experiment_method': 'experiment'}.get(intent)
@@ -563,7 +561,7 @@ class Assistant:
                 data = await _checked_detail(gpcs, obj)
                 sample_ids = {row.get('sampleID') for row in data['records']}
                 if any(candidate['sampleId'] not in sample_ids for candidate in candidates):
-                    raise Failure(404, 'object_not_found', '样本已变化。')
+                    raise Failure(404, 'object_not_found', 'Related sample no longer exists in experiment.')
             else:
                 for candidate in candidates:
                     await _checked_detail(gpcs, candidate)
@@ -589,8 +587,7 @@ class Assistant:
             if candidate or 'name' in obj:
                 result.update(status='clarification', summary=text(result['answerLanguage'], 'match_changed'))
             else:
-                label = {'part': '元件', 'experiment': '实验', 'sample': '样本', 'method': '方法', 'context': '背景'}[kind]
-                result.update(status='empty', summary=text(result['answerLanguage'], 'object_empty', kind=kind if result['answerLanguage'] == 'en' else label, identity=obj['id']))
+                result.update(status='empty', summary=text(result['answerLanguage'], 'object_empty', kind=entity_label(result['answerLanguage'], kind), identity=obj['id']))
             return
 
         current: SessionObject = {'type': kind, 'id': obj['id']}

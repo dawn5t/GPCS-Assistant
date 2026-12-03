@@ -13,7 +13,8 @@ from assistant.application.access.SourceAccess import verify_answers
 from assistant.contracts.Failure import Failure
 from assistant.infrastructure.GPCSClient import GPCS
 from assistant.application.conversation.Conversation import QueryState
-from assistant.application.conversation.Reply import reply_options, error_message
+from assistant.application.conversation.Reply import reply_options
+from assistant.i18n.Catalog import error_text
 from typing import Literal
 
 logger = logging.getLogger('uvicorn.error')
@@ -43,15 +44,13 @@ def register_routes(app, config, assistant, conversations, history, *, gpcs_tran
         raw = exc.body if isinstance(exc.body, dict) else {}
         locale = raw.get('locale') if raw else request.query_params.get('locale')
         language = reply_options(str(raw.get('message', '')), locale if locale in ('zh', 'en') else None).language
-        return JSONResponse(status_code=422, content={'requestId': str(uuid4()), 'code':'invalid_request','message':error_message('invalid_request', '请求字段无效。', language)})
+        return JSONResponse(status_code=422, content={'requestId': str(uuid4()), 'code':'invalid_request','message':error_text(language, 'invalid_request')})
 
     @app.get('/assistant/capabilities')
     async def get_capabilities(request: Request, locale: Literal['zh', 'en'] = 'zh'):
-        state = capabilities(config)
+        state = capabilities(config, locale)
         query_id = diagnostic_query_id(request.headers.get('X-Assistant-Request-ID', ''))
         probe_error = '-'
-        if state.scopeKey is None and locale == 'en':
-            state.scopeLabel = 'Readable scope not confirmed'
         if state.available:
             try:
                 epoch = conversations.authorization_epoch
@@ -62,7 +61,7 @@ def register_routes(app, config, assistant, conversations, history, *, gpcs_tran
                 if exc.status in (401, 403):
                     conversations.revoke_all()
                     request.state.query_diagnostic = f' stage=preflight query_id={query_id} available=False reason={exc.code} probe_error={probe_error}'
-                    return JSONResponse(status_code=exc.status, content={'requestId':None,'code':exc.code,'message':error_message(exc.code, exc.message, locale)})
+                    return JSONResponse(status_code=exc.status, content={'requestId':None,'code':exc.code,'message':error_text(locale, exc.message_key, fallback_code=exc.code)})
                 state.available = False
                 state.recordTypes = []
                 state.reasonCode = 'gpcs_unavailable'
@@ -77,7 +76,7 @@ def register_routes(app, config, assistant, conversations, history, *, gpcs_tran
         authorize(config, scope)
         owner = request.cookies.get('gpcs_assistant_browser')
         if not owner:
-            raise Failure(404, 'conversation_not_found', '未找到本浏览器的历史会话。')
+            raise Failure(404, 'conversation_not_found', 'Browser owner cookie is missing.')
         return owner
 
     def history_gpcs() -> GPCS:
@@ -93,7 +92,7 @@ def register_routes(app, config, assistant, conversations, history, *, gpcs_tran
         if exc.status in (401, 403):
             conversations.revoke_all()
         return JSONResponse(status_code=exc.status, content={
-            'requestId': None, 'code': exc.code, 'message': error_message(exc.code, exc.message, locale),
+            'requestId': None, 'code': exc.code, 'message': error_text(locale, exc.message_key, fallback_code=exc.code),
         })
 
     @app.get('/assistant/conversations', response_model=ConversationList)
@@ -143,7 +142,7 @@ def register_routes(app, config, assistant, conversations, history, *, gpcs_tran
             authorize(config, body.scopeKey)
             owner = request.cookies.get('gpcs_assistant_browser')
             if not owner:
-                raise Failure(409, 'conversation_expired', '请先刷新访问范围。')
+                raise Failure(409, 'conversation_expired', 'Browser owner cookie is missing.')
             gpcs = GPCS(config, gpcs_transport, assistant.gpcs_semaphore)
             epoch = conversations.authorization_epoch
             async def execute(query_body: Query, cid: str, session: QueryState) -> Answer:
@@ -168,7 +167,7 @@ def register_routes(app, config, assistant, conversations, history, *, gpcs_tran
             if exc.status in (401,403):
                 conversations.revoke_all()
             request.state.query_diagnostic += f' reason={exc.code}'
-            content = {'requestId':body.requestId,'code':exc.code,'message':error_message(exc.code, exc.message, language)}
+            content = {'requestId':body.requestId,'code':exc.code,'message':error_text(language, exc.message_key, fallback_code=exc.code)}
             if exc.retry_conversation is not None:
                 content.update(retryable=True, conversationId=exc.retry_conversation)
             if exc.recover_request:

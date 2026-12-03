@@ -72,18 +72,18 @@ class History:
                 existing = db.execute('SELECT owner, scope FROM conversations WHERE id = ?',
                                       (answer.conversationId,)).fetchone()
                 if existing and (existing['owner'] != owner or existing['scope'] != body.scopeKey):
-                    raise Failure(503, 'history_unavailable', '历史归属无法核对。')
+                    raise Failure(503, 'history_unavailable', 'History conversation ownership mismatch.')
                 if db.execute('SELECT 1 FROM turns WHERE conversation_id = ? AND request_id = ?',
                               (answer.conversationId, body.requestId)).fetchone():
                     return
                 used_bytes = db.execute('SELECT COALESCE(SUM(body_bytes), 0) FROM turns').fetchone()[0]
                 if used_bytes + size > self.config.history_body_bytes:
-                    raise Failure(503, 'history_full', '历史正文容量已满，请删除不再需要的历史后重试。')
+                    raise Failure(503, 'history_full', 'History body byte capacity exceeded.')
                 if not existing:
                     owned = db.execute('SELECT COUNT(*) FROM conversations WHERE owner = ?', (owner,)).fetchone()[0]
                     total = db.execute('SELECT COUNT(*) FROM conversations').fetchone()[0]
                     if owned >= self.config.history_owner_conversations or total >= self.config.history_service_conversations:
-                        raise Failure(503, 'history_full', '历史会话数量已满，请删除不再需要的历史后重试。')
+                        raise Failure(503, 'history_full', 'History conversation count limit exceeded.')
                     db.execute('INSERT INTO conversations VALUES (?, ?, ?, ?, ?, ?)', (
                         answer.conversationId, owner, body.scopeKey, question_title(body.message),
                         timestamp, timestamp,
@@ -96,7 +96,7 @@ class History:
                 db.execute('UPDATE conversations SET updated_at = ? WHERE id = ?',
                            (timestamp, answer.conversationId))
         except (sqlite3.Error, OSError):
-            raise Failure(503, 'history_unavailable', '本地历史暂时无法保存。') from None
+            raise Failure(503, 'history_unavailable', 'Failed to persist conversation history.') from None
 
     @staticmethod
     def _turn(row: sqlite3.Row) -> HistoryTurn:
@@ -129,15 +129,15 @@ class History:
                                          hasMore=offset + len(items) < total),
                         [self._turn(row) for row in rows])
         except (sqlite3.Error, OSError, ValidationError, json.JSONDecodeError):
-            raise Failure(503, 'history_unavailable', '本地历史暂时无法读取。') from None
+            raise Failure(503, 'history_unavailable', 'Failed to read conversation history list.') from None
 
     @staticmethod
     def _owned(db: sqlite3.Connection, owner: str, cid: str, scope: str) -> sqlite3.Row:
         row = db.execute('SELECT * FROM conversations WHERE id = ? AND owner = ?', (cid, owner)).fetchone()
         if row is None:
-            raise Failure(404, 'conversation_not_found', '未找到本浏览器的历史会话。')
+            raise Failure(404, 'conversation_not_found', 'Conversation not found for this browser owner.')
         if row['scope'] != scope:
-            raise Failure(409, 'scope_changed', '历史属于其他访问范围，请刷新访问范围。')
+            raise Failure(409, 'scope_changed', 'Conversation belongs to a different scope.')
         return row
 
     def detail(self, owner: str, cid: str, scope: str, before: int | None) -> tuple[ConversationDetail, HistoryTurn]:
@@ -158,7 +158,7 @@ class History:
                 first = db.execute('SELECT sequence, query_json, answer_json FROM turns WHERE conversation_id = ? AND sequence = 1', (cid,)).fetchone()
                 return detail, self._turn(first)
         except (sqlite3.Error, OSError, ValidationError, json.JSONDecodeError):
-            raise Failure(503, 'history_unavailable', '本地历史暂时无法读取。') from None
+            raise Failure(503, 'history_unavailable', 'Failed to read conversation history detail.') from None
 
     def delete(self, owner: str, cid: str, scope: str) -> None:
         try:
@@ -167,4 +167,4 @@ class History:
                 self._owned(db, owner, cid, scope)
                 db.execute('DELETE FROM conversations WHERE id = ? AND owner = ?', (cid, owner))
         except (sqlite3.Error, OSError):
-            raise Failure(503, 'history_unavailable', '本地历史暂时无法删除。') from None
+            raise Failure(503, 'history_unavailable', 'Failed to delete conversation history.') from None

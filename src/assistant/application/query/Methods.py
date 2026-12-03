@@ -1,10 +1,10 @@
 """Read and present GPCS method records within the current query budget."""
-from assistant.application.conversation.Reply import text
 from urllib.parse import quote, urlsplit
 
 from assistant.infrastructure.GPCSClient import GPCS
 from assistant.contracts.Failure import Failure
 from assistant.application.query.Retrieval import notice, literal
+from assistant.i18n.Catalog import text
 
 
 async def method_detail(gpcs: GPCS, result, identity: str, *, expected_name: str | None = None) -> None:
@@ -82,9 +82,7 @@ async def experiment_method(gpcs: GPCS, result, identity: str, *, expected_name:
                 if state and 'methodId' in display['columns']:
                     display['columnIssues'].append(dict(entityType='experiment',entityId=str(experiment.ID),column='methodId',state=state))
             if experiment.methodID in (0,'0'):
-                notice(result,'method_zero_sentinel',
-                       'The saved method ID is 0, which denotes an unregistered method in the GPCS legacy format.' if result['answerLanguage']=='en' else
-                       '原始方法编号为 0，按 GPCS 旧版约定表示尚未登记方法。')
+                notice(result, 'method_zero_sentinel', text(result['answerLanguage'], 'method_zero_sentinel_legacy'))
         return
     try:
         if steps:

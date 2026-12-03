@@ -6,7 +6,7 @@ from typing import Literal
 from assistant.application.conversation.Conversation import PendingClarification
 from assistant.application.agent import AgentLoop
 from assistant.application.query.QueryPlan import MAX_SEARCH_CONDITIONS
-from assistant.application.conversation.Reply import text
+from assistant.i18n.Catalog import text
 from assistant.contracts.Contracts import Query
 from assistant.application.agent.AssociationIntent import (
     association_intent, association_errors, confirmed_association_intent, quoted_relationship_kinds,
@@ -451,7 +451,7 @@ async def _propose(model, message, current, previous=None, *, language=None,
             raise PlanUnverified(saved_draft)
         remaining=model.deadline-perf_counter()-model.config.gpcs_timeout-model.config.response_reserve_seconds
         if remaining<=0:
-            raise Failure(504, 'query_timeout', '本轮查询规划超时。')
+            raise Failure(504, 'query_timeout', 'Query planning deadline expired.')
         limit=model.config.local_model_plan_tokens if model.config.model_provider=='local' else None
         if repair_draft is not None:
             correction = await model.structured(
@@ -467,7 +467,7 @@ async def _propose(model, message, current, previous=None, *, language=None,
                 if verified_data is not None:
                     return verified_data
                 if model.last_failure not in ('ValidationError', None):
-                    raise Failure(503, 'model_unavailable', '本次查询暂时无法规划，请重试本次查询。')
+                    raise Failure(503, 'model_unavailable', 'Model repair request failed.')
                 raise PlanUnverified(saved_draft)
             try:
                 proposal = merge_correction(repair_draft, correction, allowed, sources, evidence_paths=evidence_paths)
@@ -492,7 +492,7 @@ async def _propose(model, message, current, previous=None, *, language=None,
             return pending
         if proposal is None:
             if model.last_failure!='ValidationError':
-                raise Failure(503, 'model_unavailable', '本次查询暂时无法规划，请重试本次查询。')
+                raise Failure(503, 'model_unavailable', 'Model planning request failed.')
             errors=model.validation_errors or ['Response did not match the typed JSON schema.']
         else:
             question = message
@@ -542,7 +542,7 @@ async def _propose(model, message, current, previous=None, *, language=None,
                     proposal.action.target = Target(type='part', mode='id', id=identities.pop())
             if (pending and pending.missing == 'condition' and not pending.condition_field
                     and ambiguous_condition_value(pending.question, message)):
-                reason = ('Which field does this value belong to?' if language == 'en' else '这个值对应哪个条件字段？')
+                reason = text(language, 'condition_field_ambiguous')
                 waiting = QueryPlan(action=DialogueAction(tool='clarification', missingSlot='condition', reason=reason))
                 return PlannedQuery(waiting, pending.question + '\n' + message)
             if (edit_base and isinstance(edit_base.plan.action, ObjectAction)

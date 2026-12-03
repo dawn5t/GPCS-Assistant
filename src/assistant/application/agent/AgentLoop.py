@@ -82,7 +82,7 @@ async def project_context(gpcs: GPCS, state: QueryState, message: str, verify_ac
         except Failure as exc:
             if exc.code != 'object_not_found':
                 raise
-            raise Failure(409, 'candidate_changed', '候选对象已变化，请重新查询。') from None
+            raise Failure(409, 'candidate_changed', 'Selected candidate changed before planning.') from None
         candidates[key] = SessionObject(type='part', id=obj['id'], name=obj.get('name', obj['id']))
     if (state.association_turns and state.current and state.current['type'] == 'part'
             and not _NEW_TASK.search(message) and not numbered_mentions(message, literal_operands=True)
@@ -154,7 +154,7 @@ async def propose(model, message, payload, legacy_instruction, current, previous
     for _ in range(model.config.max_agent_steps):
         remaining = model.deadline - perf_counter() - model.config.gpcs_timeout - model.config.response_reserve_seconds
         if remaining <= 0:
-            raise Failure(504, 'query_timeout', '本轮查询规划超时。')
+            raise Failure(504, 'query_timeout', 'Query planning deadline expired.')
         if model.calls >= model.call_limit:
             break
         context.verify_access()
@@ -163,7 +163,7 @@ async def propose(model, message, payload, legacy_instruction, current, previous
         context.verify_access()
         if proposal is None:
             if model.last_failure != 'ValidationError':
-                raise Failure(503, 'model_unavailable', '本次查询暂时无法规划，请重试本次查询。')
+                raise Failure(503, 'model_unavailable', 'Model planning request failed.')
             errors = model.validation_errors
         else:
             plan = proposal.query_plan()

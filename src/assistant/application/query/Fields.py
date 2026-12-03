@@ -1,5 +1,4 @@
 """Read explicitly requested public fields, preserving values and visible segments."""
-from assistant.application.conversation.Reply import text
 import json
 from hashlib import sha256
 import operator
@@ -7,45 +6,21 @@ import re
 
 from assistant.contracts.Contracts import VisibleField, VisibleFields
 from assistant.contracts.Failure import Failure
+from assistant.i18n.Catalog import field_label, nested_key_label, text
 from assistant.infrastructure.VisibleData import public_field
 from assistant.application.query.Measurements import competing_record_id
 from assistant.application.query.Retrieval import literal
-
-_FIELD_LABELS = {
-    'part': {
-        'relationships': '关联背景', 'originals': '原件', 'sequenceLength': '序列长度', 'sequence': '序列',
-        'features': '标注', 'regions': '区段', 'note': '备注', 'properties': '属性', 'references': '引用',
-        'startSite': '起始位点', 'sourceFiles': '来源文件', 'functionality': '功能', 'strengthSummary': '强度摘要',
-        'strengthDisplayDefault': '强度选择', 'insertStart': '插入起点', 'insertStop': '插入终点',
-        'featureCoordinateSystem': '坐标系统',
-    },
-    'context': {'relationships': '关联元件', 'host': '宿主', 'type': '类型', 'unit': '结构', 'references': '引用'},
-    'experiment': {
-        'author': '作者', 'date': '日期', 'references': '引用', 'records': '记录原值',
-        'globalEnvironment': '整体条件原值', 'methodID': '方法编号',
-    },
-    'calibration': {'date': '日期', 'author': '作者', 'partIDs': '元件', 'contextIDs': '背景', 'experimentIDs': '实验'},
-    'method': {'author': '作者', 'date': '日期', 'references': '引用', 'operations': '步骤原文'},
-}
-
-
-LABELS = {'ID': '编号', 'name': '名称', 'value': '值', 'unit': '单位', 'type': '类型', 'location': '位置',
-          'start': '起点', 'end': '终点', 'strand': '链方向', 'description': '描述',
-          'measure': '测量', 'distribution': '分布', 'values': '取值', 'densities': '频数',
-          'filename': '文件名', 'format': '格式', 'size': '字节数', 'environment': '条件',
-          'methodID': '方法编号', 'contextID': '背景编号', 'partIDs': '元件编号', 'sampleID': '样本编号',
-          'children': '子结构', 'annotation': '说明', 'selectionOutcome': '选择结果'}
 
 
 def readable(value, depth=0, language='zh'):
     if value is None:
         return text(language, 'unknown')
     if isinstance(value, dict):
-        return '\n'.join('  ' * depth + (key if language == 'en' else LABELS.get(key, key)) + '：' + readable(item, depth + 1, language)
-                         for key, item in value.items()) or ('No records' if language == 'en' else '无记录')
+        return '\n'.join('  ' * depth + nested_key_label(language, key) + '：' + readable(item, depth + 1, language)
+                         for key, item in value.items()) or text(language, 'no_records')
     if isinstance(value, list):
         return '\n'.join('  ' * depth + f'{index + 1}. ' + readable(item, depth + 1, language)
-                         for index, item in enumerate(value)) or ('No records' if language == 'en' else '无记录')
+                         for index, item in enumerate(value)) or text(language, 'no_records')
     return str(value)
 
 
@@ -70,7 +45,7 @@ async def visible_fields(gpcs, result, obj, question: str, names: list[str], *, 
             selected_id=record_id if record_id is not None else match[1]
             records = data.get('records')
             if not isinstance(records, list):
-                raise Failure(502, 'upstream_invalid', '实验记录缺失或未知，无法定位指定记录。')
+                raise Failure(502, 'upstream_invalid', 'Experiment records list is missing or invalid.')
             if competing_record_id(records, selected_id, operand_texts):
                 result.update(status='clarification', summary=text(result['answerLanguage'], 'record_ambiguous'))
                 return
@@ -82,7 +57,7 @@ async def visible_fields(gpcs, result, obj, question: str, names: list[str], *, 
               state='missing' if name not in data else 'null' if data[name] is None else 'present') for name in names]
     signature=sha256(json.dumps([f.model_dump() for f in fields],ensure_ascii=False,sort_keys=True).encode()).hexdigest()
     if expected_signature is not None and signature!=expected_signature:
-        raise Failure(409,'search_changed','字段内容已变化，请重新查询。')
+        raise Failure(409, 'search_changed', 'Visible fields digest changed between segments.')
     result['_continuationGeneration']=signature
     limit = gpcs.config.visible_text_chars
     segments: list[list[VisibleField]] = []
@@ -116,7 +91,7 @@ async def visible_fields(gpcs, result, obj, question: str, names: list[str], *, 
     lines = []
     for item in shown:
         value = text(result['answerLanguage'], 'field_missing') if item.state == 'missing' else text(result['answerLanguage'], 'unknown') if item.state == 'null' else readable(item.value, language=result['answerLanguage'])
-        label = item.name if result['answerLanguage'] == 'en' else _FIELD_LABELS.get(obj['type'], {}).get(item.name, item.name)
+        label = field_label(result['answerLanguage'], obj['type'], item.name)
         if item.representation != 'value':
             label += text(result['answerLanguage'], 'characters', start=item.offset + 1, end=item.offset + len(item.value), total=item.totalCharacters)
         lines.append(label + ':\n' + value)
@@ -192,7 +167,7 @@ async def method_body_search(gpcs, result, term: str, page_number: int = 1, *, e
         for index in range(1, page_number + 1):
             page = await gpcs.method_search(term, cursor)
             if generation is not None and generation != page.generation:
-                raise Failure(409, 'index_changed', '方法数据已有变化，请从第一页重新查询。')
+                raise Failure(409, 'index_changed', 'Method search generation changed between pages.')
             generation, cursor = page.generation, page.nextCursor
             if index < page_number and not cursor:
                 result.update(status='clarification', summary=text(result['answerLanguage'], 'last_page'))
@@ -211,7 +186,7 @@ async def method_body_search(gpcs, result, term: str, page_number: int = 1, *, e
         method = await gpcs.method(str(item.methodId), expected_name=item.name)
         for step in item.steps:
             if step.index > len(method.operations) or method.operations[step.index - 1].model_dump() != {'name':step.name,'description':step.description}:
-                raise Failure(409, 'index_changed', '方法步骤已有变化，请重新查询。')
+                raise Failure(409, 'index_changed', 'Method operation step changed since search indexing.')
         result['sources'].append(dict(sourceId='method:' + str(item.methodId),entityType='method',entityId=str(item.methodId),label=item.name))
         lines.append('## ' + literal(item.name))
         if not item.steps:

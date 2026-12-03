@@ -1,11 +1,11 @@
 """Organize verified evidence and validate model summaries and citations."""
-from assistant.application.conversation.Reply import text
 import json
 from time import perf_counter
 
 from pydantic import BaseModel, Field
 
 from assistant.application.query.Retrieval import notice
+from assistant.i18n.Catalog import LANGUAGE_PROMPT_NAMES, text
 
 class Summary(BaseModel):
     model_config={'extra':'forbid'}
@@ -37,7 +37,7 @@ async def summarize(model, message, result):
         evidence['modelInputPartial']=True
         if not evidence['facts'] or len(json.dumps(evidence,ensure_ascii=False))>model.config.evidence_chars:
             return None
-    language = 'English' if result['answerLanguage'] == 'en' else 'Chinese'
+    language = LANGUAGE_PROMPT_NAMES[result['answerLanguage']]
     instruction = f'Write the reply in {language}. ' + ('Be brief. ' if result['responseStyle'] == 'brief' else '')
     instruction += ('Do not infer time series, replicates or shared conditions from names or adjacent dates. '
                     'Missing query metadata means it was not queried; it does not establish absence in the database. '

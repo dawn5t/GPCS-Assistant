@@ -12,7 +12,8 @@ from assistant.Settings import Settings
 from assistant.application.query.QueryPlan import MissingSlot, PlannedQuery, PlanUnverified, QueryPlan, SessionObject, Target, TargetKind, UnverifiedDraft
 from assistant.application.query.Associations import AssociationState
 from assistant.application.query.AssociationSummary import SummaryState
-from assistant.application.conversation.Reply import Language, ReplyOptions, reply_options, text
+from assistant.application.conversation.Reply import ReplyOptions, reply_options
+from assistant.i18n.Catalog import Language, text
 from uuid import uuid4
 from assistant.contracts.Failure import Failure
 
@@ -125,7 +126,7 @@ class Conversations:
 
     def verify_authorization(self, expected_epoch: int) -> None:
         if self.authorization_epoch != expected_epoch:
-            raise Failure(403, 'forbidden', '读取期间上游授权已失效，本次证据已清除。')
+            raise Failure(403, 'forbidden', 'Upstream authorization was revoked while reading.')
 
     def resumable(self, owner: str, cid: str, scope: str) -> bool:
         session = self.sessions.get(cid)
@@ -135,7 +136,8 @@ class Conversations:
     def delete(self, owner: str, cid: str, scope: str) -> None:
         session = self.sessions.get(cid)
         if session and session.owner == owner and session.scope == scope and session.busy:
-            raise Failure(409, 'turn_in_progress', '上一轮正在处理，请完成后删除。')
+            raise Failure(409, 'turn_in_progress', 'Cannot delete a conversation while a turn is in progress.',
+                          message_key='turn_in_progress_delete')
         self.history.delete(owner, cid, scope)
         self.sessions.pop(cid, None)
         self.initial = {key: value for key, value in self.initial.items() if value != cid}
@@ -151,47 +153,47 @@ class Conversations:
         if cid:
             s = self.sessions.get(cid)
             if not s or s.owner!=owner or s.scope!=body.scopeKey:
-                raise Failure(409,'conversation_expired','会话已过期，请重新提问。')
+                raise Failure(409, 'conversation_expired', 'Conversation is missing, expired, or does not match owner/scope.')
         else:
             owned = [(i,s) for i,s in self.sessions.items() if s.owner==owner]
             if len(owned)>=self.config.owner_sessions:
                 idle = [(i,s) for i,s in owned if not s.busy]
                 if not idle:
-                    raise Failure(429,'session_limit','浏览器活动会话已满。')
+                    raise Failure(429, 'session_limit', 'Browser active conversation limit reached.')
                 del self.sessions[min(idle,key=lambda pair:pair[1].touched)[0]]
             if len(self.sessions)>=self.config.service_sessions:
-                raise Failure(429,'service_busy','服务活动会话已满。')
+                raise Failure(429, 'service_busy', 'Service active conversation limit reached.')
             cid = str(uuid4())
             s = self.sessions[cid] = Session(owner,body.scopeKey,now)
             self.initial[key] = cid
         fingerprint = body.model_dump_json(exclude={'conversationId'})
         if body.requestId in s.expired:
-            raise Failure(409,'request_expired','旧请求结果已回收，请重新提问。')
+            raise Failure(409, 'request_expired', 'Cached turn result has been evicted.')
         if body.requestId in s.turns:
             previous, task = s.turns[body.requestId]
             if previous != fingerprint:
-                raise Failure(409,'request_conflict','请求编号已用于不同内容。')
+                raise Failure(409, 'request_conflict', 'Request ID was already used with a different payload.')
             try:
                 answer = await asyncio.shield(task)
             except Failure as exc:
                 if exc.status in (401, 403):
                     raise
                 if self.sessions.get(cid) is not s:
-                    raise Failure(409,'conversation_expired','会话授权已经失效。') from None
+                    raise Failure(409, 'conversation_expired', 'Conversation session was revoked.') from None
                 await verify_cached(None)
                 if self.sessions.get(cid) is not s:
-                    raise Failure(409,'conversation_expired','会话授权已经失效。') from None
+                    raise Failure(409, 'conversation_expired', 'Conversation session was revoked.') from None
                 raise
             if self.sessions.get(cid) is not s:
-                raise Failure(409,'conversation_expired','会话授权已经失效。')
+                raise Failure(409, 'conversation_expired', 'Conversation session was revoked.')
             await verify_cached(answer)
             if self.sessions.get(cid) is not s:
-                raise Failure(409,'conversation_expired','会话授权已经失效。')
+                raise Failure(409, 'conversation_expired', 'Conversation session was revoked.')
             return answer
         if s.busy:
-            raise Failure(409,'turn_in_progress','上一轮正在处理。')
+            raise Failure(409, 'turn_in_progress', 'Previous turn is still in progress.')
         if len(s.turns)+len(s.expired)>=self.config.conversation_turns:
-            raise Failure(409,'conversation_limit','请开始新会话。')
+            raise Failure(409, 'conversation_limit', 'Conversation turn limit reached.')
         s.busy = True
         epoch = self.authorization_epoch
         async def work() -> Answer:
@@ -203,9 +205,9 @@ class Conversations:
                     async with asyncio.timeout(self.config.turn_timeout_seconds):
                         answer = await execute(body,cid,proposed)
                 except TimeoutError:
-                    raise Failure(504,'query_timeout','本轮检索超时。') from None
+                    raise Failure(504, 'query_timeout', 'Turn execution timed out.') from None
                 if self.sessions.get(cid) is not s:
-                    raise Failure(409,'conversation_expired','会话授权已经失效。')
+                    raise Failure(409, 'conversation_expired', 'Conversation session was revoked.')
                 self.verify_authorization(epoch)
                 proposed.attempting_plan = None
                 if proposed.failed_request is None:
@@ -243,5 +245,5 @@ class Conversations:
             s.expired.add(old)
         answer = await asyncio.shield(task)
         if self.sessions.get(cid) is not s:
-            raise Failure(409,'conversation_expired','会话授权已经失效。')
+            raise Failure(409, 'conversation_expired', 'Conversation session was revoked.')
         return answer

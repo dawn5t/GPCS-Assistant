@@ -1,5 +1,4 @@
 """Discover experiments from bounded, independently verified GPCS records."""
-from assistant.application.conversation.Reply import text
 import operator
 from dataclasses import dataclass, field
 
@@ -8,6 +7,7 @@ from assistant.application.query.Retrieval import literal, notice
 from assistant.contracts.Contracts import ExperimentMatchCondition, ExperimentSearchItem, ExperimentSearchCoverage, ExperimentSearchResult
 from assistant.contracts.Failure import Failure
 from assistant.domain.Vocabulary import HOST_GROUP_ALIASES, HOST_GROUP_TERMS
+from assistant.i18n.Catalog import text
 from assistant.infrastructure.GPCSClient import GPCS, UpstreamCondition, UpstreamExperimentMetadata, parse_upstream
 
 
@@ -57,8 +57,8 @@ def _matches(item: UpstreamCondition, wanted: SearchCondition) -> bool:
 def _conditions(data, wanted: SearchCondition) -> list[ExperimentMatchCondition]:
     def parsed(raw):
         if not isinstance(raw, list):
-            raise Failure(502, 'upstream_invalid', '条件字段格式无效。')
-        return [parse_upstream(UpstreamCondition, row, '条件字段格式无效。') for row in raw]
+            raise Failure(502, 'upstream_invalid', 'Upstream condition list has invalid type.')
+        return [parse_upstream(UpstreamCondition, row, 'Upstream condition item failed validation.') for row in raw]
     # Older records may omit condition fields; explicit null is invalid upstream data.
     global_conditions = parsed(data.get('globalEnvironment', []))
     groups = []
@@ -80,7 +80,7 @@ def _conditions(data, wanted: SearchCondition) -> list[ExperimentMatchCondition]
 
 
 def _item(data) -> ExperimentSearchItem:
-    fields = parse_upstream(UpstreamExperimentMetadata, data, '实验字段格式无效。')
+    fields = parse_upstream(UpstreamExperimentMetadata, data, 'Upstream experiment metadata failed validation.')
     identity = str(fields.methodID) if fields.methodID not in (None, 0, '0', '') else None
     return ExperimentSearchItem(experimentId=str(fields.ID), name=fields.name, methodId=identity)
 
@@ -175,7 +175,7 @@ async def _host_search(gpcs: GPCS, result, search: ExperimentSearch, state: Disc
             _source(result, 'experiment', identity, item.name)
         else:
             state.complete = False
-    notice(result, 'host_terms', ('Host matching terms: ' if result['answerLanguage'] == 'en' else '本次宿主匹配词：') + ', '.join(terms))
+    notice(result, 'host_terms', text(result['answerLanguage'], 'host_terms', terms=', '.join(terms)))
 
 
 async def discover_experiments(gpcs: GPCS, result, search: ExperimentSearch) -> None:

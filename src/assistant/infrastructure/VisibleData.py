@@ -65,4 +65,4 @@ def public_field(name: str, value: JsonValue) -> JsonValue:
         # Feature qualifiers/raw-format metadata are documented public extension fields.
         return value
     except (ValidationError, ValueError):
-        raise Failure(502, 'upstream_invalid', '公开字段结构无法核对。') from None
+        raise Failure(502, 'upstream_invalid', 'Public field structure failed validation.') from None

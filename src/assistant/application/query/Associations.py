@@ -7,8 +7,8 @@ from time import perf_counter
 from uuid import uuid4
 
 from assistant.application.query.Retrieval import notice, verified_kinds
-from assistant.application.conversation.Reply import text
 from assistant.contracts.Failure import Failure
+from assistant.i18n.Catalog import text
 from assistant.infrastructure.GPCSClient import GPCS
 
 
@@ -49,12 +49,12 @@ async def _page(gpcs: GPCS, state: AssociationState, kind: str, page: int) -> di
             or type(p.get('hasMore')) is not bool
             or not isinstance(data.get('items'), list) or len(data['items']) > gpcs.config.page_size
             or type(data.get('partial')) is not bool or not data.get('indexVersion')):
-        raise Failure(502, 'upstream_invalid', '关系分页字段无法核对。')
+        raise Failure(502, 'upstream_invalid', 'Relationship page fields failed verification.')
     if state.version is not None and state.version != data['indexVersion']:
-        raise Failure(409, 'search_changed', '关联数据已有变化，请重新查询。')
+        raise Failure(409, 'search_changed', 'Association index version changed.')
     state.version = data['indexVersion']
     if p['hasMore'] and not data['items']:
-        raise Failure(502, 'upstream_invalid', '关系分页未推进。')
+        raise Failure(502, 'upstream_invalid', 'Relationship page failed to advance.')
     return data
 
 
@@ -68,11 +68,11 @@ async def association_page(gpcs: GPCS, result: dict, part: dict, *, query_id: st
     identity = str(part['ID'])
     kinds = tuple(relationship_kinds)
     if not kinds or len(set(kinds)) != len(kinds) or any(k not in ('direct-records', 'context-records') for k in kinds):
-        raise Failure(422, 'invalid_search', '关系类型无效。')
+        raise Failure(422, 'invalid_search', 'Invalid relationship kinds.')
     continuing = state is not None
     if state is not None:
         if state.part_id != identity or state.query_id != query_id or state.kinds != kinds:
-            raise Failure(409, 'page_expired', '续查已失效，请重新提问。')
+            raise Failure(409, 'page_expired', 'Association continuation state mismatch.')
         current = deepcopy(state)
     else:
         current = AssociationState(query_id, identity, kinds,
@@ -105,13 +105,13 @@ async def association_page(gpcs: GPCS, result: dict, part: dict, *, query_id: st
             position.partial |= page['partial']
             rows = page['items']
             if position.offset > len(rows):
-                raise Failure(409, 'search_changed', '关联分页已有变化，请重新查询。')
+                raise Failure(409, 'search_changed', 'Association page offset exceeded returned rows.')
             while position.offset < len(rows):
                 relation = rows[position.offset]
                 eid = str(relation.get('experimentID', ''))
                 rid = relation.get('recordID')
                 if not eid.isdigit() or int(eid) < 1:
-                    raise Failure(502, 'upstream_invalid', '关联实验编号无效。')
+                    raise Failure(502, 'upstream_invalid', 'Associated experiment ID is invalid.')
                 if eid not in details:
                     if not _room(gpcs) or len(details) >= gpcs.config.experiment_limit:
                         stopped = True
@@ -163,7 +163,7 @@ async def association_page(gpcs: GPCS, result: dict, part: dict, *, query_id: st
     if len(json.dumps(asdict(current), ensure_ascii=False).encode('utf-8')) > gpcs.config.continuation_state_bytes:
         resumable = False
         complete = False
-        notice(result, 'continuation_limit', '查询范围过大，请缩小范围后重新提问。' if result['answerLanguage'] == 'zh' else 'Please narrow the query before trying again.')
+        notice(result, 'continuation_limit', text(result['answerLanguage'], 'continuation_limit'))
     result['sources'].append(dict(sourceId='part:' + identity, entityType='part', entityId=identity, label=part['name']))
     associations = []
     for eid in sorted(updated, key=int):
@@ -185,7 +185,7 @@ async def association_page(gpcs: GPCS, result: dict, part: dict, *, query_id: st
         elif isinstance(method, (int, str)) and not isinstance(method, bool) and str(method).isdigit() and int(method) > 0:
             method_id = str(method)
         else:
-            raise Failure(502, 'upstream_invalid', '实验登记方法编号无效。')
+            raise Failure(502, 'upstream_invalid', 'Experiment methodID field is invalid.')
         display = result.get('display')
         if issue and display and 'methodId' in display['columns']:
             display['columnIssues'].append(dict(entityType='experiment', entityId=eid,

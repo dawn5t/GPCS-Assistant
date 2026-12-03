@@ -763,12 +763,12 @@ async def resume_record(model, message: str, pending: PendingClarification) -> P
     while model.calls < model.config.model_calls:
         remaining = model.deadline - perf_counter() - model.config.gpcs_timeout - model.config.response_reserve_seconds
         if remaining <= 0:
-            raise Failure(504, 'query_timeout', '本轮查询规划超时。')
+            raise Failure(504, 'query_timeout', 'Record resume planning deadline expired.')
         reply = await model.structured(_INSTRUCTION, payload, ExperimentReply, timeout_seconds=remaining,
                         max_output_tokens=model.config.local_model_plan_tokens if model.config.model_provider=='local' else None)
         if reply is None:
             if model.last_failure not in ('ValidationError','JSONDecodeError'):
-                raise Failure(503, 'model_unavailable', '本次查询暂时无法规划。')
+                raise Failure(503, 'model_unavailable', 'Model record resume request failed.')
             payload['validationErrors'] = model.validation_errors
             continue
         if reply.decision in ('new', 'unclear'):

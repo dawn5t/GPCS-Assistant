@@ -25,7 +25,7 @@ async def verify_answers(gpcs, answers, page_objects, *, recheck_candidate_names
         for candidate in answer.candidates:
             key = ('experiment',candidate.experimentId) if candidate.type=='sample' else (candidate.type,candidate.id)
             if key[1] is None:
-                raise Failure(502,'upstream_invalid','候选实验身份缺失。')
+                raise Failure(502, 'upstream_invalid', 'Candidate experiment identity is missing.')
             entities.add(key)
             if candidate.verification == 'method-directory':
                 method_candidates.add(('method', candidate.id))
@@ -44,28 +44,28 @@ async def verify_answers(gpcs, answers, page_objects, *, recheck_candidate_names
                 relation = 'direct' if kinds == ['direct-records'] else 'context' if kinds == ['context-records'] else 'all'
                 current = await gpcs.association_summary(association.partId, relation)
                 if current.partId != int(association.partId):
-                    raise Failure(502, 'upstream_invalid', '关联来源身份无法核对。')
+                    raise Failure(502, 'upstream_invalid', 'Association summary part identity mismatch.')
                 if current.generation != association.generation:
-                    raise Failure(409, 'source_changed', '来源版本已有变化，请用新请求重新查询。')
+                    raise Failure(409, 'source_changed', 'Association summary generation changed.')
     generation = None
     for offset in range(0,len(light),gpcs.config.source_batch_size):
         batch = light[offset:offset+gpcs.config.source_batch_size]
         data = await gpcs.experiment_summaries(batch)
         if generation is not None and data.generation != generation:
-            raise Failure(409,'source_changed','来源版本已有变化，请重新读取。')
+            raise Failure(409, 'source_changed', 'Experiment summary generation changed across batches.')
         generation = data.generation
         if recheck_candidate_names and any(summaries[('experiment',identity)] != {generation} for identity in batch):
-            raise Failure(409,'source_changed','来源版本已有变化，请用新请求重新查询。')
+            raise Failure(409, 'source_changed', 'Experiment summary generation changed since the cached answer.')
     for kind, identity in sorted(method_candidates - strict):
         rows = await gpcs.catalog_page('method', 1, 'ID=' + identity, page_size=1)
         expected_name = names.get((kind, identity))
         if (len(rows) != 1 or str(rows[0].ID) != identity
                 or (expected_name is not None and rows[0].name.strip().casefold() != expected_name.strip().casefold())):
-            raise Failure(409, 'candidate_changed', '匹配对象已有变化，请重新查询。')
+            raise Failure(409, 'candidate_changed', 'Method directory candidate changed.')
     for kind,identity in sorted(strict):
         try:
             await gpcs.detail(kind,identity,expected_name=names.get((kind,identity)),target_detail=(kind,identity) in names)
         except Failure as exc:
             if exc.code=='object_not_found':
-                raise Failure(409,'candidate_changed','匹配对象已有变化，请重新查询。') from None
+                raise Failure(409, 'candidate_changed', 'Matched object is no longer available.') from None
             raise

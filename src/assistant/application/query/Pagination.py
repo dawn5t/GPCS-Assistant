@@ -1,6 +1,7 @@
 """Page authorized experiment projections using session-bound continuation state."""
 from uuid import uuid4
-from assistant.application.conversation.Reply import reply_options, text
+from assistant.application.conversation.Reply import reply_options
+from assistant.i18n.Catalog import text
 
 from assistant.application.conversation.Conversation import PendingPage, Session
 from assistant.application.query.QueryPlan import ExperimentSearch
@@ -39,12 +40,12 @@ async def search_page(gpcs: GPCS, result, search: ExperimentSearch | None, sessi
     previous = session.pending_page if body.pageCursor else None
     if body.pageCursor:
         if previous is None or previous.token != body.pageCursor:
-            raise Failure(409, 'page_expired', '续查已失效，请重新提问。')
+            raise Failure(409, 'page_expired', 'Pagination cursor does not match active state.')
         search = previous.search
     else:
         session.pending_page = None
     if search is None:
-        raise Failure(422, 'invalid_search', '缺少查询条件。')
+        raise Failure(422, 'invalid_search', 'Experiment search criteria are missing.')
     if search.host_groups:
         if search.conditions or len(search.hosts) > 1:
             result.update(status='clarification',summary=text(result['answerLanguage'], 'host_specific'))
@@ -77,16 +78,16 @@ async def search_page(gpcs: GPCS, result, search: ExperimentSearch | None, sessi
         raise
     if previous and (page.generation!=previous.generation or page.total!=previous.total):
         session.pending_page=None
-        raise Failure(409,'search_changed','实验数据已有变化，请从第一页重新查询。')
+        raise Failure(409, 'search_changed', 'Experiment search generation or total changed.')
     last_id=previous.last_id if previous else 0
     seen_count=previous.seen_count if previous else 0
     if len(page.items)>min(20,gpcs.config.page_size) or page.hasMore != bool(page.nextCursor):
-        raise Failure(502,'upstream_invalid','实验分页覆盖字段无法核对。')
+        raise Failure(502, 'upstream_invalid', 'Experiment search page coverage fields failed verification.')
     items=[]
     sources={}
     for row in page.items:
         if row.experimentId<=last_id or any(identity<1 for identity in row.contextIds):
-            raise Failure(502,'upstream_invalid','实验分页身份或顺序无法核对。')
+            raise Failure(502, 'upstream_invalid', 'Experiment search item IDs or order failed verification.')
         last_id=row.experimentId
         source_id=f'experiment:{row.experimentId}'
         sources[source_id]=dict(sourceId=source_id,entityType='experiment',entityId=str(row.experimentId),label=row.name)
@@ -99,7 +100,7 @@ async def search_page(gpcs: GPCS, result, search: ExperimentSearch | None, sessi
             conditions=[ExperimentMatchCondition(name=c.name,value=c.value,unit=c.unit,scope=c.scope,recordId=c.recordId) for c in row.conditions]))
     seen_count+=len(items)
     if seen_count>page.total or (not page.hasMore and seen_count!=page.total) or (page.hasMore and (not items or seen_count>=page.total)):
-        raise Failure(502,'upstream_invalid','实验分页数量无法核对。')
+        raise Failure(502, 'upstream_invalid', 'Experiment search seen count disagrees with total.')
     if page.total == 0 and _clarify_condition_fields(result, search, page.conditionFieldChecks):
         return
     requested={item.methodId for item in items if item.methodId is not None} if search.methods else set()

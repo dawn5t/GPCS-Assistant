@@ -171,7 +171,7 @@ class UnverifiedDraft:
 
 class PlanUnverified(Failure):
     def __init__(self, draft: UnverifiedDraft | None = None):
-        super().__init__(500, 'plan_unverified', '未能核实本次查询的要求，尚未执行。')
+        super().__init__(500, 'plan_unverified', 'Query requirements could not be verified.')
         self.draft = draft
 
 @dataclass(frozen=True)

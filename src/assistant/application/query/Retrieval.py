@@ -1,5 +1,4 @@
 """Evidence assembled from verified record identities, never model values."""
-from assistant.application.conversation.Reply import text, error_message
 import json
 import re
 from collections import Counter
@@ -7,6 +6,7 @@ from collections.abc import Sequence
 
 from assistant.contracts.Failure import Failure
 from assistant.contracts.Contracts import PartOverview, PartOverviewStrength
+from assistant.i18n.Catalog import error_text, text
 from assistant.infrastructure.GPCSClient import UpstreamExperimentMetadata, UpstreamPartOverview
 
 
@@ -31,7 +31,7 @@ def part_overview(result, part: UpstreamPartOverview, note_chars: int) -> None:
         outcome = summary.selectionOutcome
         if outcome in ('display-default', 'first-valid-default'):
             if summary.measurement is None:
-                raise Failure(502, 'upstream_invalid', '元件默认强度缺少已选测量。')
+                raise Failure(502, 'upstream_invalid', 'Part default strength selection is missing its measurement.')
             measure = summary.measurement.measure
             strength = PartOverviewStrength(selectionOutcome=outcome, value=measure.value, unit=measure.unit)
         else:
@@ -68,7 +68,7 @@ def experiment_metadata(result, metadata: UpstreamExperimentMetadata, record_cou
         return
 
     environment = metadata.globalEnvironment
-    lines = [title + (' — global conditions' if result['answerLanguage'] == 'en' else '的整体条件')]
+    lines = [text(result['answerLanguage'], 'experiment_conditions_heading', title=title)]
     used_chars = len(lines[0])
     shown = []
     for measure in environment or []:
@@ -98,7 +98,7 @@ def experiment(result, data, selected=None):
     result['experimentDetails'].append(dict(experimentId=identity,name=data['name'],globalEnvironment=data.get('globalEnvironment'),sourceIds=[source]))
     records = data.get('records')
     if not isinstance(records,list) or any(not isinstance(r,dict) for r in records):
-        raise Failure(502,'upstream_invalid','实验测量字段无效。')
+        raise Failure(502, 'upstream_invalid', 'Experiment records list is invalid.')
     counts = Counter(r.get('ID') for r in records if isinstance(r.get('ID'),str) and r.get('ID'))
     if not records:
         notice(result,'missing_measurements',text(result['answerLanguage'], 'missing_measurements'))
@@ -128,18 +128,18 @@ async def relationship_group(gpcs, part_id, relationship_kinds: Sequence[str]):
             if (data.get('entityType')!='part' or str(data.get('entityID'))!=str(part_id) or data.get('kind')!=kind
                 or p.get('page')!=page or p.get('pageSize')!=gpcs.config.page_size or not isinstance(p.get('hasMore'),bool)
                 or not isinstance(data.get('items'),list) or not isinstance(data.get('partial'),bool) or not isinstance(data.get('indexVersion'),str)):
-                raise Failure(502,'upstream_invalid','关系分页字段无法核对。')
+                raise Failure(502, 'upstream_invalid', 'Relationship page metadata failed verification.')
             versions.add(data['indexVersion'])
             loaded+=len(data['items']); total=p.get('total'); more=p['hasMore']; partial=partial or data['partial']
             for row in data['items']:
                 if not isinstance(row,dict):
-                    raise Failure(502,'upstream_invalid','关系条目格式无效。')
+                    raise Failure(502, 'upstream_invalid', 'Relationship row is not an object.')
                 eid=str(row.get('experimentID',''))
                 if not eid.isdigit() or int(eid)<1:
-                    raise Failure(502,'upstream_invalid','关系实验身份缺失。')
+                    raise Failure(502, 'upstream_invalid', 'Relationship row is missing a valid experimentID.')
                 rid=row.get('recordID')
                 if rid is not None and not isinstance(rid,str):
-                    raise Failure(502,'upstream_invalid','关系记录编号类型无效。')
+                    raise Failure(502, 'upstream_invalid', 'Relationship row recordID must be a string or null.')
                 groups.setdefault(eid,{}).setdefault(rid,{}).setdefault(kind,[]).append(row)
             if not more: break
         coverage[label]=dict(loaded=loaded,total=total,hasMore=more,indexPartial=partial)
@@ -176,7 +176,7 @@ async def part_experiments(gpcs, result, part, relationship_kinds: Sequence[str]
         except Failure as exc:
             if exc.status in (401,403) or not coverage: raise
             result['status']='partial'
-            notice(result,exc.code,error_message(exc.code, exc.message, result['answerLanguage']))
+            notice(result, exc.code, error_text(result['answerLanguage'], exc.message_key, fallback_code=exc.code))
             break
         details,selected_by_experiment={},{}
         mismatch=False
@@ -199,7 +199,7 @@ async def part_experiments(gpcs, result, part, relationship_kinds: Sequence[str]
             except Failure as exc:
                 if exc.status in (401,403): raise
                 result['status']='partial'
-                notice(result,exc.code,error_message(exc.code, exc.message, result['answerLanguage']))
+                notice(result, exc.code, error_text(result['answerLanguage'], exc.message_key, fallback_code=exc.code))
         if not inconsistent and not mismatch: break
         changed=True
         if attempt==1:
