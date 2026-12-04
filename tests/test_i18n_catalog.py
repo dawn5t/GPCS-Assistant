@@ -218,9 +218,14 @@ def test_all_failure_and_parse_upstream_calls_use_english_details_and_registered
                 if ZH_CHAR.search(literal_detail):
                     chinese_details.append(f'{rel}:{call.lineno}: {literal_detail!r}')
 
-            code_keys = _string_literals(code_expr)
+            code_keys = _strict_static_keys(code_expr)
             assert code_keys, f'Dynamic Failure code in {rel}:{call.lineno}'
-            for key in (*code_keys, *_string_literals(key_expr)):
+            explicit_keys: list[str] = []
+            if key_expr is not None and not (isinstance(key_expr, ast.Constant) and key_expr.value is None):
+                static_keys = _strict_static_keys(key_expr)
+                assert static_keys, f'Dynamic Failure message_key in {rel}:{call.lineno}'
+                explicit_keys = static_keys
+            for key in (*code_keys, *explicit_keys):
                 if (rel, key) in INTERNAL_FAILURE_WHITELIST:
                     continue
                 if key not in Zh.ERRORS or key not in En.ERRORS:
@@ -276,6 +281,10 @@ def test_all_static_i18n_lookups_reference_registered_keys():
                 for key in _string_literals(key_expr):
                     if key not in Zh.ERRORS or key not in En.ERRORS:
                         unknown_keys.append(f'{rel}:{node.lineno}: error_text({key!r})')
+                fallback_expr = _call_arg(node, 2, 'fallback_code')
+                for fallback in _string_literals(fallback_expr):
+                    if fallback not in Zh.ERRORS or fallback not in En.ERRORS:
+                        unknown_keys.append(f'{rel}:{node.lineno}: error_text(..., fallback_code={fallback!r})')
             elif name == 'report_text':
                 key_expr = _call_arg(node, 1, 'key')
                 keys = _strict_static_keys(key_expr)
