@@ -4,17 +4,17 @@ from decimal import Decimal, InvalidOperation
 import re
 from typing import Literal
 
-from assistant.application.agent.ActionGuard import (
+from assistant.application.qa.ActionGuard import (
     BOTH, ClarifyTask, DialogueReply, ExecutePlan, GuardOutcome, RetryFeedback, SwitchToNew,
     check_scope_and_grain, is_readonly_or_external, requests_complete,
 )
-from assistant.application.agent.AssociationIntent import association_intent, confirmed_association_intent
-from assistant.application.agent.ConditionFields import ambiguous_condition_value
-from assistant.application.agent.QueryIntent import (
+from assistant.application.qa.AssociationIntent import association_intent, confirmed_association_intent
+from assistant.application.qa.ConditionFields import ambiguous_condition_value
+from assistant.application.qa.QueryIntent import (
     QUOTED_NAME, explicit_context_scope, has_named_target, literal_entity_name, numbered_mentions,
     pauses_lookup, requested_object_ids, strip_inline_examples, typed_reference, without_format_examples,
 )
-from assistant.application.agent.Validation import (
+from assistant.application.qa.Validation import (
     asks_experiment_registration, name_selection, requires_exact_title,
 )
 from assistant.application.query.QueryPlan import (

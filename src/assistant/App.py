@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from pydantic import TypeAdapter
 
 from assistant.Settings import Settings
-from assistant.application.agent.Assistant import Assistant
+from assistant.application.qa.Assistant import Assistant
 from assistant.application.conversation.Conversation import Conversations
 from assistant.application.upload.BatchObjects import BatchObjects, ObjectDrafts as BatchObjectDrafts
 from assistant.application.upload.BatchPlanning import BatchPlanning

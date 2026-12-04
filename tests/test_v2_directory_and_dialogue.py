@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from assistant.App import create_app
 from assistant.Settings import Settings
-from assistant.application.agent import AgentLoop
+from assistant.application.qa import AgentLoop
 from assistant.domain.Vocabulary import CONDITION_FIELD_ALIASES
 
 
@@ -138,18 +138,18 @@ def base_upstream(reads: list[str]):
 
 
 def test_all_five_guard_modules_respect_dependency_boundaries():
-    agent_dir = Path(__file__).resolve().parents[1] / 'src' / 'assistant' / 'application' / 'agent'
+    qa_dir = Path(__file__).resolve().parents[1] / 'src' / 'assistant' / 'application' / 'qa'
     forbidden_all = (
-        'assistant.application.agent.Planning',
+        'assistant.application.qa.Planning',
         'assistant.application.conversation',
         'assistant.i18n',
     )
     for name in ('ActionGuard.py', 'RecordGuard.py', 'SearchGuard.py', 'ObjectGuard.py', 'DirectoryGuard.py'):
-        tree = ast.parse((agent_dir / name).read_text(encoding='utf-8'), filename=name)
+        tree = ast.parse((qa_dir / name).read_text(encoding='utf-8'), filename=name)
         forbidden = forbidden_all + (
-            ('assistant.application.agent.ObjectGuard', 'assistant.application.agent.SearchGuard')
+            ('assistant.application.qa.ObjectGuard', 'assistant.application.qa.SearchGuard')
             if name == 'DirectoryGuard.py'
-            else ('assistant.application.agent.ConditionFields',) if name == 'SearchGuard.py' else ()
+            else ('assistant.application.qa.ConditionFields',) if name == 'SearchGuard.py' else ()
         )
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):

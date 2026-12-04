@@ -21,10 +21,12 @@ graph LR
 | 路径 | 职责 |
 | --- | --- |
 | `App.py`、`Settings.py` | 读取配置并装配应用及其依赖。 |
+| `domain/` | 共享 GPCS 实体类型、公开字段与词表常量。 |
+| `i18n/` | 多语言系统消息、错误文案与录入报告目录。 |
 | `service/`、`contracts/` | 处理 HTTP 请求与响应，定义输入、输出和错误类型。 |
 | `application/access/` | 确定共享访问范围，复核历史回答与缓存结果的来源权限。 |
-| `application/agent/` | 模型规划与校验，调度查询并编排回答。 |
-| `application/conversation/` | 管理会话状态、请求去重、回复偏好与系统消息。 |
+| `application/qa/` | 模型规划与校验、候选目标消歧、续页衔接，调度查询并编排回答。 |
+| `application/conversation/` | 管理会话状态、请求去重与回复偏好解析。 |
 | `application/query/` | 定义执行计划，执行只读查询并整理记录、分页和来源。 |
 | `application/upload/` | 将实验文件整理为正式输入，管理草稿版本，编排确认、登记、恢复与回读核对。 |
 | `infrastructure/` | 封装 GPCS 和模型的请求协议，以及 SQLite 历史读写。 |

@@ -4,36 +4,36 @@ from dataclasses import replace
 from time import perf_counter
 from typing import Literal
 from assistant.application.conversation.Conversation import PendingClarification
-from assistant.application.agent import AgentLoop
+from assistant.application.qa import AgentLoop
 from assistant.application.query.QueryPlan import MAX_SEARCH_CONDITIONS
 from assistant.i18n.Catalog import text
 from assistant.contracts.Contracts import Query
-from assistant.application.agent.AssociationIntent import (
+from assistant.application.qa.AssociationIntent import (
     association_intent, association_errors, confirmed_association_intent, quoted_relationship_kinds,
 )
 from assistant.application.query.QueryPlan import (
     CatalogAction, DialogueAction, MethodAction, ObjectAction, PlannedQuery, PlanUnverified, QueryPlan, Requirement,
     SearchAction, Target, UnverifiedDraft,
 )
-from assistant.application.agent.ConditionFields import (
+from assistant.application.qa.ConditionFields import (
     KEEP_FILTERS, UNSPECIFIED_REMOVAL, ambiguous_condition_value, check_conditions, condition_mentions, normalize_condition_fields,
     defer_condition_choice, defer_search_value, fill_search_value, prepare_misplaced_condition_value, requested_removals, standalone_bound,
 )
-from assistant.application.agent.Followups import normalize_record_parent_echo, remove_search_echoes, revise_query
-from assistant.application.agent.RecordResume import (
+from assistant.application.qa.Followups import normalize_record_parent_echo, remove_search_echoes, revise_query
+from assistant.application.qa.RecordResume import (
     awaits_record_parent, confirmed_record_parent, literal_experiment_title, resume_record, verified_record_replacement,
 )
-from assistant.application.agent.RecordProjection import record_projection
-from assistant.application.agent.QueryIntent import (
+from assistant.application.qa.RecordProjection import record_projection
+from assistant.application.qa.QueryIntent import (
     QUOTED_NAME, standalone_target, explicit_context_scope, excluded_object_mentions, has_named_target, numbered_mentions,
     failed_request_target, pauses_lookup, short_context_scope, typed_reference, without_format_examples,
 )
-from assistant.application.agent.Validation import (
+from assistant.application.qa.Validation import (
     asks_experiment_registration, has_partial_name_match, host_change_operands, identifies_successful_task,
     is_registration_state_question, method_evidence_content, name_selection, normalize_hosts, requires_exact_title,
     resolve_reference, validate_plan,
 )
-from assistant.application.agent.PlanRepair import ActionCorrection, Correction, merge_correction, supports_record_evidence
+from assistant.application.qa.PlanRepair import ActionCorrection, Correction, merge_correction, supports_record_evidence
 from assistant.contracts.Failure import Failure
 from assistant.domain.Entities import PUBLIC_OBJECT_FIELDS, public_fields_for
 from assistant.domain.Vocabulary import CONDITION_FIELD_ALIASES

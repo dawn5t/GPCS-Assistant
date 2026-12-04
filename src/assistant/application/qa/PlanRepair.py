@@ -5,8 +5,8 @@ import re
 from pydantic import Field, ValidationError
 
 from assistant.application.query.QueryPlan import Action, Condition, DialogueAction, Host, MethodAction, ObjectAction, QueryPlan, QueryValue, Requirement, SearchAction, Target
-from assistant.application.agent.QueryIntent import without_format_examples
-from assistant.application.agent.Validation import requires_exact_title
+from assistant.application.qa.QueryIntent import without_format_examples
+from assistant.application.qa.Validation import requires_exact_title
 
 
 class Change(QueryValue):

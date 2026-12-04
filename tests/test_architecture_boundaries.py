@@ -54,16 +54,32 @@ def _matches_prefix(target: str, prefix: str) -> bool:
 
 
 def _iter_package_files(package_rel: str) -> list[Path]:
-    return sorted((ASSISTANT_ROOT / package_rel).rglob('*.py'))
+    files = sorted((ASSISTANT_ROOT / package_rel).rglob('*.py'))
+    assert files, f'No Python files found under {package_rel}'
+    return files
 
 
-def _assert_forbidden(package_rel: str, forbidden: tuple[str, ...]) -> None:
+def _assert_forbidden(package_rel: str, forbidden: tuple[str, ...], *, exclude: frozenset[str] = frozenset()) -> None:
     violations: list[str] = []
     for path in _iter_package_files(package_rel):
+        if path.name in exclude:
+            continue
         module = _module_name(path)
         for line, target in _imported_targets(path):
             if any(_matches_prefix(target, prefix) for prefix in forbidden):
                 violations.append(f'{module}:{line} imports forbidden {target}')
+    assert not violations, '\n'.join(violations)
+
+
+def _assert_file_forbidden(file_rel: str, forbidden: tuple[str, ...]) -> None:
+    path = ASSISTANT_ROOT / file_rel
+    assert path.is_file(), f'Expected Python module at {file_rel}'
+    module = _module_name(path)
+    violations = [
+        f'{module}:{line} imports forbidden {target}'
+        for line, target in _imported_targets(path)
+        if any(_matches_prefix(target, prefix) for prefix in forbidden)
+    ]
     assert not violations, '\n'.join(violations)
 
 
@@ -103,22 +119,42 @@ def test_infrastructure_does_not_depend_on_application_service_or_i18n():
     )
 
 
-def test_query_does_not_depend_on_conversation_or_agent():
+def test_query_does_not_depend_on_conversation_or_qa():
     _assert_forbidden(
         'application/query',
-        ('assistant.application.conversation', 'assistant.application.agent'),
+        ('assistant.application.conversation', 'assistant.application.qa'),
     )
 
 
-def test_conversation_does_not_depend_on_agent():
+def test_conversation_does_not_depend_on_qa():
     _assert_forbidden(
         'application/conversation',
-        ('assistant.application.agent',),
+        ('assistant.application.qa',),
     )
 
 
-def test_upload_does_not_depend_on_agent_or_query():
+def test_upload_does_not_depend_on_qa_or_query():
     _assert_forbidden(
         'application/upload',
-        ('assistant.application.agent', 'assistant.application.query'),
+        ('assistant.application.qa', 'assistant.application.query'),
+    )
+
+
+def test_no_legacy_agent_package_imports_in_src():
+    _assert_forbidden('.', ('assistant.application.agent',))
+
+
+def test_qa_internal_dependency_boundaries():
+    _assert_forbidden(
+        'application/qa',
+        (
+            'assistant.application.qa.Assistant',
+            'assistant.application.qa.TargetResolution',
+            'assistant.application.qa.Continuation',
+        ),
+        exclude=frozenset({'Assistant.py'}),
+    )
+    _assert_file_forbidden(
+        'application/qa/Continuation.py',
+        ('assistant.application.qa.Planning', 'assistant.application.qa.AgentLoop'),
     )

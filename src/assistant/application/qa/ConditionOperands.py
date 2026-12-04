@@ -3,7 +3,7 @@
 import re
 from decimal import Decimal
 
-from assistant.application.agent.QueryIntent import QUOTED_NAME
+from assistant.application.qa.QueryIntent import QUOTED_NAME
 from assistant.application.query.QueryPlan import Condition
 from assistant.domain.Vocabulary import UNIT_ALIASES
 

@@ -3,22 +3,22 @@ from dataclasses import dataclass
 import re
 from typing import Literal
 
-from assistant.application.agent.ActionGuard import (
+from assistant.application.qa.ActionGuard import (
     AFTER_TABLE, BOTH, ClarifyTask, DialogueReply, ExecutePlan, GuardOutcome, RetryFeedback, SwitchToNew,
     check_scope_and_grain, has_scope_intent, is_readonly_or_external, part_read, references_context_any_kind,
     requests_complete,
 )
-from assistant.application.agent.AssociationIntent import association_intent
-from assistant.application.agent.QueryIntent import (
+from assistant.application.qa.AssociationIntent import association_intent
+from assistant.application.qa.QueryIntent import (
     ENTITY, ID_WIDTH, QUOTED_NAME, display_operand, entity_kind, excluded_object_mentions,
     explicit_context_scope, failed_request_target, has_named_target, literal_entity_name,
     literal_experiment_title, numbered_mentions, postposed_target_names, record_reference_matches,
     requested_object_ids, short_context_scope, standalone_target, strip_inline_examples,
     typed_reference, without_format_examples,
 )
-from assistant.application.agent import RecordGuard
-from assistant.application.agent.RecordProjection import record_projection
-from assistant.application.agent.Validation import (
+from assistant.application.qa import RecordGuard
+from assistant.application.qa.RecordProjection import record_projection
+from assistant.application.qa.Validation import (
     has_partial_name_match, identifies_successful_task, is_registration_state_question,
     method_evidence_content, requires_exact_title, resolve_reference,
 )

@@ -77,7 +77,7 @@ def search_upstream(*, items=None, fail_on_call=None):
 
 
 def test_search_guard_has_strict_import_hygiene():
-    path = Path(__file__).resolve().parents[1] / 'src' / 'assistant' / 'application' / 'agent' / 'SearchGuard.py'
+    path = Path(__file__).resolve().parents[1] / 'src' / 'assistant' / 'application' / 'qa' / 'SearchGuard.py'
     tree = ast.parse(path.read_text(encoding='utf-8'))
     imported = []
     for node in ast.walk(tree):

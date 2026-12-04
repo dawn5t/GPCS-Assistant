@@ -6,20 +6,20 @@ import re
 from time import perf_counter
 from typing import Literal
 
-from assistant.application.agent import ActionGuard, DirectoryGuard, ObjectGuard, RecordGuard, SearchGuard
-from assistant.application.agent.ActionGuard import (
+from assistant.application.qa import ActionGuard, DirectoryGuard, ObjectGuard, RecordGuard, SearchGuard
+from assistant.application.qa.ActionGuard import (
     ClarifyTask, DialogueReply, ExecutePlan, GuardOutcome, HandoffLegacy, RetryFeedback, SwitchToNew,
 )
-from assistant.application.agent.AssociationIntent import association_intent
-from assistant.application.agent.DirectoryGuard import PendingDirectoryState
-from assistant.application.agent.ObjectGuard import PendingObjectState
-from assistant.application.agent.QueryIntent import (
+from assistant.application.qa.AssociationIntent import association_intent
+from assistant.application.qa.DirectoryGuard import PendingDirectoryState
+from assistant.application.qa.ObjectGuard import PendingObjectState
+from assistant.application.qa.QueryIntent import (
     explicit_context_scope, has_named_target, literal_experiment_title, numbered_mentions, requested_object_ids,
 )
-from assistant.application.agent.RecordGuard import PendingRecordState
-from assistant.application.agent.RecordProjection import record_projection
-from assistant.application.agent.SearchGuard import PendingSearchState
-from assistant.application.agent.Validation import identifies_successful_task
+from assistant.application.qa.RecordGuard import PendingRecordState
+from assistant.application.qa.RecordProjection import record_projection
+from assistant.application.qa.SearchGuard import PendingSearchState
+from assistant.application.qa.Validation import identifies_successful_task
 from assistant.application.conversation.Conversation import PendingChoice, PendingClarification, QueryState
 from assistant.application.query.QueryPlan import (
     CatalogAction, DialogueAction, MethodAction, ObjectAction, PlannedQuery, PlanUnverified, QueryPlan,

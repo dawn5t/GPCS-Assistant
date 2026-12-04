@@ -3,16 +3,16 @@ from dataclasses import dataclass
 import re
 from typing import Literal
 
-from assistant.application.agent.ActionGuard import (
+from assistant.application.qa.ActionGuard import (
     AFTER_TABLE as _AFTER_TABLE, ClarifyTask, DialogueReply, ExecutePlan, GuardOutcome, RetryFeedback, SwitchToNew,
     is_readonly_or_external,
 )
-from assistant.application.agent.QueryIntent import (
+from assistant.application.qa.QueryIntent import (
     ENTITY, ID_WIDTH, QUOTED_NAME, display_operand, explicit_context_scope,
     numbered_mentions, short_context_scope, typed_reference, without_format_examples,
 )
-from assistant.application.agent.RecordProjection import keeps_record_presentation, record_projection
-from assistant.application.agent.Validation import identifies_successful_task, resolve_reference
+from assistant.application.qa.RecordProjection import keeps_record_presentation, record_projection
+from assistant.application.qa.Validation import identifies_successful_task, resolve_reference
 from assistant.application.query.QueryPlan import (
     DialogueAction, ObjectAction, PlannedQuery, QueryPlan, SessionObject, Target, V2Proposal,
 )

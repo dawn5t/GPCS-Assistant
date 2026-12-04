@@ -4,7 +4,7 @@ import re
 from typing import Literal
 
 from assistant.application.query.QueryPlan import DialogueAction, ObjectAction, QueryPlan
-from assistant.application.agent.QueryIntent import MEASUREMENT_LOCATION, QUOTED_NAME, numbered_mentions, without_format_examples
+from assistant.application.qa.QueryIntent import MEASUREMENT_LOCATION, QUOTED_NAME, numbered_mentions, without_format_examples
 
 
 _PART = re.compile(r'元件|\bparts?\b', re.I)

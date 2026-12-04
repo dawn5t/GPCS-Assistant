@@ -4,16 +4,16 @@ from decimal import Decimal, InvalidOperation
 import re
 from typing import Literal
 
-from assistant.application.agent.ActionGuard import (
+from assistant.application.qa.ActionGuard import (
     AFTER_TABLE, ClarifyTask, DialogueReply, ExecutePlan, GuardOutcome, RetryFeedback, SwitchToNew,
     is_readonly_or_external, requests_complete,
 )
-from assistant.application.agent.AssociationIntent import requests_record_listing
-from assistant.application.agent.QueryIntent import (
+from assistant.application.qa.AssociationIntent import requests_record_listing
+from assistant.application.qa.QueryIntent import (
     QUOTED_NAME, display_operand, numbered_mentions, without_format_examples,
 )
-from assistant.application.agent.RecordProjection import matched_experiment_rows, record_projection
-from assistant.application.agent.Validation import (
+from assistant.application.qa.RecordProjection import matched_experiment_rows, record_projection
+from assistant.application.qa.Validation import (
     SPECIES_ALIASES, host_change_operands, host_label_in, identifies_successful_task, normalize_hosts,
 )
 from assistant.application.query.QueryPlan import (

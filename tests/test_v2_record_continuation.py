@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from assistant.App import create_app
 from assistant.Settings import Settings
-from assistant.application.agent.AgentLoop import MAX_CONTEXT_CHARS, _apply_context_budget
+from assistant.application.qa.AgentLoop import MAX_CONTEXT_CHARS, _apply_context_budget
 from ModelReplies import model_content
 from QueryErrors import expect_plan_unverified
 
@@ -105,7 +105,7 @@ def record_upstream(records_by_exp, *, search_matches=None, summaries=None, meth
 
 
 def test_record_guard_does_not_import_legacy_resume_or_conversation():
-    path = Path(__file__).resolve().parents[1] / 'src' / 'assistant' / 'application' / 'agent' / 'RecordGuard.py'
+    path = Path(__file__).resolve().parents[1] / 'src' / 'assistant' / 'application' / 'qa' / 'RecordGuard.py'
     tree = ast.parse(path.read_text(encoding='utf-8'))
     imported = []
     for node in ast.walk(tree):

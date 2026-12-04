@@ -2,8 +2,8 @@
 import re
 
 from assistant.application.query.QueryPlan import Presentation, QueryPlan
-from assistant.application.agent.AssociationIntent import requests_record_listing
-from assistant.application.agent.QueryIntent import QUOTED_NAME, display_operand, without_format_examples
+from assistant.application.qa.AssociationIntent import requests_record_listing
+from assistant.application.qa.QueryIntent import QUOTED_NAME, display_operand, without_format_examples
 
 
 _ALIASES: dict[str, tuple[str, ...]] = {

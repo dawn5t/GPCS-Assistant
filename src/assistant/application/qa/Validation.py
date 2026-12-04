@@ -3,13 +3,13 @@ import re
 from decimal import Decimal, InvalidOperation
 from typing import Literal
 from assistant.application.query.QueryPlan import ObjectAction, SearchAction, MethodAction, CatalogAction, DialogueAction, QueryPlan
-from assistant.application.agent.QueryIntent import (
+from assistant.application.qa.QueryIntent import (
     ENTITY, QUOTED_NAME, explicit_context_scope, numbered_mentions, has_named_target, record_reference_matches, typed_reference,
     excluded_object_mentions, literal_entity_name, postposed_target_names, requested_object_ids, without_format_examples,
 )
-from assistant.application.agent.ConditionFields import previous_condition, requested_removals
-from assistant.application.agent.AssociationIntent import requests_record_listing, requests_record_rows
-from assistant.application.agent.RecordProjection import matched_experiment_rows
+from assistant.application.qa.ConditionFields import previous_condition, requested_removals
+from assistant.application.qa.AssociationIntent import requests_record_listing, requests_record_rows
+from assistant.application.qa.RecordProjection import matched_experiment_rows
 from assistant.application.query.QueryPlan import CATALOG_FIELDS
 from assistant.domain.Entities import public_fields_for
 from assistant.domain.Vocabulary import HOST_GROUP_ALIASES, UNIT_ALIASES
@@ -283,18 +283,20 @@ def filter_evidence(plan, path, value, unit=None, aliases=(), *, within=None):
     return False
 
 
-def validate_plan(plan: QueryPlan, message: str, *, repair_fields: set[str],
-                  previous_action: ObjectAction | SearchAction | MethodAction | CatalogAction | DialogueAction | None = None,
-                  supplied_target: bool = False, waiting_for: Literal['target', 'condition'] | None = None) -> list[str]:
-    previous_search = previous_action if isinstance(previous_action, SearchAction) else None
-    errors = []
-    if plan.unresolvedRequirements and not isinstance(plan.action,DialogueAction) and waiting_for is None:
+def _validate_requirements(
+    plan: QueryPlan,
+    message: str,
+    repair_fields: set[str],
+    waiting_for: Literal['target', 'condition'] | None,
+    errors: list[str],
+) -> None:
+    if plan.unresolvedRequirements and not isinstance(plan.action, DialogueAction) and waiting_for is None:
         errors.append('Unresolved requirements: ' + '; '.join(plan.unresolvedRequirements))
     for requirement in plan.requirements:
         if not requirement.quote or requirement.quote not in message:
             errors.append('Requirement quote must occur verbatim in the question.')
-        if not isinstance(plan.action,DialogueAction):
-            if error := requirement_error(requirement,plan):
+        if not isinstance(plan.action, DialogueAction):
+            if error := requirement_error(requirement, plan):
                 if requirement.role == 'presentation' and requirement.path in ('presentation.columns', 'presentation.sourcePlacement'):
                     repair_fields.add(requirement.path)
                 if (isinstance(plan.action, MethodAction) and plan.action.searchIn == 'title'
@@ -302,121 +304,198 @@ def validate_plan(plan: QueryPlan, message: str, *, repair_fields: set[str],
                     repair_fields.add('action.match')
                     errors.append('Keep the method title and match mode. Bind the matching instruction to action.match as filter evidence.')
                 errors.append(error)
-    message = without_format_examples(message)
-    action=plan.action
-    if isinstance(action,ObjectAction):
-        target=action.target
-        scope = explicit_context_scope(message)
-        target_evidence = tuple(item.quote for item in plan.requirements if item.role == 'target'
-                                and item.path.removeprefix('action.') in ('target', 'target.id'))
-        reference_kind = target.type if target.mode == 'reference' and scope is None else None
-        mentions = numbered_mentions(message, target_evidence=target_evidence, reference_kind=reference_kind)
-        if scope and len(mentions) == len(excluded_object_mentions(mentions)):
-            mentions = []
-        previous_object = previous_action if isinstance(previous_action, ObjectAction) else None
-        retained_target = bool(previous_object and target == previous_object.target and not mentions
-                               and not has_named_target(message) and not explicit_context_scope(message))
-        if target.mode=='id':
-            if not target.id or not target.id.isdigit() or int(target.id)<1:
-                errors.append('Target ID must be positive.')
-            identities = requested_object_ids(mentions, target.type)
-            if len(identities) > 1 and not supplied_target:
-                repair_fields.add('action.target')
-                errors.append('This operation reads one object. Resolve the conflicting IDs of the same type.')
-            elif not (supplied_target or retained_target) and target.id not in identities:
-                repair_fields.add('action.target')
-                errors.append('Explicit typed ID must be present in question; page references use reference mode.')
-        elif target.mode=='name':
-            named_targets = postposed_target_names(message)
-            if (not target.value or (not supplied_target and not literal_entity_name(message, target.value, target.type))
-                    or (named_targets and named_targets != {(target.type, target.value)})
-                    or re.search(r'请列|附来源|列成表|please list', target.value, re.I)):
-                repair_fields.add('action.target')
-                errors.append('Target name must be a literal entity name, not output instructions.')
-        elif target.reference is None:
-            errors.append('Reference mode requires a reference.')
-        if action.tool=='part_experiments' and target.type!='part': errors.append('Part required.')
-        if action.tool=='measurements' and target.type=='part' and (not action.relationshipKinds or len(action.relationshipKinds)!=len(set(action.relationshipKinds))):
-            errors.append('Part measurements require nonempty, distinct relationshipKinds; retain the requested relationship filter.')
-        if action.tool in ('record_measurements','experiment_method') and target.type!='experiment': errors.append('Experiment required.')
-        if action.tool == 'record_measurements' or action.recordId is not None:
-            retained = (previous_object and previous_object.recordId is not None
-                        and (target == previous_object.target or target.reference == 'previous')
-                        and action.recordId in (None, previous_object.recordId))
-            record_evidence = tuple(item.quote for item in plan.requirements
-                                    if item.path == 'action.recordId' and item.role in ('target', 'filter'))
-            if not retained and (not action.recordId or not record_reference_matches(message, action.recordId, target.id, record_evidence)):
-                repair_fields.add('action.recordId')
-                errors.append('Copy the full record ID verbatim and use the experiment to which the original question attaches that record.')
-        allowed_fields = ('recordId','measurementName','value','unit','source') if action.tool=='record_measurements' else public_fields_for(target.type)
-        if action.fields and any(name not in allowed_fields for name in action.fields):
-            repair_fields.add('action.fields')
-            errors.append('Unsupported object field. Valid fields for '+target.type+': '+', '.join(allowed_fields)+'.')
-        if mentions and target.mode=='reference':
+
+
+def _validate_object_action(
+    plan: QueryPlan,
+    action: ObjectAction,
+    message: str,
+    previous_action: ObjectAction | SearchAction | MethodAction | CatalogAction | DialogueAction | None,
+    supplied_target: bool,
+    repair_fields: set[str],
+    errors: list[str],
+) -> None:
+    target = action.target
+    scope = explicit_context_scope(message)
+    target_evidence = tuple(
+        item.quote for item in plan.requirements
+        if item.role == 'target' and item.path.removeprefix('action.') in ('target', 'target.id')
+    )
+    reference_kind = target.type if target.mode == 'reference' and scope is None else None
+    mentions = numbered_mentions(message, target_evidence=target_evidence, reference_kind=reference_kind)
+    if scope and len(mentions) == len(excluded_object_mentions(mentions)):
+        mentions = []
+    previous_object = previous_action if isinstance(previous_action, ObjectAction) else None
+    retained_target = bool(
+        previous_object and target == previous_object.target and not mentions
+        and not has_named_target(message) and not explicit_context_scope(message)
+    )
+    if target.mode == 'id':
+        if not target.id or not target.id.isdigit() or int(target.id) < 1:
+            errors.append('Target ID must be positive.')
+        identities = requested_object_ids(mentions, target.type)
+        if len(identities) > 1 and not supplied_target:
             repair_fields.add('action.target')
-            errors.append('Use the explicit typed object identifier rather than a page reference.')
-        if target.mode=='reference' and has_named_target(message):
+            errors.append('This operation reads one object. Resolve the conflicting IDs of the same type.')
+        elif not (supplied_target or retained_target) and target.id not in identities:
             repair_fields.add('action.target')
-            errors.append('The question explicitly names an object. Use that literal name with target mode=name, not the page or previous object.')
-        reference = typed_reference(message)
-        if (reference or scope) and not mentions and not has_named_target(message) and (
-            target.mode != 'reference' or (reference and target.type != reference.type) or
-            (scope and target.reference != scope)
-        ):
+            errors.append('Explicit typed ID must be present in question; page references use reference mode.')
+    elif target.mode == 'name':
+        named_targets = postposed_target_names(message)
+        if (not target.value or (not supplied_target and not literal_entity_name(message, target.value, target.type))
+                or (named_targets and named_targets != {(target.type, target.value)})
+                or re.search(r'请列|附来源|列成表|please list', target.value, re.I)):
             repair_fields.add('action.target')
-            errors.append('Use the referenced object type and scope explicitly stated by the user.')
-        if action.tool=='record_measurements' and target.mode=='name' and target.match!='exact':
-            repair_fields.add('action.target')
-            errors.append('Record lookup requires an exact experiment name, ID or reference.')
-    if isinstance(action,SearchAction):
-        removed_fields = requested_removals(message, previous_search)
-        identified = set()
-        for index, field in enumerate(action.removeConditions):
-            indexes = {idx for item in plan.requirements
-                       if item.role == 'filter' and item.path == f'action.removeConditions[{index}]'
-                       for idx in requested_removals(item.quote, previous_search) & removed_fields
-                       if previous_search.conditions[idx].field.casefold() == field.casefold()}
-            if len(indexes) != 1 or identified.intersection(indexes):
-                errors.append('Remove a condition only when the user explicitly removes this verified filter.')
-            identified.update(indexes)
-        if identified != removed_fields:
-            errors.append('Apply each requested removal to the verified query or ask which condition to remove.')
-        _, destination = host_change_operands(message) if previous_search else (None, None)
-        if destination is not None and not action.hosts:
-            errors.append('The user asked to change the host. Supply the new host or ask for it.')
-        if not (action.hosts or action.conditions or previous_search or waiting_for == 'condition'): errors.append('At least one filter is required.')
-        if action.combination != 'and' or not action.sameRecord:
-            errors.append('Only AND on the same record is supported.')
-        wording = QUOTED_NAME.sub(' ', message)
-        if action.resultKind != 'experiments':
-            if (not requests_record_listing(wording) and
-                    (matched_experiment_rows(wording) or (_EXPERIMENT_ROWS.search(wording) and not requests_record_rows(wording)))):
-                repair_fields.add('action.resultKind')
-            errors.append('experiment_search returns experiments. If records only constrain the search, cite the requested experiments and set action.resultKind to experiments.')
-        elif requests_record_listing(wording):
-            errors.append('A request for individual records cannot be satisfied with experiment rows. Requested columns do not change the result kind.')
-        for index,host in enumerate(action.hosts):
-            aliases=() if re.search(r'标签|label',message,re.I) else SPECIES_ALIASES.get(host.value,())
-            if not filter_evidence(plan,f'action.hosts[{index}]',host.value,aliases=aliases,within=destination):
-                errors.append(f'action.hosts[{index}] requires a filter requirement quoting its exact requested value.')
-            if host.match=='exact' and not any(host_label_in(label, message) for label in (host.value, *aliases)):
-                errors.append('The full host label lacks question evidence.')
-        if any(host.match=='group' and host.value.casefold() not in HOST_GROUP_ALIASES for host in action.hosts): errors.append('Unknown host group.')
-        for condition in action.conditions:
-            if condition.op not in ('eq','contains') and not isinstance(condition.value,(float,int)): errors.append('Numeric comparison requires a numeric value.')
-            if condition.field.casefold() in ('temperature','time') and isinstance(condition.value,(float,int)) and not condition.unit:
-                prior = previous_condition(condition, previous_search)
-                if prior is None or not prior.unit:
-                    errors.append('Specify the unit of a numeric time or temperature filter.')
-    if isinstance(action,MethodAction):
-        if action.term not in message and action != previous_action: errors.append('Search term must occur in question.')
-        if action.searchIn == 'title' and action.match != 'exact' and requires_exact_title(message):
-            repair_fields.add('action.match')
-            errors.append('The user requested the full title. Set action.match to exact and preserve the title.')
-        if action.searchIn=='body' and action.match=='exact': errors.append('Exact method-body matching is not supported; ask for clarification rather than changing it to contains.')
-    if isinstance(action,CatalogAction):
-        if action.value not in message and action != previous_action: errors.append('Catalog value lacks question evidence.')
-        if action.field not in CATALOG_FIELDS[action.kind] or re.search(r'[,=<>@#\x00-\x1f]',action.value): errors.append('Unsupported catalog filter.')
+            errors.append('Target name must be a literal entity name, not output instructions.')
+    elif target.reference is None:
+        errors.append('Reference mode requires a reference.')
+    if action.tool == 'part_experiments' and target.type != 'part':
+        errors.append('Part required.')
+    if action.tool == 'measurements' and target.type == 'part' and (
+        not action.relationshipKinds or len(action.relationshipKinds) != len(set(action.relationshipKinds))
+    ):
+        errors.append('Part measurements require nonempty, distinct relationshipKinds; retain the requested relationship filter.')
+    if action.tool in ('record_measurements', 'experiment_method') and target.type != 'experiment':
+        errors.append('Experiment required.')
+    if action.tool == 'record_measurements' or action.recordId is not None:
+        retained = (
+            previous_object and previous_object.recordId is not None
+            and (target == previous_object.target or target.reference == 'previous')
+            and action.recordId in (None, previous_object.recordId)
+        )
+        record_evidence = tuple(
+            item.quote for item in plan.requirements
+            if item.path == 'action.recordId' and item.role in ('target', 'filter')
+        )
+        if not retained and (not action.recordId or not record_reference_matches(message, action.recordId, target.id, record_evidence)):
+            repair_fields.add('action.recordId')
+            errors.append('Copy the full record ID verbatim and use the experiment to which the original question attaches that record.')
+    allowed_fields = (
+        ('recordId', 'measurementName', 'value', 'unit', 'source')
+        if action.tool == 'record_measurements'
+        else public_fields_for(target.type)
+    )
+    if action.fields and any(name not in allowed_fields for name in action.fields):
+        repair_fields.add('action.fields')
+        errors.append('Unsupported object field. Valid fields for ' + target.type + ': ' + ', '.join(allowed_fields) + '.')
+    if mentions and target.mode == 'reference':
+        repair_fields.add('action.target')
+        errors.append('Use the explicit typed object identifier rather than a page reference.')
+    if target.mode == 'reference' and has_named_target(message):
+        repair_fields.add('action.target')
+        errors.append('The question explicitly names an object. Use that literal name with target mode=name, not the page or previous object.')
+    reference = typed_reference(message)
+    if (reference or scope) and not mentions and not has_named_target(message) and (
+        target.mode != 'reference' or (reference and target.type != reference.type)
+        or (scope and target.reference != scope)
+    ):
+        repair_fields.add('action.target')
+        errors.append('Use the referenced object type and scope explicitly stated by the user.')
+    if action.tool == 'record_measurements' and target.mode == 'name' and target.match != 'exact':
+        repair_fields.add('action.target')
+        errors.append('Record lookup requires an exact experiment name, ID or reference.')
+
+
+def _validate_search_action(
+    plan: QueryPlan,
+    action: SearchAction,
+    message: str,
+    previous_search: SearchAction | None,
+    waiting_for: Literal['target', 'condition'] | None,
+    repair_fields: set[str],
+    errors: list[str],
+) -> None:
+    removed_fields = requested_removals(message, previous_search)
+    identified: set[int] = set()
+    for index, field in enumerate(action.removeConditions):
+        indexes = {
+            idx for item in plan.requirements
+            if item.role == 'filter' and item.path == f'action.removeConditions[{index}]'
+            for idx in requested_removals(item.quote, previous_search) & removed_fields
+            if previous_search.conditions[idx].field.casefold() == field.casefold()
+        }
+        if len(indexes) != 1 or identified.intersection(indexes):
+            errors.append('Remove a condition only when the user explicitly removes this verified filter.')
+        identified.update(indexes)
+    if identified != removed_fields:
+        errors.append('Apply each requested removal to the verified query or ask which condition to remove.')
+    _, destination = host_change_operands(message) if previous_search else (None, None)
+    if destination is not None and not action.hosts:
+        errors.append('The user asked to change the host. Supply the new host or ask for it.')
+    if not (action.hosts or action.conditions or previous_search or waiting_for == 'condition'):
+        errors.append('At least one filter is required.')
+    if action.combination != 'and' or not action.sameRecord:
+        errors.append('Only AND on the same record is supported.')
+    wording = QUOTED_NAME.sub(' ', message)
+    if action.resultKind != 'experiments':
+        if (not requests_record_listing(wording)
+                and (matched_experiment_rows(wording) or (_EXPERIMENT_ROWS.search(wording) and not requests_record_rows(wording)))):
+            repair_fields.add('action.resultKind')
+        errors.append('experiment_search returns experiments. If records only constrain the search, cite the requested experiments and set action.resultKind to experiments.')
+    elif requests_record_listing(wording):
+        errors.append('A request for individual records cannot be satisfied with experiment rows. Requested columns do not change the result kind.')
+    for index, host in enumerate(action.hosts):
+        aliases = () if re.search(r'标签|label', message, re.I) else SPECIES_ALIASES.get(host.value, ())
+        if not filter_evidence(plan, f'action.hosts[{index}]', host.value, aliases=aliases, within=destination):
+            errors.append(f'action.hosts[{index}] requires a filter requirement quoting its exact requested value.')
+        if host.match == 'exact' and not any(host_label_in(label, message) for label in (host.value, *aliases)):
+            errors.append('The full host label lacks question evidence.')
+    if any(host.match == 'group' and host.value.casefold() not in HOST_GROUP_ALIASES for host in action.hosts):
+        errors.append('Unknown host group.')
+    for condition in action.conditions:
+        if condition.op not in ('eq', 'contains') and not isinstance(condition.value, (float, int)):
+            errors.append('Numeric comparison requires a numeric value.')
+        if condition.field.casefold() in ('temperature', 'time') and isinstance(condition.value, (float, int)) and not condition.unit:
+            prior = previous_condition(condition, previous_search)
+            if prior is None or not prior.unit:
+                errors.append('Specify the unit of a numeric time or temperature filter.')
+
+
+def _validate_method_action(
+    action: MethodAction,
+    message: str,
+    previous_action: ObjectAction | SearchAction | MethodAction | CatalogAction | DialogueAction | None,
+    repair_fields: set[str],
+    errors: list[str],
+) -> None:
+    if action.term not in message and action != previous_action:
+        errors.append('Search term must occur in question.')
+    if action.searchIn == 'title' and action.match != 'exact' and requires_exact_title(message):
+        repair_fields.add('action.match')
+        errors.append('The user requested the full title. Set action.match to exact and preserve the title.')
+    if action.searchIn == 'body' and action.match == 'exact':
+        errors.append('Exact method-body matching is not supported; ask for clarification rather than changing it to contains.')
+
+
+def _validate_catalog_action(
+    action: CatalogAction,
+    message: str,
+    previous_action: ObjectAction | SearchAction | MethodAction | CatalogAction | DialogueAction | None,
+    errors: list[str],
+) -> None:
+    if action.value not in message and action != previous_action:
+        errors.append('Catalog value lacks question evidence.')
+    if action.field not in CATALOG_FIELDS[action.kind] or re.search(r'[,=<>@#\x00-\x1f]', action.value):
+        errors.append('Unsupported catalog filter.')
+
+
+def validate_plan(plan: QueryPlan, message: str, *, repair_fields: set[str],
+                  previous_action: ObjectAction | SearchAction | MethodAction | CatalogAction | DialogueAction | None = None,
+                  supplied_target: bool = False, waiting_for: Literal['target', 'condition'] | None = None) -> list[str]:
+    previous_search = previous_action if isinstance(previous_action, SearchAction) else None
+    errors: list[str] = []
+    # Check verbatim requirement quotes against the raw question before stripping format examples.
+    _validate_requirements(plan, message, repair_fields, waiting_for, errors)
+    cleaned = without_format_examples(message)
+    action = plan.action
+    if isinstance(action, ObjectAction):
+        _validate_object_action(plan, action, cleaned, previous_action, supplied_target, repair_fields, errors)
+    if isinstance(action, SearchAction):
+        _validate_search_action(plan, action, cleaned, previous_search, waiting_for, repair_fields, errors)
+    if isinstance(action, MethodAction):
+        _validate_method_action(action, cleaned, previous_action, repair_fields, errors)
+    if isinstance(action, CatalogAction):
+        _validate_catalog_action(action, cleaned, previous_action, errors)
     return errors
 
 

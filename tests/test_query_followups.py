@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from assistant.App import create_app
 from assistant.Settings import Settings
-from assistant.application.agent.Assistant import Assistant
+from assistant.application.qa.Assistant import Assistant
 
 
 def scenario_client(proposals, upstream, **options):

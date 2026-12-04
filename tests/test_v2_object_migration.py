@@ -149,14 +149,14 @@ def base_upstream(reads: list[str]):
 
 
 def test_guard_modules_do_not_import_planning_conversation_or_i18n():
-    agent_dir = Path(__file__).resolve().parents[1] / 'src' / 'assistant' / 'application' / 'agent'
+    qa_dir = Path(__file__).resolve().parents[1] / 'src' / 'assistant' / 'application' / 'qa'
     forbidden = (
-        'assistant.application.agent.Planning',
+        'assistant.application.qa.Planning',
         'assistant.application.conversation',
         'assistant.i18n',
     )
     for name in ('ActionGuard.py', 'RecordGuard.py', 'SearchGuard.py', 'ObjectGuard.py'):
-        tree = ast.parse((agent_dir / name).read_text(encoding='utf-8'), filename=name)
+        tree = ast.parse((qa_dir / name).read_text(encoding='utf-8'), filename=name)
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
@@ -580,8 +580,8 @@ def test_object_revision_disambiguates_conflict_pronoun_blocks_ungrounded_page_a
         assert 'Experiment 77' in re2['summary']
         assert 'QA-2_5' not in re2['summary']
     # Direct guard verification: changing fields clears stale recordId and resets segment to 1.
-    from assistant.application.agent import ObjectGuard
-    from assistant.application.agent.ActionGuard import ExecutePlan
+    from assistant.application.qa import ObjectGuard
+    from assistant.application.qa.ActionGuard import ExecutePlan
     from assistant.application.query.QueryPlan import PlannedQuery, V2Proposal
     base_plan = V2Proposal.model_validate(pe1).query_plan()
     base_plan.action.segment = 2
@@ -689,7 +689,7 @@ def test_cross_tool_previous_part_and_preplanning_failure_retries():
 
 
 def test_revoked_part_single_probe_context_budget_and_contrastive_name():
-    from assistant.application.agent import AgentLoop
+    from assistant.application.qa import AgentLoop
 
     # 1. Context budget accounts for previousObject and caps total projected context under limit.
     req = {
@@ -906,7 +906,7 @@ def test_part_candidate_choice_projects_pending_plan_and_recovers_placeholder_de
 
 
 def test_after_table_chinese_zhi_particle_and_move_verbs():
-    from assistant.application.agent import ActionGuard, RecordGuard
+    from assistant.application.qa import ActionGuard, RecordGuard
     from assistant.application.query.QueryPlan import ObjectAction, Presentation, QueryPlan, Target
 
     assert RecordGuard._AFTER_TABLE is ActionGuard.AFTER_TABLE
@@ -942,8 +942,8 @@ def test_after_table_chinese_zhi_particle_and_move_verbs():
 
 
 def test_numeric_id_in_name_mode_returns_mode_id_feedback_and_recovers():
-    from assistant.application.agent import RecordGuard
-    from assistant.application.agent.ActionGuard import RetryFeedback
+    from assistant.application.qa import RecordGuard
+    from assistant.application.qa.ActionGuard import RetryFeedback
     from assistant.application.query.QueryPlan import V2Proposal
 
     # 1. Part association: Call 1 mistakenly uses mode='name' for numbered part -> feedback directs mode='id' -> Call 2 recovers.

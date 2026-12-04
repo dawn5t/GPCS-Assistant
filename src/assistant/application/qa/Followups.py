@@ -4,12 +4,12 @@ from typing import TypeVar
 
 from assistant.application.query.QueryPlan import Condition, Host
 from assistant.application.query.QueryPlan import CatalogAction, MethodAction, ObjectAction, PlannedQuery, QueryPlan, SearchAction, Target
-from assistant.application.agent.ConditionFields import (
+from assistant.application.qa.ConditionFields import (
     bound_ops, condition_change_evidence, condition_mentions, experiment_source_columns, referenced_value_mention, requested_removals,
     verified_value_change,
 )
-from assistant.application.agent.QueryIntent import explicit_context_scope
-from assistant.application.agent.Validation import SPECIES_ALIASES, host_change_operands, host_label_in
+from assistant.application.qa.QueryIntent import explicit_context_scope
+from assistant.application.qa.Validation import SPECIES_ALIASES, host_change_operands, host_label_in
 
 
 Filter = TypeVar('Filter', Host, Condition)

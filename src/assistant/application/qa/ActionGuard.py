@@ -3,11 +3,11 @@ from dataclasses import dataclass
 import re
 from typing import Literal
 
-from assistant.application.agent.AssociationIntent import (
+from assistant.application.qa.AssociationIntent import (
     DOUBLE_NEGATION_PREFIX, POSTPOSED_EXCLUDE_ZH, SCOPE_PATH, association_intent, association_wording,
     requests_record_listing,
 )
-from assistant.application.agent.QueryIntent import (
+from assistant.application.qa.QueryIntent import (
     ENTITY, QUOTED_NAME, display_operand, explicit_context_scope, numbered_mentions, requested_object_ids,
     strip_inline_examples, typed_reference, without_format_examples,
 )

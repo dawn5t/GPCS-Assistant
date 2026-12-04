@@ -3,8 +3,8 @@ import re
 from dataclasses import dataclass
 
 from assistant.application.query.QueryPlan import MAX_SEARCH_CONDITIONS, Condition, DialogueAction, QueryPlan, Requirement, SearchAction
-from assistant.application.agent.ConditionOperands import predicate_ends_at, unit_matches, value_span
-from assistant.application.agent.QueryIntent import QUOTED_NAME, display_operand, without_format_examples
+from assistant.application.qa.ConditionOperands import predicate_ends_at, unit_matches, value_span
+from assistant.application.qa.QueryIntent import QUOTED_NAME, display_operand, without_format_examples
 from assistant.domain.Vocabulary import CONDITION_FIELD_ALIASES as FIELD_ALIASES
 
 

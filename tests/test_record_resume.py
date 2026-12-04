@@ -1,8 +1,8 @@
 import httpx
 import pytest
 
-from assistant.application.agent.RecordProjection import matched_experiment_rows, record_projection
-from assistant.application.agent.Validation import validate_plan
+from assistant.application.qa.RecordProjection import matched_experiment_rows, record_projection
+from assistant.application.qa.Validation import validate_plan
 from assistant.application.query.QueryPlan import QueryPlan
 from QueryErrors import assert_plan_unverified, expect_plan_unverified
 from test_query_followups import ask, scenario_client

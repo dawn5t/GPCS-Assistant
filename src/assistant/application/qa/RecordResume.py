@@ -8,16 +8,16 @@ from pydantic import Field, model_validator
 
 from assistant.application.conversation.Conversation import PendingClarification
 from assistant.application.query.QueryPlan import ObjectAction, PlannedQuery, PlanUnverified, QueryPlan, QueryValue, Requirement, Target
-from assistant.application.agent.ConditionFields import condition_mentions
-from assistant.application.agent.QueryIntent import (
+from assistant.application.qa.ConditionFields import condition_mentions
+from assistant.application.qa.QueryIntent import (
     ID_WIDTH, QUOTED_NAME, excluded_object_mentions, explicit_context_scope, has_named_target,
     literal_experiment_title, numbered_mentions, record_reference_matches, single_record_reference,
     standalone_target, without_format_examples,
 )
-from assistant.application.agent.RecordProjection import (
+from assistant.application.qa.RecordProjection import (
     RECORD_FIELD_OWNER, keeps_record_presentation, only_record_projection, record_operand, record_reading_request,
 )
-from assistant.application.agent.Validation import validate_plan
+from assistant.application.qa.Validation import validate_plan
 from assistant.contracts.Failure import Failure
 
 
