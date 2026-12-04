@@ -4,20 +4,8 @@ import json
 from html import escape
 
 from assistant.contracts.Method import MethodFields
+from assistant.i18n.Catalog import Language, report_origin, report_status, report_text
 from assistant.infrastructure.MethodDraftStore import MethodReceipt
-
-
-STATUS_TEXT = {
-    'processing': '处理中',
-    'blocked': '预检阻断',
-    'reservation_conflict': '方法名称已被其他请求占用',
-    'rejected': '登记请求被拒绝',
-    'uncertain': '登记结果待核对',
-    'awaiting_readback': '已取得方法编号，待回读',
-    'mismatch': '方法回读有差异',
-    'verified': '方法已登记并核验',
-    'existing': '等价已有记录',
-}
 
 
 def _values(fields: MethodFields) -> dict[str, str]:
@@ -32,7 +20,7 @@ def _cell(value: str | None) -> str:
     return '<td>—</td>' if value is None else f'<td class="value">{escape(value)}</td>'
 
 
-def render_method_report(receipt: MethodReceipt, origin: str) -> str:
+def render_method_report(receipt: MethodReceipt, origin: str, *, language: Language = 'zh') -> str:
     source, expected = _values(receipt.source), _values(receipt.fields)
     detail = receipt.readback
     actual = _values(detail) if detail else {}
@@ -49,30 +37,31 @@ def render_method_report(receipt: MethodReceipt, origin: str) -> str:
         for item in receipt.issues
     )
     identity = str(receipt.object_id) if receipt.object_id else '—'
-    link = (f' <a href="{escape(origin)}/method/{receipt.object_id}">打开方法详情</a>'
-            if receipt.object_id else '')
-    origins = {'acknowledged': 'GPCS 登记响应', 'catalog': '按目录核对已有记录，登记来源未确认'}
+    link = (
+        f' <a href="{escape(origin)}/method/{receipt.object_id}">{report_text(language, "method.open_detail")}</a>'
+        if receipt.object_id else ''
+    )
     spec = json.dumps([entry.model_dump() for entry in receipt.frozen.spec], ensure_ascii=False, indent=2)
     payload = json.dumps(receipt.frozen.formal.model_dump(), ensure_ascii=False, indent=2)
     return f"""<!doctype html>
-<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>方法录入 QC</title>
+<html lang="{report_text(language, "html_lang")}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{report_text(language, "method.title")}</title>
 <style>
 body {{ max-width: 70rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.55 system-ui, sans-serif; color: #18322d; }}
 table {{ border-collapse: collapse; width: 100%; }} th, td {{ text-align: left; border-bottom: 1px solid #bcccbe; padding: .35rem; vertical-align: top; }}
 td.value, pre {{ white-space: pre-wrap; overflow-wrap: anywhere; }} h2 {{ margin-top: 2rem; }}
 </style>
 <main>
-<h1>方法录入 QC</h1>
-<p><strong>{STATUS_TEXT[receipt.status]}</strong></p>
-<dl><dt>目标库</dt><dd>{escape(receipt.target_label)}</dd><dt>草稿</dt><dd>{escape(receipt.draft_id)}</dd>
-<dt>确认版本</dt><dd>{receipt.version}</dd><dt>登记请求</dt><dd>{escape(receipt.request_id)}</dd>
-<dt>方法编号</dt><dd>{identity}{link}</dd><dt>编号来源</dt><dd>{origins.get(receipt.origin, '—')}</dd></dl>
-<h2>录入与回读</h2>
-<table><thead><tr><th>字段</th><th>原始填写</th><th>确认值</th><th>最近一次回读</th></tr></thead>
+<h1>{report_text(language, "method.title")}</h1>
+<p><strong>{report_status(language, "method", receipt.status)}</strong></p>
+<dl><dt>{report_text(language, "common.target_library")}</dt><dd>{escape(receipt.target_label)}</dd><dt>{report_text(language, "common.draft")}</dt><dd>{escape(receipt.draft_id)}</dd>
+<dt>{report_text(language, "common.confirmed_version")}</dt><dd>{receipt.version}</dd><dt>{report_text(language, "common.registration_request")}</dt><dd>{escape(receipt.request_id)}</dd>
+<dt>{report_text(language, "method.object_id")}</dt><dd>{identity}{link}</dd><dt>{report_text(language, "common.id_origin")}</dt><dd>{report_origin(language, receipt.origin)}</dd></dl>
+<h2>{report_text(language, "method.section.readback")}</h2>
+<table><thead><tr><th>{report_text(language, "common.field")}</th><th>{report_text(language, "common.col.entered")}</th><th>{report_text(language, "common.col.confirmed")}</th><th>{report_text(language, "common.col.readback")}</th></tr></thead>
 <tbody>{rows}</tbody></table>
-<h2>预检与回读问题</h2>
+<h2>{report_text(language, "common.section.issues")}</h2>
 <ul>{issues}</ul>
-<h2>确认时的目标规格</h2><pre>{escape(spec)}</pre>
-<h2>正式 Method INPUT</h2><pre>{escape(payload)}</pre>
+<h2>{report_text(language, "method.section.spec")}</h2><pre>{escape(spec)}</pre>
+<h2>{report_text(language, "method.section.formal")}</h2><pre>{escape(payload)}</pre>
 </main></html>"""
