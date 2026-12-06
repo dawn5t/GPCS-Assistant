@@ -470,7 +470,9 @@ def _fixed_fields(plan: QueryPlan, allowed: set[str]) -> dict:
     # A terminal correction may alter only the disputed business fields.
     values = plan.model_dump(exclude={'requirements', 'unresolvedRequirements'})
     if 'tool' in allowed:
-        values.pop('action', None)
+        action = values.pop('action', None)
+        if 'target' not in allowed and isinstance(action, dict) and 'target' in action:
+            values['lockedTarget'] = action['target']
     else:
         for field in allowed:
             if field not in _TOP_LEVEL_UNLOCK:
@@ -500,7 +502,11 @@ def _evaluate_part(proposal: V2Proposal, plan: QueryPlan, message: str,
         return DialogueReply(DialogueAction(tool='unsupported', reason='readonly'), message)
     if issues.get('target', '').startswith('The page and previous'):
         return ClarifyTask(message, 'target', 'part', plan=plan, previous=previous)
-    return RetryFeedback(issues, unlock=frozenset(issues))
+    unlock = (
+        frozenset(issues) | frozenset({'presentation'})
+        if 'tool' in issues else frozenset(issues)
+    )
+    return RetryFeedback(issues, unlock=unlock)
 
 
 def _evaluate_proposal(proposal: V2Proposal, plan: QueryPlan, message: str,
@@ -857,12 +863,14 @@ async def propose(model, message, payload, legacy_instruction: str = '', current
                 plan.continuation = 'new'
                 plan.basis = None
                 proposal = proposal.model_copy(update={'continuation': 'new', 'basis': None})
-            effective_allowed = (
-                allowed | {'presentation', 'continuation', 'basis'}
-                if ('tool' in allowed and (isinstance(plan.action, DialogueAction)
-                                           or (baseline is not None and isinstance(baseline.action, DialogueAction))))
-                else allowed
-            )
+            effective_allowed = set(allowed)
+            if 'tool' in allowed:
+                if (isinstance(plan.action, DialogueAction)
+                        or (baseline is not None and isinstance(baseline.action, DialogueAction))):
+                    effective_allowed |= {'target', 'presentation', 'continuation', 'basis'}
+                elif (baseline is not None
+                      and not (isinstance(baseline.action, ObjectAction) and isinstance(plan.action, ObjectAction))):
+                    effective_allowed.add('target')
             if baseline and _fixed_fields(plan, effective_allowed) != _fixed_fields(baseline, effective_allowed):
                 raise PlanUnverified()
             if proposal.candidateId:

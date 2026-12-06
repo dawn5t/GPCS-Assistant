@@ -976,3 +976,88 @@ def normalize_condition_fields(plan: QueryPlan, matches: list[ConditionMention |
         if mention is not None and mention.requested in FIELD_ALIASES:
             condition.field = mention.field
     return requested_fields
+
+
+_NAMED_DEFERRED_FIELD = re.compile(
+    r'(?:(?:按|以|根据)\s*["“「『‘\']?([A-Za-z][A-Za-z0-9_.:-]{1,59})["”」』’\']?\s*条件字段|'
+    r'\b(?:by|on|for)\s+(?:the\s+)?["“「『‘\']?([A-Za-z][A-Za-z0-9_.:-]{1,59})["”」』’\']?\s+condition\s+field\b|'
+    r'["“「『‘\']?([A-Za-z][A-Za-z0-9_.:-]{1,59})["”」』’\']?\s+condition\s+field\b)',
+    re.I,
+)
+_DEFERRED_STOPWORDS = frozenset({
+    'the', 'a', 'an', 'this', 'that', 'exact', 'literal', 'record', 'condition', 'field',
+    'value', 'entry', 'string', 'label', 'filter', 'constraint', 'same', 'missing', 'my', 'our',
+    'custom', 'other', 'another', 'host', 'first', 'second', 'third', 'required', 'requested',
+    'next', 'new', 'specific', 'certain', 'one', 'any', 'some', 'experiment', 'part', 'method',
+})
+_DEFERRED_CLARIFY_CUE = re.compile(
+    _VALUE_TO_BE_GIVEN.pattern
+    + r'|(?:\b(?:double[-\s]?check|confirm|decide|figure\s+out|not\s+sure|unsure|check\s+which|before\s+you\s+run)\b|'
+    r'(?:再|先)?(?:确认|定好|想想|想一下|核实|查一下))',
+    re.I,
+)
+_DEFERRED_NEGATION = re.compile(
+    r"(?:不要|不用|不必|无需|别|不按|不是|不为|不等于|不含|排除|除外|去掉|"
+    r"\b(?:not|never|without|except|exclud(?:e|es|ing)|omit(?:s|ting)?|(?:do|does|did)\s+not|(?:don|doesn|didn)['’]t)\b|[!≠]=?)",
+    re.I,
+)
+_KNOWN_FIELD_ALIASES = {**FIELD_ALIASES, **_FIELD_DESCRIPTIONS}
+_KNOWN_FIELD_TOKENS = re.compile(
+    r'(?<![A-Za-z0-9_])(?:'
+    + '|'.join(re.escape(k) for k in sorted({*_KNOWN_FIELD_ALIASES, *_KNOWN_FIELD_ALIASES.values()}, key=len, reverse=True))
+    + r')(?![A-Za-z0-9_])',
+    re.I,
+)
+_ZH_CONDITION_CONTEXT = re.compile(r'(?:按|以|根据|筛选|过滤|限定|条件|字段|设为|取值|值)')
+_EN_TIME_CONDITION_CONTEXT = re.compile(r'\b(?:filter\w*|condition|field|range|above|below|over|under)\b', re.I)
+_CASUAL_TIME_BEFORE = re.compile(r'(?:一点|一些|点|\b(?:next|some|this|last|first|second|more|every|any|a)\s+)$', re.I)
+_DEFERRED_FIELD_QUOTES = re.compile(r'["“「『‘\']([A-Za-z][A-Za-z0-9_.:-]{1,59})["”」』’\']')
+
+
+def deferred_condition_field(wording: str) -> str | None:
+    """Return a single positively-mentioned condition field name when its value is deferred."""
+    if not _DEFERRED_CLARIFY_CUE.search(wording):
+        return None
+    unquoted = _DEFERRED_FIELD_QUOTES.sub(lambda m: m[1], wording)
+    plain = QUOTED_NAME.sub(' ', unquoted)
+
+    def _is_negated(pos: int) -> bool:
+        clause_start = 0
+        for sep in _DEFERRED_CLAUSE_END.finditer(plain[:pos]):
+            clause_start = sep.end()
+        return bool(_DEFERRED_NEGATION.search(plain[clause_start:pos]))
+
+    def _canon_field(raw: str) -> str:
+        low = raw.casefold()
+        return next(
+            (v for k, v in _KNOWN_FIELD_ALIASES.items() if k.casefold() == low),
+            next((v for v in _KNOWN_FIELD_ALIASES.values() if v.casefold() == low), raw),
+        )
+
+    found: list[str] = []
+    for match in _NAMED_DEFERRED_FIELD.finditer(plain):
+        cand = next((g for g in match.groups() if g), '')
+        if not cand or cand.casefold() in _DEFERRED_STOPWORDS:
+            continue
+        if _is_negated(match.start()):
+            continue
+        found.append(_canon_field(cand))
+    for match in _KNOWN_FIELD_TOKENS.finditer(plain):
+        token = match[0]
+        if token == '时间' or token.casefold() == 'time':
+            clause_start = 0
+            for sep in _DEFERRED_CLAUSE_END.finditer(plain[:match.start()]):
+                clause_start = sep.end()
+            tail = _DEFERRED_CLAUSE_END.search(plain, match.end())
+            clause = plain[clause_start:tail.start() if tail else len(plain)]
+            if _CASUAL_TIME_BEFORE.search(plain[clause_start:match.start()]):
+                continue
+            if token == '时间' and not _ZH_CONDITION_CONTEXT.search(clause):
+                continue
+            if token == 'time' and not _EN_TIME_CONDITION_CONTEXT.search(clause):
+                continue
+        if _is_negated(match.start()):
+            continue
+        found.append(_canon_field(token))
+    unique = list(dict.fromkeys(found))
+    return unique[0] if len(unique) == 1 else None

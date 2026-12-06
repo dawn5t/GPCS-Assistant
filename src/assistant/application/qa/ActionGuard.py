@@ -89,25 +89,28 @@ _DIRECT_TERM = re.compile(
     r'\bdirect(?:ly)?(?:\s+(?:on|against|targeting|measur\w*|quantif\w*|assay\w*|test\w*|characteriz\w*|evaluat\w*|assess\w*|profil\w*|'
     r'link\w*|associat\w*|relat\w*|referenc\w*|cit\w*|record\w*|connected|ones?|'
     r'us(?:e[sd]?|ing)\s+(?:(?:this|that|the)\s+)?(?:parts?(?!\s+(?:names?|titles?|ids?|numbers?|labels?|headers?|headings?|columns?)\b)|it)\b)'
-    r'|[-\s]+(?:records?|measurements?|links?|associations?|relationships?|matches?|experiments?|assays?)\b)|'
+    r'|[-\s]+(?:only|records?|measurements?|links?|associations?|relationships?|matches?|experiments?|assays?|stud(?:y|ies))\b)|'
     r'\bdirect(?=\s+(?:and|or)\s+(?:(?:genetic|biological)[-\s]+)?(?:background|context)\b)|'
     r'\b(?:measur\w*|quantif\w*|assay\w*|test\w*|characteriz\w*|evaluat\w*|assess\w*|profil\w*|recorded|linked|associated|referenced|used)\s+directly\b|\bnon-direct\b', re.I,
 )
+_CONTEXT_ZH = r'(?:(?:表达框|质粒|载体)\s*[/／、]\s*)?(?:(?:遗传|生物)?背景|(?:遗传|生物|基因)?上下文)'
 _CONTEXT_TERM = re.compile(
-    r'(?:(?:经|通过|沿|由)\s*)?(?:遗传|生物)?背景(?:关联|联系|关系|匹配|记录|测量|实验|的|连)|'
-    r'(?:遗传|生物)背景|间接(?:关联|联系|记录|测量|实验|的)|'
+    r'(?:(?:经(?:由|过)?|通过|沿|由)\s*)?(?:遗传|生物)?背景(?:关联|联系|关系|匹配|记录|测量|实验|的|连)|'
+    r'(?:(?:经(?:由|过)?|通过|沿|由)\s*)(?:(?:表达框|质粒|载体)\s*[/／、]\s*)?(?:遗传|生物|基因)?上下文(?:关联|联系|关系|匹配|记录|测量|实验|的|连)?|'
+    r'(?:(?:表达框|质粒|载体)\s*[/／、]\s*)?(?:遗传|生物|基因)?上下文(?:关联|联系|关系|匹配|记录|测量|实验|连)|'
+    r'(?:遗传|生物)(?:背景|上下文)|间接(?:关联|联系|记录|测量|实验|的)|'
     r'\b(?:(?:via|through)\s+(?:(?:a|the|its)\s+)?(?:(?:genetic|biological)\s+)?(?:contexts?|backgrounds?)|'
     r'(?:genetic|biological)[-\s]+(?:contexts?|backgrounds?)|'
-    r'context(?:ual)?[-\s]+(?:only|records?|measurements?|links?|associations?|relationships?|matches?|experiments?|ones?)|'
+    r'context(?:ual)?[-\s]+(?:only|records?|measurements?|links?|associat\w*|relat\w*|matches?|experiments?|assays?|ones?)|'
     r'contextually\s+(?:associated|related|linked)|'
-    r'background[-\s]+(?:only|records?|measurements?|links?|associations?|relationships?|matches?|experiments?)|'
+    r'background[-\s]+(?:only|records?|measurements?|links?|associat\w*|relat\w*|matches?|experiments?|assays?)|'
     r'indirect(?:ly)?[-\s]+(?:associated|related|linked|records?|measurements?|ones?)|non-context)\b', re.I,
 )
-_BACKGROUND = re.compile(r'(?:经|通过|沿)(?:遗传|生物)?背景|背景关联|\b(?:genetic background|via (?:the )?context|context.only)\b', re.I)
+_BACKGROUND = re.compile(rf'(?:经(?:由|过)?|通过|沿|由){_CONTEXT_ZH}|(?:背景|上下文)关联|\b(?:genetic background|via (?:the )?context|context.only)\b', re.I)
 _UNION = re.compile(
-    r'(?:直接|实测)[^，。；;.!?]{0,35}(?:还是|和|与|及|或|、)[^，。；;.!?]{0,12}(?:遗传|生物)?背景|'
-    r'(?:遗传|生物)?背景[^，。；;.!?]{0,20}(?:还是|和|与|及|或|、)[^，。；;.!?]{0,16}(?:直接|实测)|'
-    r'不仅[^。；;！？!?\n]{0,30}(?:直接|实测)[^。；;！？!?\n]{0,20}[也还][^。；;！？!?\n]{0,20}(?:遗传|生物)?背景|'
+    rf'(?:直接|实测)[^，。；;.!?]{{0,35}}(?:还是|和|与|及|或|、)[^，。；;.!?]{{0,18}}{_CONTEXT_ZH}|'
+    rf'{_CONTEXT_ZH}[^，。；;.!?]{{0,20}}(?:还是|和|与|及|或|、)[^，。；;.!?]{{0,16}}(?:直接|实测)|'
+    rf'不仅[^。；;！？!?\n]{{0,30}}(?:直接|实测)[^。；;！？!?\n]{{0,20}}[也还][^。；;！？!?\n]{{0,20}}{_CONTEXT_ZH}|'
     r'\b(?:direct\w*|measurement)\b[^,.!?;]{0,48}\b(?:and|or)\b[^,.!?;]{0,25}\b(?:context|background)\b|'
     r'\b(?:context|background)\b[^,.!?;]{0,35}\b(?:and|or)\b[^,.!?;]{0,35}\bdirect(?:ly)?\b|'
     r'\bnot\s+(?:only|just)\b[^.!?;]{0,40}\bdirect\w*\b[^.!?;]{0,30}\balso\b[^.!?;]{0,30}\b(?:context|background)\b', re.I,
@@ -175,19 +178,25 @@ _INTERNAL_NEG_TERM = re.compile(r'(?:非|不|未)直接|\bnon-(?:direct|context)
 _DOUBLE_NEGATION_PHRASE = re.compile(
     r"(?:不要|别|不用|不必|无需|不能|不可|不得|非|不|"
     r"\b(?:do\s+not|don['’]t|cannot|can['’]t|never|not|without))\s*"
-    r"(?:把|将)?\s*(?:排除|剔除|忽略|省略|去掉|除去|\b(?:exclud\w*|omit\w*)\b)", re.I,
+    r"(?:把|将)?\s*(?:排除|剔除|忽略|省略|去掉|除去|"
+    r"\b(?:exclud\w*|omit\w*|leav(?:e|ing)\s+out|filter(?:ing)?\s+out|drop(?:ping)?|skip(?:ping)?)\b)", re.I,
 )
-_NEGATED_ONLY_CLAUSE = re.compile(r'(?:不要|并非|不是|不)\s*(?:只|仅)|\bnot\s+(?:only|just)\b', re.I)
+_NEGATED_ONLY_CLAUSE = re.compile(
+    r"(?:不要|并非|不是|不)\s*(?:只|仅|限(?:于|定为))|\bnot\s+(?:only|just)\b|"
+    r"\b(?:(?:do\s+not|don['’]t|never)\s+(?:limit|restrict)(?:\s+(?:the\s+|this\s+|these\s+|our\s+|my\s+)?\w+){0,3}\s+to|"
+    r"(?:not|never)\s+(?:limited|restricted)\s+to)\s+(?:direct|context|background)[-\s]+only\b",
+    re.I,
+)
 _POSTPOSED_EXCLUDE_ZH_TAIL = re.compile(
     r'^[^,，;.!?。；！？\n]{0,12}?' + POSTPOSED_EXCLUDE_ZH.pattern[1:],
 )
 _POSTPOSED_EXCLUDE_EN_TAIL = re.compile(
     r'^[^,，;.!?。；！？\n]{0,40}\b(?:is|are|were|should\s+be|must\s+be|be)\s+'
-    r'(?:excluded|omitted|dropped|left\s+out)\b', re.I,
+    r'(?:excluded|omitted|dropped|left\s+out|filtered\s+out|skipped)\b', re.I,
 )
 _POSTPOSED_DOUBLE_NEG = re.compile(
     r'^[^,，;.!?。；！？\n]{0,40}\b(?:is|are|were|should\s+be|must\s+be|be)\s+'
-    r'(?:not|never)\s+(?:excluded|omitted|dropped|left\s+out)\b', re.I,
+    r'(?:not|never)\s+(?:excluded|omitted|dropped|left\s+out|filtered\s+out|skipped)\b', re.I,
 )
 _NO_SCOPE_NEG = (
     r'\bno\b(?=\s*(?:$|'
@@ -195,18 +204,36 @@ _NO_SCOPE_NEG = (
     r'other|such|further|more|associated|linked|related)\b|'
     r'(?:records?|measurements?|experiments?|associations?|links?|matches?|rows?|ones?)\b)))'
 )
+_QUOTE_DROP_SKIP = (
+    r'\b(?:drop(?:s|ped|ping)?|skip(?:s|ped|ping)?)'
+    r'(?=\s+(?:(?:all|the|any|those|such|only)\s+)*'
+    r'(?:(?:non-)?(?:direct\w*|indirect\w*|context\w*|background\w*|genetic|biological)\b(?!(?:\s+\w+)?\s+(?:page|tab|view|pane)\b)|'
+    r'(?:experiments?|assays?|stud(?:y|ies)|associations?|links?|relationships?|records?|measurements?)\b(?!\s+(?:page|tab|view|pane)\b)))'
+)
+_LOCAL_DROP_SKIP = (
+    r'\b(?:drop(?:s|ped|ping)?|skip(?:s|ped|ping)?)(?:\s+(?:all|the|any|those|such|only))*'
+    r'(?:\s+(?:experiments?|assays?|stud(?:y|ies)|records?|measurements?|rows?)(?!\s+(?:page|tab|view|pane)\b)'
+    r'\s+(?:(?:with|having)\s+(?:(?:a|the)\s+)?|(?:made|recorded|taken|associated|related|linked|that|which)\s+)?)?\s*$'
+)
 _SCOPE_NEGATION_TOKEN = re.compile(
     r'排除|剔除|不要|不包括|不包含|不能|不可|不得|非|不是|不算|不含|不计入|除去|没有|未曾|'
-    r'(?:不|未)\s*(?=直接|实测|经|通过|背景|间接)|'
-    r"\b(?:exclud\w*|omit\w*|except|without|not|never|cannot|can['’]t|"
-    rf"(?:don|doesn|didn|isn|aren|wasn|weren|won)['’]t)\b|{_NO_SCOPE_NEG}|\bnon-",
+    r'(?:不|未)\s*(?=直接|实测|经|通过|背景|上下文|间接)|'
+    r"\b(?:exclud\w*|omit\w*|leav(?:e[sd]?|ing)\s+out|left\s+out|filter(?:s|ed|ing)?\s+out|"
+    r"except|without|not|never|cannot|can['’]t|"
+    rf"(?:don|doesn|didn|isn|aren|wasn|weren|won)['’]t)\b|{_QUOTE_DROP_SKIP}|{_NO_SCOPE_NEG}|\bnon-",
     re.I,
 )
 _DIRECT_PREFIX_NEG = re.compile(r'(?:\bnon-|(?:非|不|未)\s*)$', re.I)
 _LOCAL_SCOPE_NEGATION = re.compile(
     r'排除|剔除|不要|不包括|不包含|不能|不可|不得|不是|不算|不含|不计入|除去|没有|未曾|'
-    r"\b(?:exclud(?:e|es|ing)|omit(?:ting)?|except|without|not|never|cannot|can['’]t|"
-    rf"(?:don|doesn|didn|isn|aren|wasn|weren|won)['’]t)\b|{_NO_SCOPE_NEG}", re.I,
+    r"\b(?:exclud(?:e|es|ing)|omit(?:ting)?|leav(?:e[sd]?|ing)\s+out|left\s+out|filter(?:s|ed|ing)?\s+out|"
+    r"except|without|not|never|cannot|can['’]t|"
+    rf"(?:don|doesn|didn|isn|aren|wasn|weren|won)['’]t)\b|{_LOCAL_DROP_SKIP}|{_NO_SCOPE_NEG}", re.I,
+)
+_ONLY_COMPOUND = re.compile(r'[-\s]only\b', re.I)
+_ADDITIVE_INCLUDE = re.compile(
+    r'(?:^|\b)(?:include|including|add|adding|count|counting|also)\b|\btoo\b|\bas\s+well\b|也|以及|都算|计入',
+    re.I,
 )
 _SCOPE_CLAUSE_END = re.compile(r'[，,。；;！？!?\n]|\.(?=\s|$)')
 _REQUEST_VERBS = frozenset({
@@ -238,7 +265,7 @@ _V2_LABEL_PHRASE = (
     r'(?:[-\s]+(?:only|associations?|links?|relations?|records?|measurements?))?'
 )
 _V2_BARE_LABELS = re.compile(
-    r'(?:表头|列名)\s*(?:写(?:成|为)?|设(?:成|为)?|用|叫|为|是|标注|标明|标清|[:：])\s*(?:直接|背景|间接)(?:关联|联系|测量|记录)?|'
+    r'(?:表头|列名)\s*(?:写(?:成|为)?|设(?:成|为)?|用|叫|为|是|标注|标明|标清|[:：])\s*(?:直接|背景|上下文|间接)(?:关联|联系|测量|记录)?|'
     rf'\b(?:{_V2_LABEL_PHRASE}\s+as\s+(?:(?:a|the)\s+)?(?:caption|column(?:\s+(?:heading|name|label))?|(?:table\s+)?(?:header|heading|title))|'
     rf'(?:label|mark|name|title)\s+(?:the\s+)?(?:(?:column|table)\s+)?(?:column|header|heading|label|title)\s+(?:as\s+)?{_V2_LABEL_PHRASE}|'
     rf'(?:column|header|heading|field)\s+(?:named|called|labeled|labelled|titled)\s+{_V2_LABEL_PHRASE})\b',
@@ -250,11 +277,12 @@ _OMITTED_COLUMN = re.compile(
     r'(?:(?:genetic|biological)\s+)?(?:background|context|direct|relationship)'
     r'(?:\s+(?:associations?|links?|records?|measurements?|type|info|information|status|kind))?\s+(?:column|label|header|heading|field)s?\b|'
     r'(?:排除|删除|去掉|去除|省略|忽略|不(?:要|用|必)?(?:显示|展示|列出|包含)?)(?:显示)?'
-    r'(?:遗传|生物)?(?:背景|直接|关联)(?:类别|类型|信息|关系)?(?:这(?:一)?列|列名|表头|列|栏|字段)', re.I,
+    r'(?:遗传|生物)?(?:背景|上下文|直接|关联)(?:类别|类型|信息|关系)?(?:这(?:一)?列|列名|表头|列|栏|字段)', re.I,
 )
 _ONLY_SCOPE = re.compile(
-    r'(?:仅|只)(?:要|看|收|算|查|列出?|保留)?\s*(?:直接|实测|(?:经|通过)?(?:遗传|生物)?背景)|'
-    r'\b(?:only|solely)\s+(?:(?:the|those)\s+)?(?:direct\w*|context\w*|background\w*|(?:via|through)\s+(?:the\s+)?(?:genetic\s+)?(?:context|background))\b',
+    rf'(?:仅|只)(?:要|看|收|算|查|列出?|保留)?\s*(?:直接|实测|(?:经(?:由|过)?|通过|由)?{_CONTEXT_ZH})|'
+    r'\b(?:only|solely)\s+(?:(?:the|those)\s+)?(?:direct\w*|context\w*|background\w*|(?:via|through)\s+(?:the\s+)?(?:genetic\s+)?(?:context|background))\b|'
+    r'\b(?:direct|context|background)[-\s]+only\b',
     re.I,
 )
 _ONLY_PREFIX = re.compile(
@@ -275,7 +303,7 @@ _CHOOSE_RELATED_CUE = re.compile(
 )
 _BOTH_WIDENING = re.compile(
     r'两类(?:关联|关系)?(?:都|均|全部|一起|全(?:要|看|列|查|收))|'
-    r'(?:直接|实测)和(?:遗传|生物)?背景(?:都|均|全部)|'
+    rf'(?:直接|实测)和{_CONTEXT_ZH}(?:都|均|全部)|'
     r'\bboth\s+(?:(?:relationship|association)\s+)?(?:kinds?|types?|scopes?)\b|'
     r'\b(?:include|show|use|restore|all)\s+both\b',
     re.I,
@@ -437,7 +465,7 @@ def _analyze_scope(scope_semantic: str) -> tuple[set[str], set[str], set[str], s
                     negated.add(kind)
                 else:
                     positive.add(kind)
-                    if _ONLY_PREFIX.search(local_before):
+                    if _ONLY_PREFIX.search(local_before) or (_ONLY_COMPOUND.search(match[0]) and not _ADDITIVE_INCLUDE.search(clause)):
                         exclusive.add(kind)
     return positive, negated, exclusive, inclusive, display
 
@@ -583,9 +611,9 @@ def check_scope_and_grain(proposal: V2Proposal, message: str, *,
             or (intent is not None and intent.tool == 'part_experiments')
         )
         if records and action.tool != 'measurements':
-            issues['tool'] = 'Return the requested individual measurements, not a deduplicated experiment list.'
+            issues['tool'] = 'Use action.tool="measurements" to return the requested individual measurements, not a deduplicated experiment list.'
         elif action.tool == 'measurements' and experiment_rows:
-            issues['tool'] = 'Use experiment rows. A measurement can describe the relationship instead of the requested output.'
+            issues['tool'] = 'Use action.tool="part_experiments" for experiment rows. A measurement can describe the relationship instead of the requested output.'
     if check_range and _ALL.search(semantic) and action.resultRange != 'all':
         issues['resultRange'] = 'The request asks for the complete set. Preserve coverage and continuation.'
     return issues

@@ -9,7 +9,7 @@ from assistant.application.qa.ActionGuard import (
     check_scope_and_grain, is_readonly_or_external, requests_complete,
 )
 from assistant.application.qa.AssociationIntent import association_intent, confirmed_association_intent
-from assistant.application.qa.ConditionFields import ambiguous_condition_value
+from assistant.application.qa.ConditionFields import ambiguous_condition_value, deferred_condition_field
 from assistant.application.qa.QueryIntent import (
     QUOTED_NAME, explicit_context_scope, has_named_target, literal_entity_name, numbered_mentions,
     pauses_lookup, requested_object_ids, strip_inline_examples, typed_reference, without_format_examples,
@@ -33,6 +33,7 @@ class PendingDirectoryState:
 
 
 _CATALOG_CONTROL_CHARS = re.compile(r'[,=<>@#\x00-\x1f\x7f-\x9f]')
+_INTERNAL_REASON_CODE = re.compile(r'^[A-Za-z0-9_.-]+$')
 _OUTPUT_INSTR = re.compile(r'请列|附来源|列成表|please\s+list', re.I)
 _PAGE_CUE = re.compile(r'第\s*[0-9一二三四五六七八九十]+\s*页|下一页|\b(?:page\s*[0-9]+|next\s+page)\b', re.I)
 
@@ -537,6 +538,13 @@ def check_dialogue(
             return ClarifyTask(message, 'target', kind)
 
         if slot in ('record', 'condition', 'unit'):
+            reason = (action.reason or '').strip()
+            if (slot == 'condition'
+                    and (not reason or _INTERNAL_REASON_CODE.fullmatch(reason))
+                    and reason not in ('conditions_limit', 'condition_field_ambiguous', 'invalid_search_name_symbols')):
+                field = deferred_condition_field(wording)
+                if field:
+                    return ClarifyTask(message, 'condition', condition_field=field)
             return DialogueReply(action, message)
 
         # Generic clarification (missingSlot is None and missingTarget is None).

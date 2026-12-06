@@ -37,7 +37,8 @@ _DIRECT = re.compile(
     r'(?!\s*(?:的\s*)?(?:名(?:称|字)?|编号|ID\b)))|'
     r'直接\s*涉及(?:到|了)?\s*(?=(?:的|(?:哪(?:些|个)|多少|什么)\s*(?:项|个)?)\s*实验|'
     r'(?:该|这(?:个|项)|那(?:个|项))?\s*元件(?!\s*(?:的\s*)?(?:名(?:称|字)?|编号|ID\b)))|'
-    r'直接\s*(?:测量\s*)?(?:关联|引用|使用|出现)|直接(?=的(?:[，。！？、,!?\s]|$))|\bdirect\s+ones?\b|'
+    r'直接\s*(?:测(?:量|到|得|试|定)(?:了|到|的|过)?|(?:测量\s*)?(?:关联|引用|使用|出现))|直接(?=的(?:[，。！？、,!?\s]|$))|\bdirect\s+ones?\b|'
+    r'\bdirect[-\s]+only(?:\s+(?:associat\w*|relat\w*|referenc\w*|link\w*|records?|measurements?|experiments?|assays?|stud(?:y|ies)|matches?|ones?))?\b|'
     r'\bdirect(?:ly)?[-\s]+(?:associat\w*|relat\w*|referenc\w*|used|link\w*|records?|measurements?)\b|'
     r'\b(?:referenced|used|linked|associated)\s+directly\b|'
     r'\brecords?\s+(?:(?:that|which)\s+)?directly\s+(?:cites?|lists?|names?|mentions?)\b|'
@@ -52,14 +53,14 @@ _THROUGH_CONTEXT = (
     r'(?:via|through)\s+(?:(?:a|the|its)\s+)?'
     r'(?:(?:(?:genetic|biological)\s+)?contexts?|(?:genetic|biological)\s+backgrounds?)'
 )
-_CONTEXT_TERM_ZH = r'(?:(?:经|通过)\s*)?(?:遗传|生物)?背景'
+_CONTEXT_TERM_ZH = r'(?:(?:经(?:由|过)?|通过|由)\s*)?(?:(?:表达框|质粒|载体)\s*[/／、]\s*)?(?:(?:遗传|生物)?背景|(?:遗传|生物|基因)?上下文)'
 _CONTEXT_LOOKUP_ZH = (
-    r'(?:从\s*(?:遗传|生物)?背景\s*(?:能|可以)?(?:查|找)(?:得到|到|出)(?=的\s*关联\s*实验)|'
+    r'(?:从\s*(?:(?:遗传|生物)?背景|上下文)\s*(?:能|可以)?(?:查|找)(?:得到|到|出)(?=的\s*关联\s*实验)|'
     rf'以\s*{_CONTEXT_TERM_ZH}\s*关系\s*(?:查询|查找|检索))'
 )
 _CONTEXT = re.compile(
-    r'(?:(?:经(?:由|过)?|通过|由)\s*)?(?:遗传|生物)?背景\s*(?:这(?:一)?[种类]\s*)?(?:关联|联系)|'
-    r'(?:背景|间接)(?=的(?:[，。！？、,!?\s]|$))|\b(?:contextual|indirect)\s+ones?\b|'
+    rf'{_CONTEXT_TERM_ZH}\s*(?:这(?:一)?[种类]\s*)?(?:关联|联系|关系|匹配)|'
+    r'(?:背景|上下文|间接)(?=的(?:[，。！？、,!?\s]|$))|\b(?:contextual|indirect)\s+ones?\b|'
     rf'{_CONTEXT_LOOKUP_ZH}|'
     rf'\b{_THROUGH_CONTEXT}\b|'
     r'\b(?:context[-\s]+(?:records?|associat\w*|relat\w*|measurements?)|'
@@ -114,7 +115,7 @@ _DIRECT_DISPLAY = re.compile(
     r'(?=\s+(?:(?:all|the)\s+)*(?:experiments?|IDs?|sources?|results?|them)\b)', re.I,
 )
 _SCOPE_TERMS = re.compile(
-    r'直接|间接|背景|本身|自身|\b(?:direct(?:ly)?|indirect(?:ly)?|contextual(?:ly)?|'
+    r'直接|间接|背景|上下文|本身|自身|\b(?:direct(?:ly)?|indirect(?:ly)?|contextual(?:ly)?|'
     r'(?:genetic|biological)[-\s]+(?:contexts?|backgrounds?)|(?:their|its)\s+own\s+(?:components?|records?))\b', re.I,
 )
 SCOPE_PATH = re.compile(r'action\.relationshipKinds(?:\[[0-9]+\])?')
@@ -175,7 +176,7 @@ _EXPERIMENT_LIST_OUTPUT = re.compile(
     r'(?:(?:experiments?|assays?|stud(?:y|ies))\b|(?:experiment|assay)\s+(?:IDs?|identifiers?|names?|titles?)\b)', re.I,
 )
 _RECORD_IN_EXPERIMENT_SET = re.compile(
-    r'(?:仅|只)(?:经|由|通过)?(?:遗传|生物)?背景关联(?:的)?实验'
+    r'(?:仅|只)(?:经|由|通过)?(?:(?:遗传|生物)?背景|上下文)关联(?:的)?实验'
     r'(?:里(?:面)?|中)?(?:的)?\s*(?:全部|所有)?(?:测量|记录)|'
     r'\b(?:records?|measurements?)\s+(?:from|in)\s+(?:the\s+)?'
     r'(?:context[- ]only experiments|experiments\s+(?:only\s+)?(?:associated\s+)?'
@@ -226,17 +227,31 @@ _EXCLUDE = re.compile(
     r'(?:不要|排除|剔除|不包括|不看|(?<!有)没有|未曾|未)\s*(?:看|列出|查找|查询|'
     r'(?:(?:该|这(?:个)?|那(?:个)?)?元件\s*#?\s*[0-9０-９]*\s*的))?\s*$|'
     r'(?:不|勿|非)\s*$|'
-    r'\b(?:exclude|excluding|omit|omitting|except)\s+(?:(?:all|the|any)\s+)?'
+    r'\b(?:exclude|excluding|omit|omitting|except|leave\s+out|leaving\s+out|filter\s+out|filtering\s+out|drop|dropping|skip|skipping)\s+(?:(?:all|the|any)\s+)?'
     r'(?:experiments?|measurements?|records?|rows?)'
     r'(?:[，,][^,，.!?。；！？\n]{1,25}[，,])?\s+'
     r'(?:(?:with|having)\s+(?:(?:a|the)\s+)?|(?:made|recorded|taken|associated|related|linked|that|which)\s+)$|'
-    r"\b(?:exclude|excluding|omit|omitting|except|without|not|(?:don|doesn|didn)['’]t)\s*$|\bnon-$", re.I,
+    r'\b(?:exclude|excluding|omit|omitting|except|without|leave\s+out|leaving\s+out|filter\s+out|filtering\s+out|drop|dropping|skip|skipping)(?:\s+(?:all|the|any|those|such))*\s*$|'
+    r"\b(?:not|(?:don|doesn|didn)['’]t)\s*$|\bnon-$", re.I,
 )
+_ONLY_COMPOUND = re.compile(r'[-\s]only\b', re.I)
+_NEGATED_ONLY_PREFIX = re.compile(
+    r"(?:不要|并非|不是|不)\s*(?:只|仅|限(?:于|定为))\s*$|"
+    r"\b(?:(?:do\s+not|don['’]t|never)\s+(?:limit|restrict)(?:\s+(?:the\s+|this\s+|these\s+|our\s+|my\s+)?\w+){0,3}\s+to|"
+    r"(?:not|never)\s+(?:limited|restricted)\s+to)\s*$",
+    re.I,
+)
+_ADDITIVE_INCLUDE = re.compile(
+    r'(?:^|\b)(?:include|including|add|adding|count|counting|also)\b|\btoo\b|\bas\s+well\b|也|以及|都算|计入',
+    re.I,
+)
+_LOCAL_CLAUSE_SEP = re.compile(r'[，,。；;！？!?\n]|\.(?=\s|$)')
 DOUBLE_NEGATION_PREFIX = re.compile(
     r"(?:不要|别|不用|不必|无需|不能|不可|不得|非|不|"
     r"\b(?:do\s+not|don['’]t|cannot|can['’]t|never|not|without))\s*(?:把|将)?\s*$", re.I,
 )
-POSTPOSED_EXCLUDE_ZH = re.compile(r'^(?:的\s*)?(?:排除(?:掉)?|剔除(?:掉)?|不要|不算|不计入|除去)')
+POSTPOSED_EXCLUDE_ZH = re.compile(r'^(?:的\s*)?(?:(?:先|都|均|全|全部|一律|统一|暂且|暂时)\s*)?(?:排除(?:掉)?|剔除(?:掉)?|不要|不算|不计入|除去)')
+_POSTPOSED_EXCLUDE_ZH_TAIL = re.compile(r'^[^,，;.!?。；！？\n]{0,12}?' + POSTPOSED_EXCLUDE_ZH.pattern[1:])
 _DISAVOWED_LOOKUP = re.compile(r'(?:不(?:是|用|需要)查|无需查|不查)[^。？！；\r\n]*')
 _SENTENCE = re.compile(r'[^。？！?!；;\r\n]+')
 _KINDS = ('direct-records', 'context-records')
@@ -329,18 +344,31 @@ def association_intent(message: str, *, assumed_part: bool = False) -> Associati
         for match in occurrences:
             prefix = question[:match.start()]
             exclude = _EXCLUDE.search(prefix)
-            if exclude:
-                if not DOUBLE_NEGATION_PREFIX.search(prefix[:exclude.start()]):
+            is_only_compound = bool(_ONLY_COMPOUND.search(match[0]))
+            negated_only_compound = is_only_compound and bool(_NEGATED_ONLY_PREFIX.search(prefix))
+            if negated_only_compound:
+                positive.update(_KINDS)
+            elif exclude:
+                if DOUBLE_NEGATION_PREFIX.search(prefix[:exclude.start()]):
+                    positive.add(kind)
+                else:
                     excluded.add(kind)
-            elif POSTPOSED_EXCLUDE_ZH.match(question[match.end():]):
-                if not DOUBLE_NEGATION_PREFIX.search(prefix):
+            elif _POSTPOSED_EXCLUDE_ZH_TAIL.match(question[match.end():]):
+                if DOUBLE_NEGATION_PREFIX.search(prefix):
+                    positive.add(kind)
+                else:
                     excluded.add(kind)
             else:
                 only = _ONLY.search(prefix)
                 if only and _EXCLUDE.search(prefix, 0, only.start()):
                     continue
                 positive.add(kind)
-                if only:
+                clause_start = 0
+                for sep in _LOCAL_CLAUSE_SEP.finditer(prefix):
+                    clause_start = sep.end()
+                tail_sep = _LOCAL_CLAUSE_SEP.search(question, match.end())
+                local_clause = question[clause_start:tail_sep.start() if tail_sep else len(question)]
+                if only or (is_only_compound and not _ADDITIVE_INCLUDE.search(local_clause)):
                     exclusive[kind] = match.start()
     # A later explicit restriction may refine a list that started with both routes.
     narrows_union = (len(exclusive) == 1 and positive == exclusive.keys() and bool(included)

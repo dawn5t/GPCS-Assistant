@@ -57,9 +57,11 @@ _ONLY_PROJECTION = re.compile(
     re.I,
 )
 _COLUMN_LIMIT = re.compile(
-    r'(?:(?:只|仅)(?:列出?|给出?|给我|显示|返回|展示|输出|需要|要)|限(?:于|定为))|'
+    r'(?:(?:只|仅)(?:列出?|给出?|给我|显示|返回|展示|输出|需要|要|保留)|限(?:于|定为))|'
     r'\b(?:(?:only|just|solely)\s+(?:show|list|give|return|report|display|include|output|keep)|'
     r'(?:show|list|give|return|report|display|include|output|keep)\s+(?:me\s+)?(?:only|just|solely)|'
+    r'(?:only|just|solely)\s+(?:the\s+)?(?:(?:original|saved|stored)\s+)?(?:values?|readings?|units?|measurement\s+names?)|'
+    r'(?:values?|readings?|units?)\s+only|'
     r'limit(?:ed)?\s+(?:the\s+)?(?:output|columns?|fields?|table)\s+to)\b',
     re.I,
 )
@@ -95,6 +97,7 @@ _MATCHED_EXPERIMENT_ROWS = re.compile(
 )
 _GROUPED_SOURCE_SUFFIX = re.compile(r'\s*(?:[、，,]|和|及|以及|与)\s*(?:来源(?:链接)?|出处|链接)')
 _WRITTEN_COLUMN_SUFFIX = re.compile(r'\s*写在\s*(?:表头|列名)')
+_EXPLICIT_COLUMN_SPEC = re.compile(r'(?:表格|表头|列名|列标题|字段|(?:一|该|这|单|保留|显示|展示)列|\b(?:columns?|fields?)\b)', re.I)
 
 
 def matched_experiment_rows(wording: str) -> bool:
@@ -262,6 +265,9 @@ def record_projection(plan: QueryPlan, wording: str, *, previous: Presentation |
                         if indexed and int(indexed[1]) >= insert_at:
                             item.path = f'presentation.columns[{int(indexed[1]) + shift}]'
     columns = list(dict.fromkeys(proposed))
+    if (previous is None and plan.presentation.format == 'default' and columns == ['value']
+            and not restricted_columns and not _EXPLICIT_COLUMN_SPEC.search(request)):
+        columns = []
     if previous is None:
         plan.presentation.columns = columns
     else:

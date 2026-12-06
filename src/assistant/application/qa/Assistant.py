@@ -2,6 +2,7 @@
 import asyncio
 from collections.abc import Sequence
 from dataclasses import replace
+import re
 
 from assistant.application.conversation.Conversation import AssociationTurn, PendingClarification, QueryState
 from assistant.application.conversation.Reply import ReplyOptions, reply_options
@@ -46,6 +47,7 @@ DIALOGUE = {
     '谢谢': 'thanks', '谢谢你': 'thanks', 'thanks': 'thanks', 'thank you': 'thanks',
     '你是谁': 'help', '你能做什么': 'help', 'what can you do': 'help',
 }
+_INTERNAL_REASON_CODE = re.compile(r'^[A-Za-z0-9_.-]+$')
 
 
 def _target_prompt(kind: TargetKind) -> str:
@@ -209,16 +211,21 @@ def _handle_dialogue_action(
                 result['summary'] = error_text(options.language, 'invalid_search_name_symbols')
                 return
             else:
-                prompt = None if action.reason else ('condition_unit' if missing == 'unit' else 'condition_required')
+                reason = (action.reason or '').strip()
+                is_internal = not reason or bool(_INTERNAL_REASON_CODE.fullmatch(reason))
+                prompt = ('condition_unit' if missing == 'unit' else 'condition_required') if is_internal else None
         else:
             prompt = _missing_target_prompt(question, page, session, action.missingTarget)
             association = association_intent(question)
             if not prompt and association:
                 prompt = association.clarification
+        reason = (action.reason or '').strip()
+        if not prompt and (not reason or _INTERNAL_REASON_CODE.fullmatch(reason)):
+            prompt = 'missing_record_in_new_experiment' if missing == 'record' else 'target'
         if prompt:
             result['summary'] = text(options.language, prompt)
-        elif action.reason:
-            result['summary'] = literal(action.reason[:max_reply_chars])
+        elif reason:
+            result['summary'] = literal(reason[:max_reply_chars])
         return
     reason = action.reason if action.reason in ('greeting', 'thanks', 'help', 'query_paused') else 'help'
     result.update(status='answer', summary=text(options.language, reason))

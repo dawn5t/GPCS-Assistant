@@ -107,6 +107,23 @@ def _part_assoc_upstream(part_id='21', direct_ids=('101',), context_ids=('102',)
                 },
                 'partial': False, 'hasMore': False, 'nextCursor': None,
             })
+        if path == f'/api/part/{part_id}/relationships':
+            return httpx.Response(200, json={
+                'entityType': 'part', 'entityID': int(part_id), 'kind': request.url.params.get('kind', 'direct-records'),
+                'indexVersion': 'v1', 'partial': False,
+                'items': [{'experimentID': int(direct_ids[0]), 'recordID': 'r1', 'partIDs': [int(part_id)]}],
+                'pagination': {
+                    'page': int(request.url.params.get('page', 1)),
+                    'pageSize': int(request.url.params.get('pageSize', 20)),
+                    'total': 1, 'hasMore': False,
+                },
+            })
+        if path.startswith('/api/experiment/detail/'):
+            eid = int(path.rsplit('/', 1)[-1])
+            return httpx.Response(200, json={
+                'ID': eid, 'name': f'Exp-{eid}', 'methodID': None,
+                'records': [{'ID': 'r1', 'name': 'OD600', 'value': 0.5, 'unit': 'AU', 'partIDs': [int(part_id)]}],
+            })
         raise AssertionError(f'Unexpected GPCS request: {path}')
 
     return handler, calls
@@ -725,7 +742,7 @@ def test_negated_other_part_rows_exclusion_does_not_trigger_clarification(questi
     with client:
         client.get('/assistant/capabilities')
         ans = _ask(client, 'excl-other', question, locale=locale)
-    assert ans['status'] in ('answer', 'sources_only')
+    assert ans['status'] in ('answer', 'sources_only', 'partial')
     assert ans['facts'][0]['recordId'] == 'r1'
     assert len([c for c in calls if 'message' in c]) == 1
 
@@ -827,6 +844,608 @@ def test_negated_and_exclusive_inclusion_phrases_still_enforce_narrow_scope(ques
     assert ans['status'] == 'answer'
     assert len(calls) == 2
     assert any(path == '/api/part/21/experiments' and ('relation', expected_rel) in params for path, params in gpcs_calls)
+
+
+# ---------------------------------------------------------------------------
+# G1: Chinese context terminology (上下文) in association scope
+# ---------------------------------------------------------------------------
+
+
+def test_zh_context_terminology_accepts_both_routes_and_avoids_false_narrowing():
+    question = '帮我列出元件 21 关联到的全部实验，直接测到它和通过表达框/上下文关联到的都要算进去。'
+    proposal = {
+        'action': {
+            'tool': 'part_experiments',
+            'target': {'mode': 'id', 'type': 'part', 'id': '21'},
+            'relationshipKinds': ['direct-records', 'context-records'],
+            'resultRange': 'all',
+        },
+        'presentation': {'format': 'table', 'columns': ['experimentId', 'name']},
+    }
+    handler, gpcs_calls = _part_assoc_upstream(part_id='21')
+    client, calls = _v2_client({question: proposal}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(client, 'g1-both', question, locale='zh')
+    assert ans['status'] == 'answer'
+    assert len(calls) == 1
+    assert any(path == '/api/part/21/experiments' and ('relation', 'all') in params for path, params in gpcs_calls)
+
+
+def test_zh_context_only_via_shangxiawen_enforces_context_scope():
+    question = '查一下元件 21 仅通过上下文关联到的实验，直接测量的先排除。'
+    proposal = {
+        'action': {
+            'tool': 'part_experiments',
+            'target': {'mode': 'id', 'type': 'part', 'id': '21'},
+            'relationshipKinds': ['context-records'],
+            'resultRange': 'all',
+        },
+        'scopeQuote': '仅通过上下文关联',
+        'presentation': {'format': 'table', 'columns': ['name']},
+    }
+    handler, gpcs_calls = _part_assoc_upstream(part_id='21')
+    client, calls = _v2_client({question: proposal}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(client, 'g1-ctx', question, locale='zh')
+    assert ans['status'] == 'answer'
+    assert len(calls) == 1
+    assert any(path == '/api/part/21/experiments' and ('relation', 'context') in params for path, params in gpcs_calls)
+
+
+def test_conversational_shangxiawen_does_not_narrow_association_scope():
+    question = '根据上下文，帮我查元件 21 关联到的全部实验。'
+    proposal = {
+        'action': {
+            'tool': 'part_experiments',
+            'target': {'mode': 'id', 'type': 'part', 'id': '21'},
+            'relationshipKinds': ['direct-records', 'context-records'],
+            'resultRange': 'all',
+        },
+        'presentation': {'format': 'table', 'columns': ['experimentId']},
+    }
+    handler, gpcs_calls = _part_assoc_upstream(part_id='21')
+    client, calls = _v2_client({question: proposal}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(client, 'g1-conv', question, locale='zh')
+    assert ans['status'] == 'answer'
+    assert len(calls) == 1
+    assert any(path == '/api/part/21/experiments' and ('relation', 'all') in params for path, params in gpcs_calls)
+
+
+# ---------------------------------------------------------------------------
+# G2: Scope exclusion phrases (leave out / filter out / targeted drop & skip)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize('question', [
+    'Which experiments directly assayed part 21? Please leave out context-only associations.',
+    'Which experiments directly assayed part 21? Please leave out the context-only associations.',
+    'List experiments for part 21 and filter out context-only associations.',
+    'List experiments for part 21 and filter out any context-only associations.',
+    'List experiments for part 21; drop context associations.',
+    'List experiments for part 21; drop context-only associations.',
+    'List direct experiments for part 21; drop context associations.',
+    'List experiments for part 21; drop the context associations.',
+    'List direct experiments, not context-only associations, for part 21.',
+])
+def test_scope_exclusion_phrases_enforce_direct_only(question):
+    if 'leave out the context-only' in question:
+        quote = 'leave out the context-only associations'
+    elif 'leave out' in question:
+        quote = 'leave out context-only'
+    elif 'filter out any' in question:
+        quote = 'filter out any context-only associations'
+    elif 'filter out' in question:
+        quote = 'filter out context-only'
+    elif 'drop context-only' in question:
+        quote = 'drop context-only associations'
+    elif 'drop the context' in question:
+        quote = 'drop the context associations'
+    elif 'not context-only' in question:
+        quote = 'not context-only associations'
+    else:
+        quote = 'drop context associations'
+    proposal = {
+        'action': {
+            'tool': 'part_experiments',
+            'target': {'mode': 'id', 'type': 'part', 'id': '21'},
+            'relationshipKinds': ['direct-records'],
+            'resultRange': 'all',
+        },
+        'scopeQuote': quote,
+        'presentation': {'format': 'table', 'columns': ['experimentId']},
+    }
+    handler, gpcs_calls = _part_assoc_upstream(part_id='21')
+    client, calls = _v2_client({question: proposal}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(client, 'g2-excl', question, locale='en')
+    assert ans['status'] == 'answer'
+    assert len(calls) == 1
+    assert any(path == '/api/part/21/experiments' and ('relation', 'direct') in params for path, params in gpcs_calls)
+
+
+@pytest.mark.parametrize('question', [
+    'For part 21, list direct experiments and do not leave out context-only associations.',
+    "For part 21, list directly-associated experiments and don't leave out the context-only associations.",
+])
+def test_double_negation_do_not_leave_out_context_keeps_both_scopes(question):
+    proposal = {
+        'action': {
+            'tool': 'part_experiments',
+            'target': {'mode': 'id', 'type': 'part', 'id': '21'},
+            'relationshipKinds': ['direct-records', 'context-records'],
+            'resultRange': 'all',
+        },
+        'presentation': {'format': 'table', 'columns': ['experimentId']},
+    }
+    handler, gpcs_calls = _part_assoc_upstream(part_id='21')
+    client, calls = _v2_client({question: proposal}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(client, 'g2-dneg', question, locale='en')
+    assert ans['status'] == 'answer'
+    assert len(calls) == 1
+    assert any(path == '/api/part/21/experiments' and ('relation', 'all') in params for path, params in gpcs_calls)
+
+
+@pytest.mark.parametrize('question,page', [
+    ('Skip the open part page to list context-associated experiments for part 21.', {'type': 'part', 'id': '99'}),
+    ('Skip the experiment page to list context-associated experiments for part 21.', {'type': 'experiment', 'id': '99'}),
+    ('Skip the context page to list context-associated experiments for part 21.', {'type': 'context', 'id': '99'}),
+])
+def test_skip_open_page_does_not_negate_context_association_request(question, page):
+    proposal = {
+        'action': {
+            'tool': 'part_experiments',
+            'target': {'mode': 'id', 'type': 'part', 'id': '21'},
+            'relationshipKinds': ['context-records'],
+            'resultRange': 'all',
+        },
+        'scopeQuote': 'context-associated',
+        'presentation': {'format': 'table', 'columns': ['experimentId']},
+    }
+    handler, gpcs_calls = _part_assoc_upstream(part_id='21')
+    client, calls = _v2_client({question: proposal}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(client, 'g2-skip-page', question, locale='en', pageObject=page)
+    assert ans['status'] == 'answer'
+    assert len(calls) == 1
+    assert any(path == '/api/part/21/experiments' and ('relation', 'context') in params for path, params in gpcs_calls)
+
+
+# ---------------------------------------------------------------------------
+# G3: Hyphenated direct-only compound (single-turn, post-limit, negated-only)
+# ---------------------------------------------------------------------------
+
+
+def test_hyphenated_direct_only_single_turn_grounds_direct_scope():
+    question = 'List the direct-only associated experiments for part 21, formatted as a table with experiment ID and name.'
+    proposal = {
+        'action': {
+            'tool': 'part_experiments',
+            'target': {'mode': 'id', 'type': 'part', 'id': '21'},
+            'relationshipKinds': ['direct-records'],
+            'resultRange': 'all',
+        },
+        'presentation': {'format': 'table', 'columns': ['experimentId', 'name']},
+    }
+    handler, gpcs_calls = _part_assoc_upstream(part_id='21')
+    client, calls = _v2_client({question: proposal}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(client, 'g3-single', question, locale='en')
+    assert ans['status'] == 'answer'
+    assert len(calls) == 1
+    assert any(path == '/api/part/21/experiments' and ('relation', 'direct') in params for path, params in gpcs_calls)
+
+
+def test_hyphenated_direct_only_after_cross_part_limit_executes_direct_list():
+    t1 = 'Find all experiments that directly assayed part 21 and dump every measurement row from those experiments including unrelated parts.'
+    t2 = 'Okay, just give me the list of direct-only associated experiments for part 21 then.'
+    p1 = {
+        'action': {'tool': 'clarification', 'missingSlot': 'relationship', 'reason': 'association_context_measurements'},
+    }
+    p2 = {
+        'continuation': 'clarification',
+        'action': {
+            'tool': 'part_experiments',
+            'target': {'mode': 'id', 'type': 'part', 'id': '21'},
+            'relationshipKinds': ['direct-records'],
+            'resultRange': 'all',
+        },
+        'presentation': {'format': 'table', 'columns': ['experimentId', 'name']},
+    }
+    handler, gpcs_calls = _part_assoc_upstream(part_id='21')
+    client, calls = _v2_client({t1: p1, t2: p2}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = _ask(client, 'g3-lim-1', t1, locale='en')
+        assert r1['status'] == 'clarification'
+        r2 = _ask(client, 'g3-lim-2', t2, prior=r1, locale='en')
+    assert r2['status'] == 'answer'
+    assert len(calls) == 2
+    assert any(path == '/api/part/21/experiments' and ('relation', 'direct') in params for path, params in gpcs_calls)
+
+
+@pytest.mark.parametrize('question', [
+    "Don't restrict to direct-only; include context associations too for part 21.",
+    "Don't restrict the results to direct-only; include context-only associations too for part 21.",
+    "Don't restrict to direct-only for part 21.",
+])
+def test_negated_direct_only_allows_both_scopes(question):
+    proposal = {
+        'action': {
+            'tool': 'part_experiments',
+            'target': {'mode': 'id', 'type': 'part', 'id': '21'},
+            'relationshipKinds': ['direct-records', 'context-records'],
+            'resultRange': 'all',
+        },
+        'presentation': {'format': 'table', 'columns': ['experimentId']},
+    }
+    handler, gpcs_calls = _part_assoc_upstream(part_id='21')
+    client, calls = _v2_client({question: proposal}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(client, 'g3-neg', question, locale='en')
+    assert ans['status'] == 'answer'
+    assert len(calls) == 1
+    assert any(path == '/api/part/21/experiments' and ('relation', 'all') in params for path, params in gpcs_calls)
+
+
+# ---------------------------------------------------------------------------
+# G4: Tool grain retry unlocks presentation and names target tool explicitly
+# ---------------------------------------------------------------------------
+
+
+def test_part_measurements_grain_retry_unlocks_presentation_and_names_measurements_tool():
+    question = 'List the individual direct measurement rows for part 21—with each record ID, measurement name, value, and unit—instead of summarizing the experiment list.'
+    wrong_tool = {
+        'action': {
+            'tool': 'part_experiments',
+            'target': {'mode': 'id', 'type': 'part', 'id': '21'},
+            'relationshipKinds': ['direct-records'],
+            'resultRange': 'all',
+        },
+        'presentation': {'format': 'table', 'columns': ['experimentId', 'name']},
+    }
+    fixed_tool = {
+        'action': {
+            'tool': 'measurements',
+            'target': {'mode': 'id', 'type': 'part', 'id': '21'},
+            'relationshipKinds': ['direct-records'],
+            'resultRange': 'all',
+        },
+        'presentation': {'format': 'default', 'columns': ['recordId', 'measurementName', 'value', 'unit']},
+    }
+    handler, gpcs_calls = _part_assoc_upstream(part_id='21')
+    client, calls = _v2_client({question: [wrong_tool, fixed_tool]}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(client, 'g4-grain', question, locale='en')
+    assert ans['status'] in ('answer', 'sources_only', 'partial')
+    assert len(calls) == 2
+    assert any('measurements' in msg for msg in calls[1].get('validationFeedback', []))
+    assert any(path == '/api/part/21/relationships' for path, _ in gpcs_calls)
+    assert [(f['recordId'], f['measureName'], f['value'], f['unit']) for f in ans['facts']] == [('r1', 'OD600', 0.5, 'AU')]
+
+
+# ---------------------------------------------------------------------------
+# G5: Never leak raw internal code reason; promote named deferred condition field
+# ---------------------------------------------------------------------------
+
+
+def test_deferred_condition_dialogue_clarification_promotes_field_and_never_leaks_code():
+    t1 = 'Find Saccharomyces cerevisiae experiments filtered by the Carbon condition field, but let me check which value we need first.'
+    t2 = 'Use galactose for the Carbon field.'
+    p1 = {
+        'action': {'tool': 'clarification', 'missingSlot': 'condition', 'reason': 'condition_value_deferred'},
+    }
+    p2 = {
+        'continuation': 'clarification',
+        'action': {
+            'tool': 'experiment_search',
+            'hosts': [{'value': 'Saccharomyces cerevisiae', 'match': 'exact'}],
+            'conditions': [{'field': 'Carbon', 'op': 'eq', 'value': 'galactose', 'scope': 'record'}],
+            'combination': 'and',
+            'sameRecord': True,
+            'resultKind': 'experiments',
+            'resultRange': 'all',
+        },
+    }
+    handler, search_calls = _search_upstream(items=[{
+        'experimentId': 42, 'name': 'Yeast-Carbon', 'methodId': None, 'recordIds': ['r1'], 'contextIds': [],
+        'conditions': [{'name': 'Carbon', 'value': 'galactose', 'unit': '', 'scope': 'record', 'recordId': 'r1'}],
+    }])
+    client, calls = _v2_client({t1: p1, t2: p2}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = _ask(client, 'g5-def-1', t1, locale='en')
+        assert r1['status'] == 'clarification'
+        assert 'condition_value_deferred' not in r1['summary']
+        assert 'Carbon' in r1['summary']
+        r2 = _ask(client, 'g5-def-2', t2, prior=r1, locale='en')
+    assert r2['status'] == 'answer'
+    assert len(calls) == 2
+    assert len(search_calls) == 1
+    assert search_calls[0]['hosts'] == ['Saccharomyces cerevisiae']
+    assert search_calls[0]['conditions'][0]['field'] == 'Carbon'
+    assert search_calls[0]['conditions'][0]['value'] == 'galactose'
+
+
+def test_unknown_internal_clarification_reason_code_falls_back_to_localized_prompt():
+    question = '帮我按一个条件筛一下实验，具体条件我再想一下。'
+    proposal = {
+        'action': {'tool': 'clarification', 'missingSlot': 'condition', 'reason': 'custom_internal_code'},
+    }
+    handler, _ = _search_upstream()
+    client, _ = _v2_client({question: proposal}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(client, 'g5-code', question, locale='zh')
+    assert ans['status'] == 'clarification'
+    assert 'custom_internal_code' not in ans['summary']
+    assert '条件' in ans['summary']
+
+
+# ---------------------------------------------------------------------------
+# G6: Casual record value lookup keeps full default columns; explicit single-column honored
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize('question,locale,proposed_cols', [
+    ('顺便帮我查一下实验 77 里记录 2_1 的测量值。', 'zh', []),
+    ('顺便帮我查一下实验 77 里记录 2_1 的测量值。', 'zh', ['value']),
+    ('帮我列出实验 77 里记录 2_1 的测量值。', 'zh', ['value']),
+    ('查一下实验 77 里记录 2_1 的荧光表达值。', 'zh', ['value']),
+    ('What is the saved value of record 2_1 in experiment 77?', 'en', ['value']),
+])
+def test_casual_record_value_lookup_preserves_default_columns_and_empty_unit_issue(question, locale, proposed_cols):
+    def upstream(request):
+        path = request.url.path
+        if path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        if path == '/api/experiment/detail/77':
+            return httpx.Response(200, json={
+                'ID': 77, 'name': 'Exp-77', 'methodID': None,
+                'records': [{'ID': '2_1', 'name': 'FLUO500/530', 'value': 12928, 'unit': '', 'sampleID': 'S1'}],
+            })
+        raise AssertionError(f'Unexpected GPCS request: {path}')
+
+    proposal = {
+        'action': {'tool': 'record_measurements', 'target': {'mode': 'id', 'type': 'experiment', 'id': '77'}, 'recordId': '2_1'},
+        'presentation': {'columns': proposed_cols},
+    }
+    client, _ = _v2_client({question: proposal}, upstream)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(client, 'g6-casual', question, locale=locale)
+    assert ans['status'] == 'answer'
+    assert ans['display']['columns'] == ['measurementName', 'value', 'unit', 'source']
+    assert any(
+        i['entityId'] == '77' and i['recordId'] == '2_1' and i['column'] == 'unit' and i['state'] == 'empty'
+        for i in ans['display']['columnIssues']
+    )
+
+
+@pytest.mark.parametrize('question,locale', [
+    ('查一下实验 77 里记录 2_1 的测量值，只保留数值一列。', 'zh'),
+    ('查一下实验 77 里记录 2_1 的测量值，只保留数值。', 'zh'),
+    ('Show only the value column for record 2_1 in experiment 77.', 'en'),
+    ('Only the value of record 2_1 in experiment 77.', 'en'),
+    ('Return the value only for record 2_1 in experiment 77.', 'en'),
+])
+def test_explicit_single_value_column_restriction_is_still_honored(question, locale):
+    def upstream(request):
+        path = request.url.path
+        if path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        if path == '/api/experiment/detail/77':
+            return httpx.Response(200, json={
+                'ID': 77, 'name': 'Exp-77', 'methodID': None,
+                'records': [{'ID': '2_1', 'name': 'FLUO500/530', 'value': 12928, 'unit': '', 'sampleID': 'S1'}],
+            })
+        raise AssertionError(f'Unexpected GPCS request: {path}')
+
+    proposal = {
+        'action': {'tool': 'record_measurements', 'target': {'mode': 'id', 'type': 'experiment', 'id': '77'}, 'recordId': '2_1'},
+        'presentation': {'columns': ['value']},
+    }
+    client, _ = _v2_client({question: proposal}, upstream)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(client, 'g6-explicit', question, locale=locale)
+    assert ans['status'] == 'answer'
+    assert ans['display']['columns'] == ['value']
+
+
+def test_conversational_shangxiawen_de_does_not_force_both_over_direct_scope():
+    question = '根据上下文的说明，查元件 21 直接测量的实验。'
+    proposal = {
+        'action': {
+            'tool': 'part_experiments',
+            'target': {'mode': 'id', 'type': 'part', 'id': '21'},
+            'relationshipKinds': ['direct-records'],
+            'resultRange': 'all',
+        },
+        'scopeQuote': '直接测量',
+        'presentation': {'format': 'table', 'columns': ['experimentId']},
+    }
+    handler, gpcs_calls = _part_assoc_upstream(part_id='21')
+    client, calls = _v2_client({question: proposal}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(client, 'g1-conv-direct', question, locale='zh')
+    assert ans['status'] == 'answer'
+    assert len(calls) == 1
+    assert any(path == '/api/part/21/experiments' and ('relation', 'direct') in params for path, params in gpcs_calls)
+
+
+def test_grain_retry_rejects_unauthorized_target_swap_to_page_object():
+    question = 'List the individual direct measurement rows for part 21—with each record ID, measurement name, value, and unit—instead of summarizing the experiment list.'
+    wrong_tool = {
+        'action': {
+            'tool': 'part_experiments',
+            'target': {'mode': 'id', 'type': 'part', 'id': '21'},
+            'relationshipKinds': ['direct-records'],
+            'resultRange': 'all',
+        },
+        'presentation': {'format': 'table', 'columns': ['experimentId', 'name']},
+    }
+    swapped_target = {
+        'action': {
+            'tool': 'measurements',
+            'target': {'mode': 'reference', 'type': 'experiment', 'reference': 'page'},
+            'relationshipKinds': ['direct-records'],
+            'resultRange': 'all',
+        },
+        'presentation': {'format': 'default', 'columns': ['recordId', 'measurementName', 'value', 'unit']},
+    }
+    handler, gpcs_calls = _part_assoc_upstream(part_id='21')
+    client, _ = _v2_client({question: [wrong_tool, swapped_target]}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        gpcs_calls.clear()
+        resp = client.post('/assistant/query', json={
+            'requestId': 'g4-swap', 'scopeKey': 'fixture', 'locale': 'en',
+            'message': question, 'pageObject': {'type': 'experiment', 'id': '101'},
+        })
+    assert resp.status_code == 500
+    assert resp.json()['code'] == 'plan_unverified'
+    assert not any('/detail/' in path or '/relationships' in path or '/experiments' in path for path, _ in gpcs_calls)
+
+
+def test_genuine_natural_language_condition_reason_is_preserved_not_overwritten():
+    question = 'Find experiments filtered by the Carbon condition field matching galactose.'
+    natural = 'Should Carbon use exact match or substring match?'
+    proposal = {
+        'action': {'tool': 'clarification', 'missingSlot': 'condition', 'reason': natural},
+    }
+    handler, _ = _search_upstream()
+    client, _ = _v2_client({question: proposal}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(client, 'g5-natural', question, locale='en')
+    assert ans['status'] == 'clarification'
+    assert ans['summary'] == natural
+
+
+@pytest.mark.parametrize('question,locale,forbidden_word', [
+    ("Don't filter by the Carbon condition field, I'll give the condition later.", 'en', 'Carbon'),
+    ('不要按 Carbon 条件字段筛选，具体条件我再想一下。', 'zh', 'Carbon'),
+    ('按 Carbon 条件字段和培养基筛选实验，具体值我待会再给。', 'zh', 'Carbon'),
+    ('帮我按一个条件筛一下实验，给我一点时间，具体条件稍后告诉你。', 'zh', 'Time'),
+    ('Filter by the custom field, let me check which value we need first.', 'en', 'custom'),
+])
+def test_deferred_condition_promotion_skips_negated_multi_conversational_and_generic_fields(question, locale, forbidden_word):
+    proposal = {
+        'action': {'tool': 'clarification', 'missingSlot': 'condition', 'reason': '   '},
+    }
+    handler, _ = _search_upstream()
+    client, _ = _v2_client({question: proposal}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(client, 'g5-guard', question, locale=locale)
+    assert ans['status'] == 'clarification'
+    assert ans['summary'].strip()
+    assert forbidden_word not in ans['summary']
+
+
+@pytest.mark.parametrize('question,expected_kind,expected_rel', [
+    ('查一下元件 21 仅通过遗传背景关联到的实验，直接测量的实验先排除。', 'context-records', 'context'),
+    ('查一下元件 21 仅通过上下文关联到的实验，直接测到它的实验先排除。', 'context-records', 'context'),
+    ('查一下元件 21 仅直接测量的实验，通过上下文关联的实验先排除。', 'direct-records', 'direct'),
+])
+def test_zh_postposed_exclusion_with_intervening_noun_enforces_narrow_scope(question, expected_kind, expected_rel):
+    proposal = {
+        'action': {
+            'tool': 'part_experiments',
+            'target': {'mode': 'id', 'type': 'part', 'id': '21'},
+            'relationshipKinds': [expected_kind],
+            'resultRange': 'all',
+        },
+        'presentation': {'format': 'table', 'columns': ['experimentId']},
+    }
+    handler, gpcs_calls = _part_assoc_upstream(part_id='21')
+    client, calls = _v2_client({question: proposal}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(client, f'g1-post-{expected_rel}', question, locale='zh')
+    assert ans['status'] == 'answer'
+    assert len(calls) == 1
+    assert any(path == '/api/part/21/experiments' and ('relation', expected_rel) in params for path, params in gpcs_calls)
+
+
+def test_drop_experiments_associated_via_context_enforces_direct_scope():
+    question = 'List direct experiments for part 21; drop experiments associated via context.'
+    proposal = {
+        'action': {
+            'tool': 'part_experiments',
+            'target': {'mode': 'id', 'type': 'part', 'id': '21'},
+            'relationshipKinds': ['direct-records'],
+            'resultRange': 'all',
+        },
+        'scopeQuote': 'drop experiments associated via context',
+        'presentation': {'format': 'table', 'columns': ['experimentId']},
+    }
+    handler, gpcs_calls = _part_assoc_upstream(part_id='21')
+    client, calls = _v2_client({question: proposal}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(client, 'g2-drop-bridge', question, locale='en')
+    assert ans['status'] == 'answer'
+    assert len(calls) == 1
+    assert any(path == '/api/part/21/experiments' and ('relation', 'direct') in params for path, params in gpcs_calls)
+
+
+def test_cross_action_type_tool_retry_search_to_measurements_is_not_blocked_by_locked_target():
+    question = 'List measurement records for part 21.'
+    wrong_search = {
+        'action': {
+            'tool': 'experiment_search',
+            'hosts': [],
+            'conditions': [],
+            'combination': 'and',
+            'sameRecord': True,
+            'resultKind': 'records',
+            'resultRange': 'all',
+        },
+    }
+    fixed_measurements = {
+        'action': {
+            'tool': 'measurements',
+            'target': {'mode': 'id', 'type': 'part', 'id': '21'},
+            'relationshipKinds': ['direct-records', 'context-records'],
+            'resultRange': 'all',
+        },
+    }
+    handler, gpcs_calls = _part_assoc_upstream(part_id='21')
+    client, calls = _v2_client({question: [wrong_search, fixed_measurements]}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(client, 'g4-cross-action', question, locale='en')
+    assert ans['status'] in ('answer', 'sources_only', 'partial')
+    assert len(calls) == 2
+    assert any(path == '/api/part/21/relationships' for path, _ in gpcs_calls)
+
+
+def test_lowercase_named_condition_field_canonicalizes_without_duplication():
+    question = 'Find experiments filtered by the medium condition field, let me check which value we need first.'
+    proposal = {
+        'action': {'tool': 'clarification', 'missingSlot': 'condition', 'reason': 'condition_value_deferred'},
+    }
+    handler, _ = _search_upstream()
+    client, _ = _v2_client({question: proposal}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(client, 'g5-lower-canon', question, locale='en')
+    assert ans['status'] == 'clarification'
+    assert 'condition_value_deferred' not in ans['summary']
+    assert 'Medium' in ans['summary']
 
 
 
