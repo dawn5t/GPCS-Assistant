@@ -287,6 +287,29 @@ def _verify_target(
                 unlock=frozenset({'target'}),
             )
         if target.id not in ids:
+            all_mentions = numbered_mentions(wording, target_evidence=quotes)
+            other_entity_mentions = [
+                (r, m) for r, m in all_mentions
+                if r.type != target.type and not excluded_object_mentions([(r, m)])
+            ]
+            if (not ids and not other_entity_mentions and not has_named_target(wording)
+                    and previous is not None and previous['type'] == target.type
+                    and previous['id'] == target.id
+                    and not any(item.type == previous['type'] and item.id == previous['id']
+                                for item in excluded_object_mentions(mentions))):
+                ctx_scope = explicit_context_scope(wording)
+                ref = typed_reference(wording)
+                page_conflicts = bool(page and page['type'] == previous['type'] and page['id'] != previous['id'])
+                plain = QUOTED_NAME.sub(' ', wording)
+                if (ctx_scope == 'previous' and (ref is None or ref.type == target.type)) or (
+                    ctx_scope is None
+                    and not page_conflicts
+                    and (
+                        (ref is not None and ref.type == target.type and ref.reference != 'page')
+                        or (ref is None and bool(_BARE_PRONOUN.search(plain)))
+                    )
+                ):
+                    return Target(mode='reference', type=target.type, reference='previous'), previous, None
             return None, None, RetryFeedback(
                 {'target': 'Bind the explicit typed object ID from the request; ignore narrative mentions, examples, labels and excluded IDs.'},
                 unlock=frozenset({'target'}),
@@ -477,8 +500,13 @@ def check_object_new(
             )
         if assoc and assoc.tool in ('part_experiments', 'measurements'):
             return RetryFeedback(
-                {'tool': f'Use {assoc.tool} for part association queries rather than object_details.'},
-                unlock=frozenset({'tool', 'presentation'}),
+                {
+                    'tool': (
+                        f'Use {assoc.tool} for part association queries rather than object_details; '
+                        'omit fields and keep the literal part target (duplicate-name candidates are listed automatically).'
+                    ),
+                },
+                unlock=frozenset({'tool', 'fields', 'relationshipKinds', 'resultRange', 'presentation'}),
             )
 
     if action.tool == 'experiment_method':
@@ -886,7 +914,7 @@ def _extract_supplied_target(
     assert isinstance(action, ObjectAction)
     target = action.target
 
-    if RecordGuard._message_is_uncertain(wording) or RecordGuard._is_unconfirmed_question(wording):
+    if RecordGuard.message_is_uncertain(wording) or RecordGuard.is_unconfirmed_question(wording):
         return None, None, ClarifyTask(
             pending.question, 'target', expected_kind, plan=pending.plan,
             previous=pending.previous, failed_target=pending.failed_target, keep_pending=True,
@@ -928,7 +956,7 @@ def _extract_supplied_target(
 
     if target.mode == 'id':
         if expected_kind == 'experiment':
-            pos_ids, other_ids, has_uncertain = RecordGuard._experiment_id_mentions(
+            pos_ids, other_ids, has_uncertain = RecordGuard.experiment_id_mentions(
                 wording, allow_bare=True,
             )
             if (other_ids and not pos_ids) or has_uncertain or len(pos_ids) != 1 or target.id not in pos_ids:
@@ -1004,6 +1032,47 @@ def _is_object_topic_switch(proposal: V2Proposal, wording: str, pending: Pending
     return False
 
 
+def _reply_supplies_unique_target(
+    wording: str,
+    expected_kind: TargetKind | None,
+    pending: PendingObjectState,
+    page: SessionObject | None,
+    previous: SessionObject | None,
+) -> bool:
+    """Return True only when a clarification reply unambiguously and positively specifies the pending target."""
+    if (RecordGuard.message_is_uncertain(wording)
+            or RecordGuard.is_unconfirmed_question(wording)
+            or RecordGuard.has_local_uncertainty(wording)):
+        return False
+    scope = explicit_context_scope(wording) or short_context_scope(wording)
+    if scope == 'page':
+        resolved_page = page or pending.page
+        return bool(resolved_page is not None and (expected_kind is None or resolved_page['type'] == expected_kind))
+    if scope == 'previous':
+        if pending.failed_target == 'ambiguous':
+            return False
+        if pending.failed_target is not None:
+            return expected_kind is None or pending.failed_target.type == expected_kind
+        resolved_prev = pending.previous or previous
+        return bool(resolved_prev is not None and (expected_kind is None or resolved_prev['type'] == expected_kind))
+    if expected_kind == 'experiment':
+        pos_ids, other_ids, has_uncertain = RecordGuard.experiment_id_mentions(wording, allow_bare=True)
+        if has_uncertain or other_ids:
+            return False
+        if len(pos_ids) == 1:
+            return True
+    elif expected_kind is not None:
+        mentions = numbered_mentions(wording, request_kind=expected_kind)
+        if len(requested_object_ids(mentions, expected_kind)) == 1:
+            return True
+    named = postposed_target_names(wording)
+    if len(named) == 1:
+        kind, name = next(iter(named))
+        if (expected_kind is None or kind == expected_kind) and _positive_named_occurrence(wording, name, kind):
+            return True
+    return False
+
+
 def check_object_continuation(
     proposal: V2Proposal,
     message: str,
@@ -1024,6 +1093,11 @@ def check_object_continuation(
     action = proposal.action
     if isinstance(action, DialogueAction):
         if action.tool == 'clarification' and action.missingSlot in (None, 'target'):
+            if _reply_supplies_unique_target(wording, expected_kind, pending, page, previous):
+                return RetryFeedback(
+                    {'tool': 'The user already supplied the target in this reply; execute the pending operation with that target instead of asking again.'},
+                    unlock=frozenset({'tool', 'target', 'recordId', 'fields', 'content', 'relationshipKinds', 'presentation', 'continuation', 'basis'}),
+                )
             return ClarifyTask(
                 pending.question, 'target', expected_kind, plan=pending.plan,
                 previous=pending.previous, failed_target=pending.failed_target, keep_pending=True,
@@ -1080,6 +1154,11 @@ def check_planless_target_continuation(
 
     if isinstance(action, DialogueAction):
         if action.tool == 'clarification' and action.missingSlot in (None, 'target'):
+            if _reply_supplies_unique_target(wording, expected_kind, pending, page, previous):
+                return RetryFeedback(
+                    {'tool': 'The user already supplied the target in this reply; reconstruct and execute the original pending operation with that target instead of asking again.'},
+                    unlock=frozenset({'tool', 'target', 'recordId', 'fields', 'content', 'relationshipKinds', 'presentation', 'continuation', 'basis'}),
+                )
             return ClarifyTask(
                 pending.question, 'target', expected_kind, previous=pending.previous,
                 failed_target=pending.failed_target, keep_pending=True,

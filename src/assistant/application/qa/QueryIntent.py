@@ -141,10 +141,10 @@ _PARENT_BEFORE_RECORD = re.compile(rf'\s*(?:{_RECORD_PARENT_LINK}|[,，:：])?\s
 _PARENT_AFTER_RECORD = re.compile(r'\s+(?:of|from|in|within)\s+(?:the\s+)?', re.I)
 _TYPED_REFERENCES = (
     ('previous', re.compile(
-        rf'(?:刚才|上一轮|上次)(?:查(?:询)?(?:过)?)?(?:问(?:过)?)?(?:的)?(?:那个|那项)?\s*(?P<kind>{ENTITY})|'
-        rf'\b(?:the\s+)?(?:previous|previously\s+queried)\s+(?P<english>{ENTITY})', re.I)),
+        rf'(?:刚才|上一轮|上次)(?:查(?:询)?(?:过)?)?(?:问(?:过)?)?(?:的)?(?:[这那][个项])?\s*(?P<kind>{ENTITY})|'
+        rf'\b(?:the\s+)?(?:previous|previously\s+queried|prior|earlier)\s+(?P<english>{ENTITY})', re.I)),
     ('page', re.compile(
-        rf'(?:当前(?:页(?:面)?)?|本页)(?:的)?(?:这(?:个|项))?\s*(?P<kind>{ENTITY})|'
+        rf'(?:当前(?:页(?:面)?)?|本页)(?:的)?(?:[这那][个项])?\s*(?P<kind>{ENTITY})|'
         rf'\b(?:the\s+)?current\s+(?P<english>{ENTITY})', re.I)),
     ('demonstrative', re.compile(
         rf'(?:这(?:个|项)|那(?:个|项)|该)\s*(?P<kind>{ENTITY})|'

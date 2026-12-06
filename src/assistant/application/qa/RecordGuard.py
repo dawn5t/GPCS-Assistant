@@ -230,7 +230,13 @@ def _mask_spans(text: str, spans: list[tuple[int, int]]) -> str:
     return ''.join(chars)
 
 
-def _message_is_uncertain(wording: str) -> bool:
+def has_local_uncertainty(wording: str) -> bool:
+    """Return True when wording carries hedging or alternative markers around a target reply."""
+    plain = QUOTED_NAME.sub(' ', wording)
+    return bool(_LOCAL_UNCERTAIN.search(plain) or re.search(r'还是', plain))
+
+
+def message_is_uncertain(wording: str) -> bool:
     uncertain = False
     for _, _, clause, _ in _split_clauses(wording):
         plain = QUOTED_NAME.sub(' ', clause)
@@ -256,7 +262,7 @@ def _record_clause_is_question(wording: str, record_id: str) -> bool:
     return False
 
 
-def _is_unconfirmed_question(wording: str) -> bool:
+def is_unconfirmed_question(wording: str) -> bool:
     polite_open = False
     for _, _, clause, ending in _split_clauses(wording):
         plain = QUOTED_NAME.sub(' ', clause).strip()
@@ -483,7 +489,7 @@ def _name_spans(wording: str, name: str) -> list[tuple[int, int, str]]:
     return hits
 
 
-def _experiment_id_mentions(wording: str, *, allow_bare: bool = False,
+def experiment_id_mentions(wording: str, *, allow_bare: bool = False,
                             exclude_record: str | None = None) -> tuple[set[str], set[str], bool]:
     """Return (positive_exp_ids, other_entity_types, has_uncertain_exp)."""
     positives: set[str] = set()
@@ -678,7 +684,7 @@ def check_record_new(proposal: V2Proposal, message: str, page: SessionObject | N
             unlock=frozenset({'tool', 'recordId'}),
         )
 
-    positives, other_types, has_uncertain = _experiment_id_mentions(wording_no_title, allow_bare=False)
+    positives, other_types, has_uncertain = experiment_id_mentions(wording_no_title, allow_bare=False)
     target = action.target
 
     cleaned = proposal.query_plan()
@@ -746,7 +752,7 @@ def check_record_new(proposal: V2Proposal, message: str, page: SessionObject | N
             return ClarifyTask(message, 'target', 'experiment', plan=cleaned, previous=previous)
         # If user explicitly says "这个实验"/"当前实验" and exactly one experiment context exists, resolve it.
         if (not proposal.unresolvedRequirements and not has_uncertain and not positives and not other_types
-                and ref_hint is not None and ref_hint.type == 'experiment' and not _message_is_uncertain(wording_no_title)):
+                and ref_hint is not None and ref_hint.type == 'experiment' and not message_is_uncertain(wording_no_title)):
             bound = resolve_reference(ref_hint, page, previous)
             if bound is not None:
                 cleaned.action.target = ref_hint
@@ -801,10 +807,10 @@ def check_record_continuation(proposal: V2Proposal, message: str, pending: Pendi
             return DialogueReply(proposal.action, message)
         if proposal.action.tool == 'clarification':
             if pending.missing == 'target':
-                if _is_unconfirmed_question(wording) or _message_is_uncertain(wording):
+                if is_unconfirmed_question(wording) or message_is_uncertain(wording):
                     return ClarifyTask(pending.question, pending.missing, 'experiment', keep_pending=True)
                 # If the user supplied an unambiguous standalone title or experiment ID, prompt the model to bind it.
-                positives, other_types, has_uncertain = _experiment_id_mentions(
+                positives, other_types, has_uncertain = experiment_id_mentions(
                     wording, allow_bare=True,
                     exclude_record=pending.plan.action.recordId if pending.plan and isinstance(pending.plan.action, ObjectAction) else None,
                 )
@@ -818,7 +824,7 @@ def check_record_continuation(proposal: V2Proposal, message: str, pending: Pendi
 
     if not record_read(proposal):
         # Bare non-experiment entity replies (e.g. "元件 874", "样本 386") keep pending without business GETs.
-        positives, other_types, _ = _experiment_id_mentions(wording, allow_bare=False)
+        positives, other_types, _ = experiment_id_mentions(wording, allow_bare=False)
         if other_types and not positives:
             return ClarifyTask(pending.question, pending.missing, 'experiment', keep_pending=True)
         # User did not switch topic; prompt model to complete the pending record lookup.
@@ -837,7 +843,7 @@ def check_record_continuation(proposal: V2Proposal, message: str, pending: Pendi
     combined_question = pending.question + '\n' + message
 
     if pending.missing == 'record':
-        if _is_unconfirmed_question(wording) or _message_is_uncertain(wording):
+        if is_unconfirmed_question(wording) or message_is_uncertain(wording):
             return ClarifyTask(pending.question, 'record', 'experiment', keep_pending=True)
         if not action.recordId or not _verify_record_id(wording, action.recordId):
             return ClarifyTask(pending.question, 'record', 'experiment', keep_pending=True)
@@ -897,10 +903,10 @@ def check_record_continuation(proposal: V2Proposal, message: str, pending: Pendi
         return ClarifyTask(pending.question, 'target', 'experiment', keep_pending=True)
 
     # Now verify the supplied experiment identity strictly.
-    if _is_unconfirmed_question(wording) or _message_is_uncertain(wording):
+    if is_unconfirmed_question(wording) or message_is_uncertain(wording):
         return ClarifyTask(pending.question, 'target', 'experiment', keep_pending=True)
 
-    positives, other_types, has_uncertain = _experiment_id_mentions(
+    positives, other_types, has_uncertain = experiment_id_mentions(
         wording_no_title, allow_bare=True, exclude_record=final_record,
     )
     if has_uncertain or (other_types and not positives and not title_spans):
@@ -983,7 +989,7 @@ def looks_like_record_revision(proposal: V2Proposal, message: str, base: Planned
     # Supplies only a new recordId or display change while targeting the same explicit experiment without stating a new one.
     base_action = base.plan.action
     if isinstance(base_action, ObjectAction) and action.target == base_action.target:
-        positives, _, _ = _experiment_id_mentions(wording, allow_bare=False)
+        positives, _, _ = experiment_id_mentions(wording, allow_bare=False)
         if not positives:
             return True
     return False
@@ -1036,7 +1042,7 @@ def check_record_revision(proposal: V2Proposal, message: str, base: PlannedQuery
     if extra := _unsupported_record_extras(wording_no_title):
         return RetryFeedback({'capacity': extra}, unlock=frozenset({'tool'}))
 
-    positives, other_types, has_uncertain = _experiment_id_mentions(wording_no_title, allow_bare=False)
+    positives, other_types, has_uncertain = experiment_id_mentions(wording_no_title, allow_bare=False)
     scope = explicit_context_scope(wording_no_title)
 
     # Detect whether the user explicitly changed the owning experiment.
@@ -1137,7 +1143,7 @@ def check_record_revision(proposal: V2Proposal, message: str, base: PlannedQuery
 
     # Same experiment revision (e.g. changing recordId after empty/success result, or editing display columns).
     if action.recordId and action.recordId != base_action.recordId:
-        if _is_unconfirmed_question(wording_no_title) or _message_is_uncertain(wording_no_title):
+        if is_unconfirmed_question(wording_no_title) or message_is_uncertain(wording_no_title):
             return RetryFeedback(
                 {'recordId': 'Do not execute an uncertain or questioning record replacement.'},
                 unlock=frozenset({'tool', 'recordId'}),

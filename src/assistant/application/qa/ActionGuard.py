@@ -75,18 +75,23 @@ _EACH_RECORD = re.compile(
 )
 _EXPERIMENT_ROWS = re.compile(
     r'每(?:一)?个实验|按实验(?:去重|分组|归)|哪些实验|'
-    r'\b(?:which\s+experiments?|any\s+experiments?|each\s+experiment|per\s+experiment|'
-    r'experiment\s+IDs?|IDs?\s+(?:of|for)\s+experiments?)\b', re.I,
+    r'\b(?:which\s+(?:experiments?|assays?|studies)|any\s+(?:experiments?|assays?|stud(?:y|ies))|'
+    r'(?:each|every|per)\s+(?:experiment|assay|study)|'
+    r'(?:experiment|assay|study)\s+IDs?|IDs?\s+(?:of|for)\s+(?:experiments?|assays?|studies))\b', re.I,
 )
-_ALL = re.compile(r'(?:所有|全部|完整)(?:的)?(?:关联)?(?:实验|记录|清单)|\b(?:all|every)\s+(?:linked\s+|associated\s+)?(?:experiments?|records?)\b|\bcomplete\s+(?:list|set)\b', re.I)
+_ALL = re.compile(
+    r'(?:所有|全部|完整)(?:的)?(?:关联)?(?:实验|记录|清单)|'
+    r'\b(?:all|every)\s+(?:(?:linked|associated|catalog(?:ed)?)\s+)*(?:experiments?|assays?|stud(?:y|ies)|records?)\b|'
+    r'\bcomplete\s+(?:list|set)\b', re.I,
+)
 _DIRECT_TERM = re.compile(
-    r'(?:非|不|未)直接|直接(?:测|关联|联系|引用|涉及|标记|作用|记录|连接|连到|对应|的)|实测|'
-    r'\bdirect(?:ly)?(?:\s+(?:on|against|targeting|measur\w*|link\w*|associat\w*|relat\w*|referenc\w*|'
-    r'cit\w*|record\w*|connected|ones?|'
+    r'(?:非|不|未)直接|直接(?:测|定量|检测|表征|评估|关联|联系|引用|涉及|标记|作用|记录|连接|连到|对应|的)|实测|'
+    r'\bdirect(?:ly)?(?:\s+(?:on|against|targeting|measur\w*|quantif\w*|assay\w*|test\w*|characteriz\w*|evaluat\w*|assess\w*|profil\w*|'
+    r'link\w*|associat\w*|relat\w*|referenc\w*|cit\w*|record\w*|connected|ones?|'
     r'us(?:e[sd]?|ing)\s+(?:(?:this|that|the)\s+)?(?:parts?(?!\s+(?:names?|titles?|ids?|numbers?|labels?|headers?|headings?|columns?)\b)|it)\b)'
-    r'|[-\s]+(?:records?|measurements?|links?|associations?|relationships?|matches?|experiments?)\b)|'
+    r'|[-\s]+(?:records?|measurements?|links?|associations?|relationships?|matches?|experiments?|assays?)\b)|'
     r'\bdirect(?=\s+(?:and|or)\s+(?:(?:genetic|biological)[-\s]+)?(?:background|context)\b)|'
-    r'\b(?:measur\w*|recorded|linked|associated|referenced|used)\s+directly\b|\bnon-direct\b', re.I,
+    r'\b(?:measur\w*|quantif\w*|assay\w*|test\w*|characteriz\w*|evaluat\w*|assess\w*|profil\w*|recorded|linked|associated|referenced|used)\s+directly\b|\bnon-direct\b', re.I,
 )
 _CONTEXT_TERM = re.compile(
     r'(?:(?:经|通过|沿|由)\s*)?(?:遗传|生物)?背景(?:关联|联系|关系|匹配|记录|测量|实验|的|连)|'
@@ -191,7 +196,7 @@ _NO_SCOPE_NEG = (
     r'(?:records?|measurements?|experiments?|associations?|links?|matches?|rows?|ones?)\b)))'
 )
 _SCOPE_NEGATION_TOKEN = re.compile(
-    r'排除|剔除|不要|不包括|不能|不可|不得|非|不是|不算|不含|不计入|除去|没有|未曾|'
+    r'排除|剔除|不要|不包括|不包含|不能|不可|不得|非|不是|不算|不含|不计入|除去|没有|未曾|'
     r'(?:不|未)\s*(?=直接|实测|经|通过|背景|间接)|'
     r"\b(?:exclud\w*|omit\w*|except|without|not|never|cannot|can['’]t|"
     rf"(?:don|doesn|didn|isn|aren|wasn|weren|won)['’]t)\b|{_NO_SCOPE_NEG}|\bnon-",
@@ -199,7 +204,7 @@ _SCOPE_NEGATION_TOKEN = re.compile(
 )
 _DIRECT_PREFIX_NEG = re.compile(r'(?:\bnon-|(?:非|不|未)\s*)$', re.I)
 _LOCAL_SCOPE_NEGATION = re.compile(
-    r'排除|剔除|不要|不包括|不能|不可|不得|不是|不算|不含|不计入|除去|没有|未曾|'
+    r'排除|剔除|不要|不包括|不包含|不能|不可|不得|不是|不算|不含|不计入|除去|没有|未曾|'
     r"\b(?:exclud(?:e|es|ing)|omit(?:ting)?|except|without|not|never|cannot|can['’]t|"
     rf"(?:don|doesn|didn|isn|aren|wasn|weren|won)['’]t)\b|{_NO_SCOPE_NEG}", re.I,
 )
@@ -253,8 +258,8 @@ _ONLY_SCOPE = re.compile(
     re.I,
 )
 _ONLY_PREFIX = re.compile(
-    r'(?:仅|只)(?:要|看|收|算|查|列出?|保留)?\s*$|'
-    r'\b(?:only|solely)\s+(?:(?:the|those|experiments?|records?|measurements?)\s+){0,2}$', re.I,
+    r'(?:仅|只)(?:要|看|收|算|查|列出?|保留|包[括含]|含)?\s*$|'
+    r'\b(?:only|solely)\s+(?:including\s+)?(?:(?:the|those|experiments?|records?|measurements?)\s+){0,2}$', re.I,
 )
 _QUOTE_PAIRS = (('「', '」'), ('『', '』'), ('“', '”'), ('"', '"'), ('‘', '’'), ("'", "'"), ('《', '》'), ('`', '`'))
 _NAME_FRAGMENT = re.compile(r'(?:名(?:字|称)?[^，。；]{0,12}(?:包含|含有)|\bnames?\s+(?:(?:that|which)\s+)?contain\w*|\bname fragment\b)', re.I)
@@ -373,16 +378,32 @@ def _local_before(prefix: str) -> str:
     return prefix[start:]
 
 
+_INCLUSIVE_EXAMPLE_PREFIX = re.compile(
+    r'(?:包括|包含|含|\bincluding\b)\s*(?:(?:the|those|any)\s+)?$',
+    re.I,
+)
+_INCLUSIVE_DISALLOWED_BEFORE = re.compile(
+    r'(?:不|勿|非|没(?:有)?|未|只|仅|唯|\b(?:only|solely|not|never|no|without)\b)\s*$',
+    re.I,
+)
+
+
 def _scope_polarity(clause: str, local_before: str, clause_after: str) -> str:
     if _DISPLAY_CONTEXT.search(clause):
         return 'display'
-    if _NEGATED_ONLY_CLAUSE.search(clause) or _DOUBLE_NEGATION_PHRASE.search(local_before) or _POSTPOSED_DOUBLE_NEG.match(clause_after):
+    if (_NEGATED_ONLY_CLAUSE.search(clause) or _DOUBLE_NEGATION_PHRASE.search(local_before)
+            or _POSTPOSED_DOUBLE_NEG.match(clause_after)):
         return 'inclusive'
     negated_after = bool(_POSTPOSED_EXCLUDE_ZH_TAIL.match(clause_after) or _POSTPOSED_EXCLUDE_EN_TAIL.match(clause_after))
     if negated_after and DOUBLE_NEGATION_PREFIX.search(local_before):
         return 'inclusive'
     negated_before = bool(_DIRECT_PREFIX_NEG.search(local_before) or _LOCAL_SCOPE_NEGATION.search(local_before))
-    return 'negated' if (negated_before or negated_after) else 'positive'
+    if negated_before or negated_after:
+        return 'negated'
+    inc = _INCLUSIVE_EXAMPLE_PREFIX.search(local_before)
+    if inc and not _INCLUSIVE_DISALLOWED_BEFORE.search(local_before[:inc.start()]):
+        return 'inclusive'
+    return 'positive'
 
 
 def _analyze_scope(scope_semantic: str) -> tuple[set[str], set[str], set[str], set[str], set[str]]:
@@ -542,6 +563,9 @@ def check_scope_and_grain(proposal: V2Proposal, message: str, *,
         elif positive == {'context-records'} and not skipped and _BACKGROUND.search(scope_semantic):
             expected = {'context-records'}
         if expected is not None and kinds != expected:
+            issues['relationshipKinds'] = 'Retain the relationship limit or exclusion in the original request.'
+        elif (expected is None and positive == {'direct-records'} and not skipped
+              and not _UNION.search(scope_semantic) and kinds != {'direct-records'}):
             issues['relationshipKinds'] = 'Retain the relationship limit or exclusion in the original request.'
         elif len(kinds) == 1 and require_scope_grounding:
             kind = next(iter(kinds))

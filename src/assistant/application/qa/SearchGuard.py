@@ -14,12 +14,12 @@ from assistant.application.qa.QueryIntent import (
 )
 from assistant.application.qa.RecordProjection import matched_experiment_rows, record_projection
 from assistant.application.qa.Validation import (
-    SPECIES_ALIASES, host_change_operands, host_label_in, identifies_successful_task, normalize_hosts,
+    SPECIES_ALIASES, host_change_operands, host_label_in, identifies_successful_task,
 )
 from assistant.application.query.QueryPlan import (
     Condition, DialogueAction, Host, MAX_SEARCH_CONDITIONS, PlannedQuery, QueryPlan, SearchAction, V2Proposal,
 )
-from assistant.domain.Vocabulary import CONDITION_FIELD_ALIASES, HOST_GROUP_ALIASES, UNIT_ALIASES
+from assistant.domain.Vocabulary import CONDITION_FIELD_ALIASES, HOST_GROUP_ALIASES, HOST_GROUP_TERMS, UNIT_ALIASES
 
 
 @dataclass(frozen=True)
@@ -114,8 +114,8 @@ _HOST_FILTER_CUE = re.compile(
     re.I,
 )
 _HOST_REMOVE_CUE = re.compile(
-    r'(?:去掉|去除|删掉|删除|移除|取消|不限|不要)\s*宿主|'
-    r'\b(?:remove|drop|delete|clear)\s+(?:the\s+)?host(?:\s+filter)?\b|\bany\s+host\b',
+    r'(?:去掉|去除|删掉|删除|移除|取消|解除|放开|撤销|不限|不要)\s*宿主|'
+    r'\b(?:remove|drop|delete|clear|lift|relax|waive)\s+(?:the\s+)?host(?:\s+(?:filter|restriction|constraint))?\b|\bany\s+host\b',
     re.I,
 )
 _NEGATED_CONDITION_OP = re.compile(
@@ -131,8 +131,8 @@ _BOUND_CONTEXT = re.compile(
 _LOWER_SIDE = re.compile(r'下界|下限|最低(?:值|限)?|\blower(?:\s+bound|\s+limit)?\b', re.I)
 _UPPER_SIDE = re.compile(r'上界|上限|最高(?:值|限)?|\bupper(?:\s+bound|\s+limit)?\b', re.I)
 _REMOVE_VERB = re.compile(
-    r'去掉|去除|删掉|删除|移除|取消|不要|不用|不限|不按|'
-    r'\b(?:remove|drop|delete|clear|without)\b',
+    r'去掉|去除|删掉|删除|移除|取消|放开|解除|撤销|撤掉|撤除|免除|不要|不用|不限|不按|'
+    r'\b(?:remove|drop|delete|clear|without|lift|relax|loosen|waive|omit|exclude|unset|strip)\b',
     re.I,
 )
 _UNSPECIFIED_REMOVAL = re.compile(
@@ -152,16 +152,19 @@ _CANNOT_SUPPLY = re.compile(
     re.I,
 )
 _DEFERRED_VALUE = re.compile(
-    r'(?:下一轮|稍后|之后|待会|等下)(?:再)?(?:告诉|提供|给出|发|补)|还没(?:有)?(?:提供|给出)|'
-    r'\b(?:will\s+(?:send|tell|supply|provide)|still\s+need\s+to\s+(?:tell|supply|provide)|'
-    r'have\s+not\s+supplied|supply\s+that\s+entry\s+next)\b',
+    r'(?:下一轮|稍后|之后|待会|等下)(?:再)?(?:告诉|提供|给出|发|补|输入|填写)|(?:还没|尚未)(?:有)?(?:提供|给出|输入|填写|填|写)|'
+    r'\b(?:will\s+(?:send|tell|supply|provide|enter|give|add)|still\s+need\s+to\s+(?:tell|supply|provide|enter)|'
+    r'(?:have\s+not|haven[\'’]t)\s+(?:supplied|provided|entered|typed|given|added|filled\s+in|specified)|'
+    r'not\s+(?:yet\s+)?(?:supplied|provided|entered|given|specified)|'
+    r'not\s+(?:supplied|provided|entered|given|specified)\s+yet|'
+    r'supply\s+that\s+entry\s+next)\b',
     re.I,
 )
 _REVISION_CUES = re.compile(
-    r'照旧|不变|保持|沿用|保留|还是|仍然|改成|改为|换成|换为|去掉|去除|删掉|删除|移除|'
+    r'照旧|不变|保持|沿用|保留|还是|仍然|改成|改为|换成|换为|去掉|去除|删掉|删除|移除|放开|解除|撤销|'
     r'下界|下限|上界|上限|另外|再加|新增|加上|'
     r'\b(?:keep|retain|unchanged|same|still|change|replace|switch|update|remove|drop|delete|'
-    r'lower|upper|add|also)\b',
+    r'lift|relax|loosen|waive|omit|lower|upper|add|also)\b',
     re.I,
 )
 _AFTER_TABLE = AFTER_TABLE
@@ -178,15 +181,23 @@ _SCOPE_EFFECTIVE = re.compile(r'有效(?:条件|值)?|\beffective\b', re.I)
 
 # Comparison operators ordered longest-first.
 _OP_GTE = re.compile(
-    r'>=|≥|大于等于|不小于|不低于|至少|不少于|最低(?:为|是)?|\b(?:at\s+least|greater\s+than\s+or\s+equal(?:\s+to)?)\b',
+    r'>=|≥|大于(?:或)?等于|不小于|不低于|至少|不少于|最低(?:为|是)?|\b(?:at\s+least|greater\s+than\s+or\s+equal(?:\s+to)?)\b',
     re.I,
 )
-_OP_GT = re.compile(r'>(?!\s*=)|大于(?!等于)|高于|超过|多于|\b(?:greater\s+than(?!\s+or\s+equal)|above|more\s+than|over)\b', re.I)
+_OP_GT = re.compile(
+    r'>(?!\s*=)|大于(?!或?等于)|高于|超过|多于|'
+    r'\b(?:greater\s+than(?!\s+or\s+equal)|above|more\s+than|over(?=\s*(?:$|[+-]?(?:\d|\.\d))))\b',
+    re.I,
+)
 _OP_LTE = re.compile(
-    r'<=|≤|小于等于|不大于|不超过|至多|最多|最高(?:为|是)?|\b(?:at\s+most|less\s+than\s+or\s+equal(?:\s+to)?)\b',
+    r'<=|≤|小于(?:或)?等于|不大于|不超过|至多|最多|最高(?:为|是)?|\b(?:at\s+most|less\s+than\s+or\s+equal(?:\s+to)?)\b',
     re.I,
 )
-_OP_LT = re.compile(r'<(?!\s*=)|小于(?!等于)|低于|少于|\b(?:less\s+than(?!\s+or\s+equal)|below|under)\b', re.I)
+_OP_LT = re.compile(
+    r'<(?!\s*=)|小于(?!或?等于)|低于|少于|'
+    r'\b(?:less\s+than(?!\s+or\s+equal)|below|under(?=\s*(?:$|[+-]?(?:\d|\.\d))))\b',
+    re.I,
+)
 _OP_CONTAINS = re.compile(r'(?<!不)(?:包含|含有)|带有|\b(?:contains?|containing|includes?|substring)\b', re.I)
 _BOUND_INCLUSIVE_HINT = re.compile(r'(?:^|[\s，,（(])含(?!有)|包含边界|含边界|\binclusive\b', re.I)
 _BOUND_EXCLUSIVE_HINT = re.compile(r'不含(?!有)|不包含边界|不含边界|严格|\b(?:exclusive|strictly)\b', re.I)
@@ -331,9 +342,21 @@ def _field_appears_positively(canon_field: str, wording: str) -> bool:
     return False
 
 
+_LITERAL_HOST_CUE = re.compile(
+    r'宿主(?:标签|全称|全名|名称)?(?:必须)?\s*(?:精确(?:写作|匹配|为|是)?|字面|标签)|'
+    r'(?:精确(?:写作|匹配)?|字面)\s*宿主|宿主标签|'
+    r'\b(?:host\s+label|exact\s+host(?:\s+label)?|literal\s+host(?:\s+label)?)\b',
+    re.I,
+)
+_DEFERRED_FIELD_STOPWORDS = frozenset({
+    'the', 'a', 'an', 'this', 'that', 'same', 'exact', 'literal', 'missing', 'required',
+    'custom', 'pending', 'condition', 'record', 'level', 'string', 'entry', 'input', 'one',
+})
+
+
 def _normalize_host_list(hosts: list[Host], wording: str) -> tuple[list[Host], str | None]:
     normalized: list[Host] = []
-    keep_literal = bool(re.search(r'标签|label', wording, re.I))
+    keep_literal = bool(_LITERAL_HOST_CUE.search(wording))
     for host in hosts:
         val = host.value.strip()
         if host.match == 'group':
@@ -343,7 +366,8 @@ def _normalize_host_list(hosts: list[Host], wording: str) -> tuple[list[Host], s
             normalized.append(Host(value=mapped, match='group'))
         else:
             if not keep_literal:
-                for canonical, aliases in _SEARCH_SPECIES_ALIASES.items():
+                # Only canonicalize vernacular names or case-normalize the binomial; preserve literal abbreviations like E. coli.
+                for canonical, aliases in SPECIES_ALIASES.items():
                     if val in aliases or val.casefold() in {a.casefold() for a in aliases} or val.casefold() == canonical.casefold():
                         val = canonical
                         break
@@ -351,12 +375,12 @@ def _normalize_host_list(hosts: list[Host], wording: str) -> tuple[list[Host], s
     return normalized, None
 
 
-def _host_grounded(host: Host, wording: str) -> bool:
+def _host_grounded(host: Host, wording: str, *, keep_literal: bool | None = None) -> bool:
     if host.match == 'group':
         terms = [k for k, v in HOST_GROUP_ALIASES.items() if v == host.value]
         return any(re.search(re.escape(t), wording, re.I) for t in terms)
-    keep_literal = bool(re.search(r'标签|label', wording, re.I))
-    candidates = (host.value,) if keep_literal else (host.value, *_SEARCH_SPECIES_ALIASES.get(host.value, ()))
+    literal_mode = bool(_LITERAL_HOST_CUE.search(wording)) if keep_literal is None else keep_literal
+    candidates = (host.value,) if literal_mode else (host.value, *_SEARCH_SPECIES_ALIASES.get(host.value, ()))
     for label in candidates:
         if not host_label_in(label, wording):
             continue
@@ -373,20 +397,25 @@ def _host_grounded(host: Host, wording: str) -> bool:
 
 def _wording_hosts_count(wording: str) -> int:
     plain = QUOTED_NAME.sub(' ', wording)
-    mentioned: set[str] = set()
+    mentioned_species: set[str] = set()
     for canonical, aliases in _SEARCH_SPECIES_ALIASES.items():
         for name in (canonical, *aliases):
             if host_label_in(name, wording):
-                mentioned.add(canonical)
+                mentioned_species.add(canonical)
                 break
+    mentioned_groups: set[str] = set()
     for alias, group in HOST_GROUP_ALIASES.items():
-        # Don't double-count 酿酒酵母 as group 酵母.
+        # Do not double-count a host group word when a concrete member species is already named.
+        group_terms = HOST_GROUP_TERMS.get(group, ())
+        if any(term.casefold() in sp.casefold() for sp in mentioned_species for term in group_terms):
+            continue
         if alias == '酵母' and '酿酒酵母' in plain and not re.search(r'(?<!酿酒)酵母', plain):
             continue
         if re.search((r'(?<![A-Za-z])' + re.escape(alias) + r'(?![A-Za-z])') if alias.isascii() else re.escape(alias), plain, re.I):
-            mentioned.add('group:' + group)
-    if mentioned:
-        return len(mentioned)
+            mentioned_groups.add('group:' + group)
+    total = len(mentioned_species) + len(mentioned_groups)
+    if total:
+        return total
     if _HOST_FILTER_CUE.search(plain):
         return 1
     return 0
@@ -503,6 +532,13 @@ def _check_op_alignment(op: str, before: str, after: str, clause: str) -> str | 
     has_lt = bool(_OP_LT.search(before)) and not has_lte
     has_contains = bool(_OP_CONTAINS.search(before))
     has_exact_eq = bool(re.search(r'完整等于|精确等于|完全等于|==|(?<![<>!])=(?!=)|＝|\bexact(?:ly)?\b', before, re.I))
+    direct_eq_tail = bool(re.search(
+        r'(?:完整等于|精确等于|完全等于|等于|为|是|==|(?<![<>!])=(?!=)|＝|\b(?:equals?|equal\s+to)\b)\s*(?:["“「『‘\']\s*)?$',
+        before, re.I,
+    ))
+    if op == 'eq' and direct_eq_tail and not (has_gte or has_lte):
+        has_gt = False
+        has_lt = False
 
     # Bound-side wording like "下界改成含 42" or "上限改成 65".
     if _BOUND_INCLUSIVE_HINT.search(before) and not _BOUND_EXCLUSIVE_HINT.search(before):
@@ -864,16 +900,24 @@ def _extract_deferred_field(proposal: V2Proposal, wording: str) -> str | None:
     for cond in action.conditions:
         if isinstance(cond.value, str) and not cond.value.strip():
             canon, _ = _canonical_field(cond.field, wording)
-            return canon
+            if _field_appears_positively(canon, wording):
+                return canon
     if _DEFERRED_VALUE.search(plain):
         for item in proposal.unresolvedRequirements:
             for alias, canon in _EXTRA_FIELD_ALIASES.items():
-                if alias in item or re.search(r'\b' + re.escape(canon) + r'\b', item, re.I):
+                if (alias in item or re.search(r'\b' + re.escape(canon) + r'\b', item, re.I)) and _field_appears_positively(canon, wording):
                     return canon
-            m = re.search(r'\b([A-Za-z][A-Za-z0-9_.-]{1,59})\b\s+(?:value|not\s+provided)', item, re.I)
-            if m:
-                canon, _ = _canonical_field(m[1], wording)
-                return canon
+            for pat in (
+                r'\b([A-Za-z][A-Za-z0-9_.-]{1,59})\b\s+(?:value|constraint|filter|not\s+(?:yet\s+)?provided)',
+                r'\bfor\s+(?:the\s+)?([A-Za-z][A-Za-z0-9_.-]{1,59})\b',
+            ):
+                for m in re.finditer(pat, item, re.I):
+                    cand = m[1]
+                    if cand.casefold() in _DEFERRED_FIELD_STOPWORDS:
+                        continue
+                    canon, _ = _canonical_field(cand, wording)
+                    if _field_appears_positively(canon, wording):
+                        return canon
     return None
 
 
@@ -927,7 +971,6 @@ def check_search_new(proposal: V2Proposal, message: str, *,
         base_plan.action.conditions = grounded_common
         base_plan.action.combination = 'and'
         base_plan.unresolvedRequirements = []
-        normalize_hosts(base_plan, wording)
         _apply_search_presentation(base_plan, proposal, wording)
         return ClarifyTask(
             message, 'condition', plan=base_plan, condition_field=canon_field,
@@ -942,7 +985,10 @@ def check_search_new(proposal: V2Proposal, message: str, *,
     ]
 
     if proposal.unresolvedRequirements and deferred_field is None:
-        return RetryFeedback({'unresolvedRequirements': 'Resolve missing inputs before executing.'})
+        return RetryFeedback(
+            {'unresolvedRequirements': 'Resolve missing inputs before executing, or use clarification if the user withheld a required value.'},
+            unlock=frozenset({'tool', 'unresolvedRequirements', 'conditions', 'presentation'}),
+        )
 
     norm_hosts, host_err = _normalize_host_list(action.hosts, wording)
     if host_err:
@@ -996,7 +1042,6 @@ def check_search_new(proposal: V2Proposal, message: str, *,
     cleaned.action.conditions = norm_conditions
     cleaned.action.removeConditions = []
     cleaned.action.combination = 'and'
-    normalize_hosts(cleaned, wording)
     _apply_search_presentation(cleaned, proposal, wording)
 
     out_question = question_text or message
@@ -1024,8 +1069,11 @@ def _extract_removed_indices(wording: str, prev_conditions: list[Condition]) -> 
             continue
         if not _REMOVE_VERB.search(clause):
             continue
-        # Only examine the removal segment (before any contrast "保留/仍含/照旧").
-        segment = re.split(r'(?:保留|仍(?:然)?含|照旧|不变|\b(?:keep|retain)\b)', clause, maxsplit=1, flags=re.I)[0]
+        # Only examine the removal segment (before any contrast "保留/仍含/照旧/re-run with the same").
+        segment = re.split(
+            r'(?:保留|仍(?:然)?含|照旧|不变|保持|沿用|\b(?:keep|retain|preserving|with\s+the\s+same|re-?run\s+with)\b)',
+            clause, maxsplit=1, flags=re.I,
+        )[0]
         if not _REMOVE_VERB.search(segment):
             continue
 
@@ -1278,14 +1326,14 @@ def check_search_clarification(proposal: V2Proposal, message: str, pending: Pend
         _, new_host_frag = host_change_operands(wording)
         if new_host_frag is not None:
             norm_hosts, host_err = _normalize_host_list(proposal.action.hosts, wording)
-            if host_err or not norm_hosts or any(not _host_grounded(h, new_host_frag) for h in norm_hosts):
+            literal_mode = bool(_LITERAL_HOST_CUE.search(wording))
+            if host_err or not norm_hosts or any(not _host_grounded(h, new_host_frag, keep_literal=literal_mode) for h in norm_hosts):
                 return RetryFeedback({'hosts': 'Supply the grounded new host requested in this turn.'},
                                      unlock=frozenset({'hosts'}))
             merged.action.hosts = norm_hosts
         merged.action.conditions.append(norm_c)
         merged.continuation = 'clarification'
         merged.unresolvedRequirements = []
-        normalize_hosts(merged, combined_question)
         _apply_search_presentation(merged, proposal, message, previous=pending.plan)
         if (norm_c.field.casefold() in ('temperature', 'time')
                 and isinstance(norm_c.value, (int, float)) and not isinstance(norm_c.value, bool) and not norm_c.unit):
@@ -1456,7 +1504,6 @@ def check_unplanned_condition_reply(
         merged.action.resultRange = 'all'
     if (_requests_methods(orig_wording) or _requests_methods(cur_wording)) and not _METHOD_NEGATION.search(semantic):
         merged.action.includeMethods = True
-    normalize_hosts(merged, combined_question)
     _apply_search_presentation(merged, proposal, combined_question)
 
     if missing_unit_any or any(
@@ -1568,7 +1615,8 @@ def check_search_revision(proposal: V2Proposal, message: str, base: PlannedQuery
 
     if host_dest is not None:
         # User explicitly replaced host.
-        new_hosts = [h for h in norm_proposed_hosts if _host_grounded(h, host_dest)]
+        literal_mode = bool(_LITERAL_HOST_CUE.search(wording))
+        new_hosts = [h for h in norm_proposed_hosts if _host_grounded(h, host_dest, keep_literal=literal_mode)]
         if not new_hosts:
             return RetryFeedback(
                 {'hosts': 'The user changed the host. Supply the grounded replacement host in action.hosts.'},
@@ -1844,7 +1892,6 @@ def check_search_revision(proposal: V2Proposal, message: str, base: PlannedQuery
     merged.action.resultKind = 'experiments'
     merged.action.resultRange = final_range
     merged.action.includeMethods = final_methods
-    normalize_hosts(merged, wording)
     _apply_search_presentation(merged, proposal, message, previous=base.plan)
 
     if missing_unit_any:
