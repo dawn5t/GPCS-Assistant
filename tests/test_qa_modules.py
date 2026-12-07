@@ -207,11 +207,10 @@ def test_record_measurements_duplicate_name_does_not_conflict_with_clarification
     q1 = '查实验“Shared Run”里记录 QA-2_5 的测量值。'
     p1 = {
         'action': {
-            'tool': 'record_measurements',
-            'target': {'mode': 'name', 'type': 'experiment', 'value': 'Shared Run', 'match': 'exact'},
+            'kind': 'record_measurements',
+            'target': {'mode': 'name', 'type': 'experiment', 'source': 'user_text', 'value': 'Shared Run', 'match': 'exact'},
             'recordId': 'QA-2_5',
         },
-        'targetQuote': 'Shared Run',
     }
     model_calls: list[dict] = []
 
@@ -247,23 +246,20 @@ def test_record_measurements_duplicate_name_does_not_conflict_with_clarification
         assert [(f['recordId'], f['value']) for f in a2['facts']] == [('QA-2_5', 3.5)]
         assert len(model_calls) == 1
 
-    # Also verify v2 natural-language selection sees pendingTask.kind == 'candidate_choice' (not stale clarification).
-    seen_pending_tasks: list[dict | None] = []
+    # Also verify v2 natural-language selection sees activeTask.status == 'awaiting_candidate' and currentCandidates.
+    seen_active_tasks: list[dict | None] = []
 
     def nl_model(request: httpx.Request) -> httpx.Response:
         payload = json.loads(json.loads(request.content)['messages'][-1]['content'])
         if payload['message'] == q1:
             reply = p1
         else:
-            seen_pending_tasks.append(payload.get('pendingTask'))
-            cid = payload['currentCandidates'][0]['candidateId']
+            seen_active_tasks.append(payload.get('activeTask'))
+            cid = next(c['candidateId'] for c in payload['currentCandidates'] if c['id'] == '78')
             reply = {
-                'candidateId': cid,
-                'continuation': 'clarification',
                 'action': {
-                    'tool': 'record_measurements',
-                    'target': {'mode': 'id', 'type': 'experiment', 'id': '78'},
-                    'recordId': 'QA-2_5',
+                    'kind': 'select_candidate',
+                    'candidateId': cid,
                 },
             }
         return httpx.Response(200, json={'choices': [
@@ -282,7 +278,7 @@ def test_record_measurements_duplicate_name_does_not_conflict_with_clarification
             'conversationId': w1['conversationId'], 'message': '选 78',
         }).json()
         assert w2['status'] == 'answer'
-        assert seen_pending_tasks and seen_pending_tasks[0]['kind'] == 'candidate_choice'
+        assert seen_active_tasks and seen_active_tasks[0]['status'] == 'awaiting_candidate'
         assert [(f['recordId'], f['value']) for f in w2['facts']] == [('QA-2_5', 3.5)]
 
 

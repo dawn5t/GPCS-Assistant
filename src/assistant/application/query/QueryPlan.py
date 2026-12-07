@@ -139,17 +139,6 @@ class QueryPlan(QueryValue):
     basis: Literal['last', 'failed'] | None = None
 
 
-class V2Proposal(QueryPlan):
-    targetQuote: str | None = Field(default=None, max_length=256)
-    scopeQuote: str | None = Field(default=None, max_length=256)
-    candidateId: str | None = Field(default=None, max_length=64)
-
-    def query_plan(self) -> QueryPlan:
-        return QueryPlan(action=self.action, presentation=self.presentation, requirements=self.requirements,
-                         unresolvedRequirements=self.unresolvedRequirements, continuation=self.continuation,
-                         basis=self.basis)
-
-
 @dataclass(frozen=True)
 class PlannedQuery:
     plan: QueryPlan

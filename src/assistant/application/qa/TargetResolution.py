@@ -9,6 +9,7 @@ from assistant.application.conversation.Reply import ReplyOptions, reply_options
 from assistant.application.qa.Planning import plan
 from assistant.application.qa.QueryIntent import short_context_scope
 from assistant.application.qa.Validation import name_selection
+from assistant.application.query.AgentProtocol import TerminalCall
 from assistant.application.query.QueryPlan import (
     DataIntent, NameRef, ObjectAction, PlannedQuery, QueryPlan, SessionObject,
 )
@@ -26,6 +27,7 @@ class SelectedTarget:
     proposal: QueryPlan
     obj: SessionObject
     page: SessionObject | None
+    terminal_call: TerminalCall | None = None
 
 
 @dataclass(frozen=True)
@@ -93,6 +95,7 @@ def offer_choice(
     page_or_previous: bool = False,
     method_directory: bool = False,
     plan: QueryPlan | None = None,
+    terminal_call: TerminalCall | None = None,
 ) -> None:
     pending = PendingChoice(
         question,
@@ -100,6 +103,7 @@ def offer_choice(
         {str(uuid4()): obj for obj in objects},
         plan=plan,
         method_directory=method_directory,
+        terminal_call=terminal_call,
     )
     pending.reply = ReplyOptions(
         language=result['answerLanguage'],
@@ -151,7 +155,7 @@ async def resolve_selection(
     if choice.plan is None:
         scope = choice.scopes.get(selection)
         pending_target = session.clarification
-        if not scope or not pending_target:
+        if not scope or not pending_target or model.config.query_orchestrator_mode == 'v2':
             raise Failure(422, 'invalid_request', 'Selected candidate scope does not match active clarification.')
         prepared = await plan(
             model,
@@ -169,11 +173,20 @@ async def resolve_selection(
     proposal.action.chooseRelated = None
     if session.clarification:
         page = session.clarification.page
+    elif session.active_task is not None and session.active_task.origin_page is not None:
+        page = session.active_task.origin_page
     session.clarification = None
     session.failed_request = session.failed_plan = None
     session.attempting_plan = PlannedQuery(proposal, question, bound_target=obj, page=page)
     result.update(answerLanguage=options.language, responseStyle=options.style)
-    return SelectedTarget(question=question, options=options, proposal=proposal, obj=obj, page=page)
+    return SelectedTarget(
+        question=question,
+        options=options,
+        proposal=proposal,
+        obj=obj,
+        page=page,
+        terminal_call=choice.terminal_call,
+    )
 
 
 async def checked_detail(gpcs: GPCS, obj: SessionObject):
@@ -199,6 +212,7 @@ async def resolve_name(
     match: str = 'exact',
     candidate_limit: int,
     proposal: QueryPlan | None = None,
+    terminal_call: TerminalCall | None = None,
 ) -> NameResolution:
     try:
         kind = target.type or {'part_experiments': 'part', 'experiment_method': 'experiment'}.get(intent)
@@ -257,6 +271,7 @@ async def resolve_name(
             objects,
             method_directory=kind == 'method',
             plan=proposal,
+            terminal_call=terminal_call,
         )
         return NameResolution(offered_choice=True)
     except Failure as exc:
@@ -281,6 +296,7 @@ async def offer_related(
     obj: SessionObject | None,
     *,
     proposal: QueryPlan | None = None,
+    terminal_call: TerminalCall | None = None,
 ) -> None:
     candidates = [item for item in session.related if item['type'] == choice_type] if obj and obj == session.current else []
     if not candidates:
@@ -302,4 +318,4 @@ async def offer_related(
         result.update(status='clarification', summary=text(result['answerLanguage'], 'related_changed'))
         return
     intent: DataIntent = 'measurements' if choice_type == 'sample' else 'experiment_conditions'
-    offer_choice(result, session, question, intent, candidates, plan=proposal)
+    offer_choice(result, session, question, intent, candidates, plan=proposal, terminal_call=terminal_call)

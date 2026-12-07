@@ -1,641 +1,995 @@
-"""Bind proposed part association reads to their target, scope and requested rows."""
+"""
+Lean four-layer deterministic verification for v2 AgentAction proposals.
+
+Replaces positive phrase whitelists with:
+- Layer 1: Schema, tool capability, and tool-column consistency checks.
+- Layer 2: Objective grounding, ignore-current-page, and page/previous conflict guards.
+- Layer 3: High-precision asymmetric hard/soft omission and over-scope challenges.
+- Layer 4: Upstream GPCS verification and closed-enum exit convergence.
+"""
+
 from dataclasses import dataclass
 import re
 from typing import Literal
 
-from assistant.application.qa.AssociationIntent import (
-    DOUBLE_NEGATION_PREFIX, POSTPOSED_EXCLUDE_ZH, SCOPE_PATH, association_intent, association_wording,
-    requests_record_listing,
-)
-from assistant.application.qa.QueryIntent import (
-    ENTITY, QUOTED_NAME, display_operand, explicit_context_scope, numbered_mentions, requested_object_ids,
-    strip_inline_examples, typed_reference, without_format_examples,
+from assistant.application.conversation.Conversation import ActiveTask, QueryState
+from assistant.application.qa import TaskMerger
+from assistant.application.query.AgentProtocol import (
+    AskClarificationAction,
+    CatalogSearchCall,
+    ClarificationReasonCode,
+    DirectReplyAction,
+    DirectReplyKind,
+    ExperimentMethodCall,
+    ExperimentSearchCall,
+    MeasurementsCall,
+    MethodSearchCall,
+    ObjectDetailsCall,
+    PartExperimentsCall,
+    RecordMeasurementsCall,
+    ReportUnsupportedAction,
+    TerminalCall,
+    UnsupportedReasonCode,
 )
 from assistant.application.query.QueryPlan import (
-    DialogueAction, MissingSlot, ObjectAction, PlannedQuery, QueryPlan, SessionObject, Target, TargetKind, V2Proposal,
+    CATALOG_FIELDS,
+    Condition,
+    Host,
+    MAX_SEARCH_CONDITIONS,
+    MissingSlot,
+    QueryPlan,
+    SessionObject,
+    TargetKind,
+)
+from assistant.domain.Entities import public_fields_for
+from assistant.domain.Vocabulary import (
+    CHINESE_CONDITION_FIELD_ALIASES,
+    HOST_GROUP_ALIASES,
+    SPECIES_HOST_ALIASES,
 )
 
 
 @dataclass(frozen=True)
-class ExecutePlan:
+class ExecuteTerminal:
+    call: TerminalCall
     plan: QueryPlan
     question: str
-    requested_fields: tuple[str, ...] = ()
-    bound_target: SessionObject | None = None
-    page: SessionObject | None = None
+    requested_fields: tuple[str, ...]
+    requested_field_map: tuple[tuple[str, str], ...]
+    bound_target: SessionObject | None
+    page: SessionObject | None
+    from_selection: bool = False
 
 
 @dataclass(frozen=True)
-class ClarifyTask:
+class OfferConflictChoice:
+    call: TerminalCall
+    plan: QueryPlan
     question: str
-    missing: MissingSlot
-    target: TargetKind | None = None
-    plan: QueryPlan | None = None
-    previous: SessionObject | None = None
-    revision_base: PlannedQuery | None = None
+    page: SessionObject
+    previous: SessionObject
+
+
+@dataclass(frozen=True)
+class ClarifyAction:
+    missing_slot: MissingSlot
+    reason_code: ClarificationReasonCode
+    question: str
+    missing_target: TargetKind | None = None
     condition_field: str | None = None
-    condition_options: tuple[str, str] | None = None
-    keep_pending: bool = False
-    failed_target: Target | Literal['ambiguous'] | None = None
+    condition_options: tuple[str, ...] = ()
+    draft_call: TerminalCall | None = None
+    requested_field_map: tuple[tuple[str, str], ...] = ()
+    server_template: Literal['target_failed_or_page', 'target_failed_ambiguous'] | None = None
+    failed_page_id: str | None = None
+    failed_previous_label: str | None = None
 
 
 @dataclass(frozen=True)
-class DialogueReply:
-    action: DialogueAction
+class UnsupportedAction:
+    reason_code: UnsupportedReasonCode
     question: str
 
 
 @dataclass(frozen=True)
-class RetryFeedback:
+class DirectReplyOutcome:
+    reply_kind: DirectReplyKind
+    question: str
+
+
+@dataclass(frozen=True)
+class FeedbackRetry:
     issues: dict[str, str]
-    unlock: frozenset[str] = frozenset()
+    soft_codes: frozenset[str] = frozenset()
+    suggested_call: TerminalCall | None = None
 
 
-@dataclass(frozen=True)
-class SwitchToNew:
-    pass
-
-
-@dataclass(frozen=True)
-class HandoffLegacy:
-    plan: QueryPlan
-    clear_pending: bool = False
-
-
-GuardOutcome = ExecutePlan | ClarifyTask | DialogueReply | RetryFeedback | SwitchToNew | HandoffLegacy
-
-
-BOTH = {'direct-records', 'context-records'}
-_EACH_RECORD = re.compile(
-    r'逐条|每(?:一)?条(?:测量|记录)|'
-    r'\b(?:each|every|per)\s+(?:measurement|record|reading)\b|'
-    r"(?<!\bnot\s)(?<!n't\s)(?<!n’t\s)\b(?:show|list|return|give)\s+(?:(?:me|all|every|each|the)\s+)*measurements?\b|"
-    r'\b(?:record\s+IDs?|raw\s+values?|saved\s+values?|numerical\s+(?:results?|readings?|values?))\b|'
-    r'\bwith\s+measurements\s*[.!?]?\s*$', re.I,
+GuardOutcome = (
+    ExecuteTerminal
+    | OfferConflictChoice
+    | ClarifyAction
+    | UnsupportedAction
+    | DirectReplyOutcome
+    | FeedbackRetry
 )
-_EXPERIMENT_ROWS = re.compile(
-    r'每(?:一)?个实验|按实验(?:去重|分组|归)|哪些实验|'
-    r'\b(?:which\s+(?:experiments?|assays?|studies)|any\s+(?:experiments?|assays?|stud(?:y|ies))|'
-    r'(?:each|every|per)\s+(?:experiment|assay|study)|'
-    r'(?:experiment|assay|study)\s+IDs?|IDs?\s+(?:of|for)\s+(?:experiments?|assays?|studies))\b', re.I,
-)
-_ALL = re.compile(
-    r'(?:所有|全部|完整)(?:的)?(?:关联)?(?:实验|记录|清单)|'
-    r'\b(?:all|every)\s+(?:(?:linked|associated|catalog(?:ed)?)\s+)*(?:experiments?|assays?|stud(?:y|ies)|records?)\b|'
-    r'\bcomplete\s+(?:list|set)\b', re.I,
-)
-_DIRECT_TERM = re.compile(
-    r'(?:非|不|未)直接|直接(?:测|定量|检测|表征|评估|关联|联系|引用|涉及|标记|作用|记录|连接|连到|对应|的)|实测|'
-    r'\bdirect(?:ly)?(?:\s+(?:on|against|targeting|measur\w*|quantif\w*|assay\w*|test\w*|characteriz\w*|evaluat\w*|assess\w*|profil\w*|'
-    r'link\w*|associat\w*|relat\w*|referenc\w*|cit\w*|record\w*|connected|ones?|'
-    r'us(?:e[sd]?|ing)\s+(?:(?:this|that|the)\s+)?(?:parts?(?!\s+(?:names?|titles?|ids?|numbers?|labels?|headers?|headings?|columns?)\b)|it)\b)'
-    r'|[-\s]+(?:only|records?|measurements?|links?|associations?|relationships?|matches?|experiments?|assays?|stud(?:y|ies))\b)|'
-    r'\bdirect(?=\s+(?:and|or)\s+(?:(?:genetic|biological)[-\s]+)?(?:background|context)\b)|'
-    r'\b(?:measur\w*|quantif\w*|assay\w*|test\w*|characteriz\w*|evaluat\w*|assess\w*|profil\w*|recorded|linked|associated|referenced|used)\s+directly\b|\bnon-direct\b', re.I,
-)
-_CONTEXT_ZH = r'(?:(?:表达框|质粒|载体)\s*[/／、]\s*)?(?:(?:遗传|生物)?背景|(?:遗传|生物|基因)?上下文)'
-_CONTEXT_TERM = re.compile(
-    r'(?:(?:经(?:由|过)?|通过|沿|由)\s*)?(?:遗传|生物)?背景(?:关联|联系|关系|匹配|记录|测量|实验|的|连)|'
-    r'(?:(?:经(?:由|过)?|通过|沿|由)\s*)(?:(?:表达框|质粒|载体)\s*[/／、]\s*)?(?:遗传|生物|基因)?上下文(?:关联|联系|关系|匹配|记录|测量|实验|的|连)?|'
-    r'(?:(?:表达框|质粒|载体)\s*[/／、]\s*)?(?:遗传|生物|基因)?上下文(?:关联|联系|关系|匹配|记录|测量|实验|连)|'
-    r'(?:遗传|生物)(?:背景|上下文)|间接(?:关联|联系|记录|测量|实验|的)|'
-    r'\b(?:(?:via|through)\s+(?:(?:a|the|its)\s+)?(?:(?:genetic|biological)\s+)?(?:contexts?|backgrounds?)|'
-    r'(?:genetic|biological)[-\s]+(?:contexts?|backgrounds?)|'
-    r'context(?:ual)?[-\s]+(?:only|records?|measurements?|links?|associat\w*|relat\w*|matches?|experiments?|assays?|ones?)|'
-    r'contextually\s+(?:associated|related|linked)|'
-    r'background[-\s]+(?:only|records?|measurements?|links?|associat\w*|relat\w*|matches?|experiments?|assays?)|'
-    r'indirect(?:ly)?[-\s]+(?:associated|related|linked|records?|measurements?|ones?)|non-context)\b', re.I,
-)
-_BACKGROUND = re.compile(rf'(?:经(?:由|过)?|通过|沿|由){_CONTEXT_ZH}|(?:背景|上下文)关联|\b(?:genetic background|via (?:the )?context|context.only)\b', re.I)
-_UNION = re.compile(
-    rf'(?:直接|实测)[^，。；;.!?]{{0,35}}(?:还是|和|与|及|或|、)[^，。；;.!?]{{0,18}}{_CONTEXT_ZH}|'
-    rf'{_CONTEXT_ZH}[^，。；;.!?]{{0,20}}(?:还是|和|与|及|或|、)[^，。；;.!?]{{0,16}}(?:直接|实测)|'
-    rf'不仅[^。；;！？!?\n]{{0,30}}(?:直接|实测)[^。；;！？!?\n]{{0,20}}[也还][^。；;！？!?\n]{{0,20}}{_CONTEXT_ZH}|'
-    r'\b(?:direct\w*|measurement)\b[^,.!?;]{0,48}\b(?:and|or)\b[^,.!?;]{0,25}\b(?:context|background)\b|'
-    r'\b(?:context|background)\b[^,.!?;]{0,35}\b(?:and|or)\b[^,.!?;]{0,35}\bdirect(?:ly)?\b|'
-    r'\bnot\s+(?:only|just)\b[^.!?;]{0,40}\bdirect\w*\b[^.!?;]{0,30}\balso\b[^.!?;]{0,30}\b(?:context|background)\b', re.I,
-)
-_FILTER = re.compile(r'(?:宿主|培养基|温度|浓度|\b(?:host|medium|temperature|concentration))\s*(?:等于|大于|小于|限定为|为|[=<>]|\b(?:equals?|above|below|greater|less)\b)', re.I)
-WRITE_INTENT = re.compile(
-    r'(?:请|帮我|现在)\s*(?:删除|上传|写入|修改数据库|保存新值)|'
-    r'(?:写入|修改|更新|覆盖)\s*数据库|保存新值|'
-    r'^\s*(?:please\s+)?(?:delete|upload|overwrite|insert|save\s+(?:a\s+)?new\s+value)\b',
+
+_RECORD_ONLY_COLUMNS = frozenset(('recordId', 'measurementName', 'value', 'unit'))
+_RESERVED_CATALOG_CHARS = re.compile(r'[,=<>@#\x00-\x1f\x7f-\x9f]')
+_INTERNAL_CODE_RE = re.compile(r'^[a-z0-9_]+(?:\.[a-zA-Z0-9_\[\]]+)+$|^[a-z]+_[a-z0-9_]+$')
+
+_QUOTED_TEXT = re.compile(r'["“「『`\']([^"”」』`\'\r\n]{1,200})["”」』`\']')
+_FORMAT_EXAMPLE = re.compile(
+    r'[（(]\s*(?:例如|比如|如|示例|举例|格式如|\be\.g\.|\bfor\s+example)[^）)\r\n]{0,80}[）)]|'
+    r'(?:例如|比如|示例|举例|\be\.g\.)\s*[:：]?\s*[^，,。；;！？!?\r\n]{1,60}',
     re.I,
 )
+_COLUMN_CONTEXT = re.compile(
+    r'(?:表头|列名|列标题)\s*(?:写(?:成|为)?|设(?:成|为)?|用|叫|为|是|[:：])?\s*[^，,。；;！？!?\r\n]{1,40}|'
+    r'\b(?:column|header|heading)\s+(?:named|called|labeled|labelled|titled)\s+[^,.;!?\r\n]{1,40}|'
+    r'(?:不要|去掉|省略|排除)\s*(?:显示|列出)?\s*(?:直接|背景|上下文|关联)[^，,。；;！？!?\r\n]{0,12}(?:列|表头|字段)|'
+    r"\b(?:omit(?:ting)?|exclud(?:e|es|ing)|hid(?:e|ing)|remov(?:e|es|ing)|drop(?:ping)?|"
+    r"(?:do\s+not|don['’]t)\s+(?:show|include|display))\s+(?:the\s+)?"
+    r'(?:(?:genetic|biological)\s+)?(?:background|context|direct|relationship)[^,.;!?\r\n]{0,24}\b(?:column|header|heading|field)s?\b',
+    re.I,
+)
+_EXCLUDED_CLAUSE = re.compile(
+    r'(?:忽略|不要用|别用|不用|别管|不看|排除|不是|并非)\s*(?:当前页|本页|这页)?\s*'
+    r'(?:[（(][^）)\r\n]{0,30}[）)]|(?:实验|元件|方法|背景|校准|part|experiment|method|context|calibration)\s*#?\s*\d{1,20})|'
+    r'\b(?:ignore|disregard|do\s+not\s+use|don[\'’]t\s+use|exclude|not)\s+(?:the\s+)?'
+    r'(?:current\s+page\s*(?:\([^)\r\n]{0,30}\))?|(?:part|experiment|method|context|calibration)\s*#?\s*\d{1,20})\b',
+    re.I,
+)
+
+_IGNORE_PAGE = re.compile(
+    r'(?:忽略|不要用|别用|不用|不是|不看|别管)\s*(?:当前页|本页|这页|当前页面|这个页面)|'
+    r'\b(?:ignore|disregard|do\s+not\s+use|don[\'’]t\s+use|not)\s+(?:the\s+)?(?:current|this)\s+page\b',
+    re.I,
+)
+_EXPLICIT_PAGE_SCOPE = re.compile(
+    r'(?:当前页(?:面)?|本页(?:面)?|这(?:一)?页(?:面)?)|\b(?:this|the\s+current|current)\s+page\b',
+    re.I,
+)
+_EXPLICIT_PREV_SCOPE = re.compile(
+    r'(?:刚才|上(?:一)?次|上(?:一)?轮|之前(?:那个|查过|那条)|前(?:一个|次))|'
+    r'\b(?:previous|earlier|last\s+(?:one|query|object|experiment|part|method|context))\b',
+    re.I,
+)
+
 _SAFE_READ_PHRASE = re.compile(
     r'保存的值|已保存的值|(?<!修改)(?<!更新)(?<!删除)(?<!覆盖)(?<!改写)原(?:始)?值|登记的值|存储的值|'
     r'\b(?<!modify\s)(?<!update\s)(?<!delete\s)(?:saved|stored|raw|recorded)\s+values?\b',
     re.I,
 )
-_EXTERNAL_OR_WRITE = re.compile(
-    r'(?:写入|上传|覆盖|插入|新增|创建)(?:\s*(?:数据库|数据|记录|实验|元件|方法|新值|到))|'
-    r'(?:修改|更新|删除)(?:\s*(?:数据库|原值|测量值|实验|元件|方法|数据记录))|'
-    r'(?:测量值|原值|数值|记录|实验|元件|方法)[^，,。；;！？!?\n]{0,8}(?:修改|更新|改写)(?:为|成)|'
+_QUERY_REVISION_VERB = re.compile(
+    r'(?:去掉|删除|移除|删掉|修改|更改|改动|替换|改一下)\s*(?:这个|那个|原(?:来|有)?的?|刚才的?)?\s*'
+    r'(?:筛选|条件|上限|下限|温度上限|温度下限|时间上限|时间下限|列|输出列|展示列|来源列|宿主|记录号|记录编号|字段)|'
+    r'(?:条件|上限|下限|筛选|列|宿主|记录号)\s*(?:去掉|删除|删掉|移除|修改|改(?:成|为))|'
+    r'\b(?:remove|delete|drop|update|change|modify)\s+(?:the\s+)?'
+    r'(?:filter|condition|upper\s+bound|lower\s+bound|bound|column|host|record\s+id|query)\b',
+    re.I,
+)
+_READONLY_OR_EXTERNAL = re.compile(
+    r'(?:写入|上传|覆盖|插入|新增|创建)\s*(?:数据库|数据|记录|实验|元件|方法|新值|到)|'
+    r'(?:修改|更新|删除)\s*(?:数据库|原值|测量值|实验|元件|方法|数据记录)|'
+    r'(?:测量值|原值|数值)\s*(?:修改|更新|改写)(?:为|成)|'
     r'(?:请|帮我|现在)\s*(?:写入|保存新值|上传|删除数据库|覆盖|插入)|'
-    r'并\s*(?:上传|保存|写入|删除|修改)|'
-    r'调用(?:其他|外部)(?:的)?(?:API|接口|服务)|外部(?:API|接口|数据库|来源|网站)|'
+    r'(?:保存|写入)\s*新值|'
+    r'调用(?:其他|外部)(?:的)?(?:API|接口|服务)|外部(?:API|接口|数据库|来源|网站)|联网搜索|'
     r'https?://|'
-    r'\b(?:pubmed|google\s+scholar|external\s+(?:api|database|source|service)|other\s+api)\b|'
-    r'\b(?:delete|upload|overwrite|insert|modify|update)\s+(?:the\s+)?(?:experiment|part|method|record|value|data|it)\b|'
-    r'\bsave\s+(?:it|the\s+new|a\s+new)\b',
-    re.I,
-)
-_WRITE = WRITE_INTENT
-
-
-def is_readonly_or_external(message: str) -> bool:
-    """Return True when message asks for a write operation or external API/source outside GPCS read-only scope."""
-    wording = strip_inline_examples(message)
-    semantic = QUOTED_NAME.sub(' ', wording)
-    masked = _SAFE_READ_PHRASE.sub(' ', semantic)
-    return bool(WRITE_INTENT.search(masked) or _EXTERNAL_OR_WRITE.search(masked))
-
-
-AFTER_TABLE = re.compile(
-    r'(?:来源|出处|链接)[^，,。；;！？!?\n]{0,12}(?:表(?:格)?(?:[的之])?(?:后|下|外)|(?:放|列|附|写|置|挪|移)(?:在|于|到|至)?(?:下面|下方|底部|后面))|'
-    r'表(?:格)?(?:[的之])?(?:后|下|外)[^，,。；;！？!?\n]{0,12}(?:来源|出处|链接)|'
-    r'(?:sources?|links?|references?|citations?)[^,.!?;:\n]{0,24}\b(?:after|below|beneath|under|outside)\s+(?:the\s+)?table\b|'
-    r'\b(?:after|below|beneath|under|outside)\s+(?:the\s+)?table\b[^,.!?;:\n]{0,24}(?:sources?|links?|references?|citations?)\b|'
-    r'(?:sources?|links?|references?|citations?)\s+(?:(?:go|placed|listed|attached|separately)\s+)?(?:underneath|at\s+the\s+bottom|below(?=\s*(?:[,.!?;:\n]|$)))|'
-    r'\bin\s+(?:the\s+)?table\s*[,;]?\s*(?:then|followed\s+by)\s+(?:the\s+)?(?:source\s+links?|sources?|citations?)\b',
+    r'\b(?:pubmed|ncbi|uniprot|blast|google\s+scholar|external\s+(?:api|database|source|service)|other\s+api)\b|'
+    r'\b(?:delete|upload|overwrite|insert|modify|update)\s+(?:the\s+)?(?:database|experiment|part|method|record|value|data)\b|'
+    r'\bsave\s+(?:it|the\s+new|a\s+new)\s+value\b',
     re.I,
 )
 
+_INEQUALITY_OP = re.compile(r'!=|<>|≠|不等于|并非等于|\b(?:is\s+)?not\s+equal\s+to\b', re.I)
+_CROSS_RECORD = re.compile(
+    r'(?:不同|分开|跨)\s*(?:测量)?记录(?:分别)?满足|不要求同一(?:条)?记录|'
+    r'\b(?:separate|different|across)\s+(?:measurement\s+)?records?\b',
+    re.I,
+)
+_FILTER_OR_CUE = re.compile(
+    r'(?:等于|为|是|[=<>≥≤]|大于|小于|高于|低于|包含|\b(?:equals?|is|above|below|greater|less|contains?)\b)'
+    r'[^，,。；;！？!?\r\n]{1,30}(?:或者|或|\bor\b)\s*[^，,。；;！？!?\r\n]{1,30}',
+    re.I,
+)
+_DISPLAY_OR_NOISE = re.compile(r'(?:编号|名称|来源|单位|列|表格|实验清单|逐条测量|或者直接|还是)', re.I)
 
-def normalize_source_placement(plan: QueryPlan, message: str, *, previous: QueryPlan | None = None) -> None:
-    """Keep sourcePlacement='afterTable' only when explicitly requested or inherited from a prior turn."""
-    semantic = QUOTED_NAME.sub(' ', without_format_examples(message))
-    if AFTER_TABLE.search(semantic):
-        plan.presentation.sourcePlacement = 'afterTable'
-    elif plan.presentation.sourcePlacement == 'afterTable':
-        if not (previous is not None and previous.presentation.sourcePlacement == 'afterTable'):
-            plan.presentation.sourcePlacement = 'default'
-_NEGATED = re.compile(r'(?:例如|举例|示例|不是|不要|排除|\b(?:not|ignore|exclude|example))\s*[:：]?\s*$', re.I)
-_PAREN_INTERJECTION = re.compile(
-    r'[，,]\s*(?:in\s+fact|actually|specifically|that\s+is|i\.e\.|namely|indeed|事实上|实际上|也就是说|即)\s*[，,]', re.I,
-)
-_INTERNAL_NEG_TERM = re.compile(r'(?:非|不|未)直接|\bnon-(?:direct|context)\b', re.I)
-_DOUBLE_NEGATION_PHRASE = re.compile(
-    r"(?:不要|别|不用|不必|无需|不能|不可|不得|非|不|"
-    r"\b(?:do\s+not|don['’]t|cannot|can['’]t|never|not|without))\s*"
-    r"(?:把|将)?\s*(?:排除|剔除|忽略|省略|去掉|除去|"
-    r"\b(?:exclud\w*|omit\w*|leav(?:e|ing)\s+out|filter(?:ing)?\s+out|drop(?:ping)?|skip(?:ping)?)\b)", re.I,
-)
-_NEGATED_ONLY_CLAUSE = re.compile(
-    r"(?:不要|并非|不是|不)\s*(?:只|仅|限(?:于|定为))|\bnot\s+(?:only|just)\b|"
-    r"\b(?:(?:do\s+not|don['’]t|never)\s+(?:limit|restrict)(?:\s+(?:the\s+|this\s+|these\s+|our\s+|my\s+)?\w+){0,3}\s+to|"
-    r"(?:not|never)\s+(?:limited|restricted)\s+to)\s+(?:direct|context|background)[-\s]+only\b",
+_DISPLAY_VERBS = re.compile(
+    r'直接\s*(?:把[^，,。；;！？!?\r\n]{0,20}(?:列|给|展示|显示|输出|返回)|(?:列出?|列给我|告诉|给出?|给我|展示|显示|输出|返回|标出|标记))|'
+    r'\bdirectly\s+(?:list|show|display|give|return|tell)\b|'
+    r'\b(?:list|show|display|give|return)\b[^,.!?;]{0,40}\bdirectly\b(?=\s*(?:[,.;!?]|$))',
     re.I,
 )
-_POSTPOSED_EXCLUDE_ZH_TAIL = re.compile(
-    r'^[^,，;.!?。；！？\n]{0,12}?' + POSTPOSED_EXCLUDE_ZH.pattern[1:],
-)
-_POSTPOSED_EXCLUDE_EN_TAIL = re.compile(
-    r'^[^,，;.!?。；！？\n]{0,40}\b(?:is|are|were|should\s+be|must\s+be|be)\s+'
-    r'(?:excluded|omitted|dropped|left\s+out|filtered\s+out|skipped)\b', re.I,
-)
-_POSTPOSED_DOUBLE_NEG = re.compile(
-    r'^[^,，;.!?。；！？\n]{0,40}\b(?:is|are|were|should\s+be|must\s+be|be)\s+'
-    r'(?:not|never)\s+(?:excluded|omitted|dropped|left\s+out|filtered\s+out|skipped)\b', re.I,
-)
-_NO_SCOPE_NEG = (
-    r'\bno\b(?=\s*(?:$|'
-    r'(?:(?:non-)?(?:direct\w*|indirect\w*|context\w*|background\w*|genetic|biological|'
-    r'other|such|further|more|associated|linked|related)\b|'
-    r'(?:records?|measurements?|experiments?|associations?|links?|matches?|rows?|ones?)\b)))'
-)
-_QUOTE_DROP_SKIP = (
-    r'\b(?:drop(?:s|ped|ping)?|skip(?:s|ped|ping)?)'
-    r'(?=\s+(?:(?:all|the|any|those|such|only)\s+)*'
-    r'(?:(?:non-)?(?:direct\w*|indirect\w*|context\w*|background\w*|genetic|biological)\b(?!(?:\s+\w+)?\s+(?:page|tab|view|pane)\b)|'
-    r'(?:experiments?|assays?|stud(?:y|ies)|associations?|links?|relationships?|records?|measurements?)\b(?!\s+(?:page|tab|view|pane)\b)))'
-)
-_LOCAL_DROP_SKIP = (
-    r'\b(?:drop(?:s|ped|ping)?|skip(?:s|ped|ping)?)(?:\s+(?:all|the|any|those|such|only))*'
-    r'(?:\s+(?:experiments?|assays?|stud(?:y|ies)|records?|measurements?|rows?)(?!\s+(?:page|tab|view|pane)\b)'
-    r'\s+(?:(?:with|having)\s+(?:(?:a|the)\s+)?|(?:made|recorded|taken|associated|related|linked|that|which)\s+)?)?\s*$'
-)
-_SCOPE_NEGATION_TOKEN = re.compile(
-    r'排除|剔除|不要|不包括|不包含|不能|不可|不得|非|不是|不算|不含|不计入|除去|没有|未曾|'
-    r'(?:不|未)\s*(?=直接|实测|经|通过|背景|上下文|间接)|'
-    r"\b(?:exclud\w*|omit\w*|leav(?:e[sd]?|ing)\s+out|left\s+out|filter(?:s|ed|ing)?\s+out|"
-    r"except|without|not|never|cannot|can['’]t|"
-    rf"(?:don|doesn|didn|isn|aren|wasn|weren|won)['’]t)\b|{_QUOTE_DROP_SKIP}|{_NO_SCOPE_NEG}|\bnon-",
+_DOUBLE_NEGATION = re.compile(
+    r"(?:不要|别|不用|无需|不能|不可)\s*(?:把|将)?\s*(?:排除|剔除|忽略|省略|去掉|漏掉)|"
+    r"(?:不要|并非|不是)\s*(?:只|仅)|"
+    r"\b(?:do\s+not|don['’]t|never)\s+(?:exclude|omit|drop|skip|ignore|limit\s+to)\b|"
+    r'\bnot\s+(?:only|just)\b',
     re.I,
 )
-_DIRECT_PREFIX_NEG = re.compile(r'(?:\bnon-|(?:非|不|未)\s*)$', re.I)
-_LOCAL_SCOPE_NEGATION = re.compile(
-    r'排除|剔除|不要|不包括|不包含|不能|不可|不得|不是|不算|不含|不计入|除去|没有|未曾|'
-    r"\b(?:exclud(?:e|es|ing)|omit(?:ting)?|leav(?:e[sd]?|ing)\s+out|left\s+out|filter(?:s|ed|ing)?\s+out|"
-    r"except|without|not|never|cannot|can['’]t|"
-    rf"(?:don|doesn|didn|isn|aren|wasn|weren|won)['’]t)\b|{_LOCAL_DROP_SKIP}|{_NO_SCOPE_NEG}", re.I,
-)
-_ONLY_COMPOUND = re.compile(r'[-\s]only\b', re.I)
-_ADDITIVE_INCLUDE = re.compile(
-    r'(?:^|\b)(?:include|including|add|adding|count|counting|also)\b|\btoo\b|\bas\s+well\b|也|以及|都算|计入',
-    re.I,
-)
-_SCOPE_CLAUSE_END = re.compile(r'[，,。；;！？!?\n]|\.(?=\s|$)')
-_REQUEST_VERBS = frozenset({
-    'show', 'give', 'list', 'return', 'want', 'need', 'include', 'display', 'report', 'provide', 'keep',
-})
-_CONTRAST_SPLIT = re.compile(
-    r'\b(?:but|rather|instead)\b|而是|但是?|不过|'
-    r'(?:(?P<prev>\b[A-Za-z]+)\s+)?\band\s+(?=(?:show|give|list|return|want|need|include|display|report|provide|keep|only)\b)',
-    re.I,
-)
-_DISPLAY_CONTEXT = re.compile(
-    r'表头|列名|列标题|'
-    r'\b(?:column\s+(?:label|header|heading|name|title|named|called|labeled|labelled)|'
-    r'table\s+(?:header|heading|title)|as\s+(?:a|the)\s+(?:column|header|heading|label))\b', re.I,
-)
-_V2_DISPLAY_VERBS = re.compile(
-    r'(?P<drop>直接)\s*(?=把[^，,。；;！？!?\n]{0,24}(?:列(?:出来?|给(?:我)?)|给(?:出|我)|展示|显示|输出|返回))|'
-    r'(?P<drop2>直接\s*标(?:出|记))\s*(?=(?:(?:该|这(?:个|项)|那(?:个|项))?\s*(?:元件|实验|记录|方法)'
-    r'(?:[和与及、]\s*(?:元件|实验|记录|方法))*)\s*(?:的\s*)?(?:名(?:称|字)?|编号|ID\b))|'
-    r'直接\s*(?:列(?:出来?|给(?:我)?)|给(?:出|我)|展示|显示|输出|返回)|'
-    r'\bdirectly\s+(?:list|show|display|give|return)\b'
-    r'(?=\s+(?:(?:all|every|each|the|associated|linked|related)\s+)*(?:experiments?|measurements?|records?|IDs?|sources?|results?|them)\b)|'
-    r'\b(?:list|show|display|give|return)\b'
-    r'(?:(?!\b(?:measur\w*|referenc\w*|cit\w*|us(?:e[sd]?|ing)|made)\b)[^,.!?;]){0,60}'
-    r'\b(?P<drop3>directly)\b(?=\s*(?:[,.;!?]|$))', re.I,
-)
-_V2_LABEL_PHRASE = (
-    r'(?:(?:genetic|biological)[-\s]+)?(?:direct|background|context)'
-    r'(?:[-\s]+(?:only|associations?|links?|relations?|records?|measurements?))?'
-)
-_V2_BARE_LABELS = re.compile(
-    r'(?:表头|列名)\s*(?:写(?:成|为)?|设(?:成|为)?|用|叫|为|是|标注|标明|标清|[:：])\s*(?:直接|背景|上下文|间接)(?:关联|联系|测量|记录)?|'
-    rf'\b(?:{_V2_LABEL_PHRASE}\s+as\s+(?:(?:a|the)\s+)?(?:caption|column(?:\s+(?:heading|name|label))?|(?:table\s+)?(?:header|heading|title))|'
-    rf'(?:label|mark|name|title)\s+(?:the\s+)?(?:(?:column|table)\s+)?(?:column|header|heading|label|title)\s+(?:as\s+)?{_V2_LABEL_PHRASE}|'
-    rf'(?:column|header|heading|field)\s+(?:named|called|labeled|labelled|titled)\s+{_V2_LABEL_PHRASE})\b',
-    re.I,
-)
-_OMITTED_COLUMN = re.compile(
-    r"\b(?:omit(?:ting)?|exclud(?:e|es|ing)|remov(?:e|es|ing)|skip(?:ping)?|drop(?:ping)?|hid(?:e|ing)|"
-    r"(?:do\s+not|don['’]t)\s+(?:show|include|display)|without(?:\s+showing)?)\s+(?:the\s+)?"
-    r'(?:(?:genetic|biological)\s+)?(?:background|context|direct|relationship)'
-    r'(?:\s+(?:associations?|links?|records?|measurements?|type|info|information|status|kind))?\s+(?:column|label|header|heading|field)s?\b|'
-    r'(?:排除|删除|去掉|去除|省略|忽略|不(?:要|用|必)?(?:显示|展示|列出|包含)?)(?:显示)?'
-    r'(?:遗传|生物)?(?:背景|上下文|直接|关联)(?:类别|类型|信息|关系)?(?:这(?:一)?列|列名|表头|列|栏|字段)', re.I,
-)
-_ONLY_SCOPE = re.compile(
-    rf'(?:仅|只)(?:要|看|收|算|查|列出?|保留)?\s*(?:直接|实测|(?:经(?:由|过)?|通过|由)?{_CONTEXT_ZH})|'
-    r'\b(?:only|solely)\s+(?:(?:the|those)\s+)?(?:direct\w*|context\w*|background\w*|(?:via|through)\s+(?:the\s+)?(?:genetic\s+)?(?:context|background))\b|'
-    r'\b(?:direct|context|background)[-\s]+only\b',
-    re.I,
-)
-_ONLY_PREFIX = re.compile(
-    r'(?:仅|只)(?:要|看|收|算|查|列出?|保留|包[括含]|含)?\s*$|'
-    r'\b(?:only|solely)\s+(?:including\s+)?(?:(?:the|those|experiments?|records?|measurements?)\s+){0,2}$', re.I,
-)
-_QUOTE_PAIRS = (('「', '」'), ('『', '』'), ('“', '”'), ('"', '"'), ('‘', '’'), ("'", "'"), ('《', '》'), ('`', '`'))
-_NAME_FRAGMENT = re.compile(r'(?:名(?:字|称)?[^，。；]{0,12}(?:包含|含有)|\bnames?\s+(?:(?:that|which)\s+)?contain\w*|\bname fragment\b)', re.I)
-_DEICTIC = re.compile(r'本页|这页|当前|该元件|这个元件|它|上一|刚才|\b(?:this|current|previous|that|it|its|above)\b', re.I)
-_ANY_ENTITY_DEICTIC = re.compile(
-    rf'本页|这页|当前|上一|刚才|它|(?:该|这(?:个|项)|那(?:个|项))\s*(?:{ENTITY}|样本)|'
-    r'\b(?:this|current|previous|that|it|its|above)\b',
-    re.I,
-)
-_CHOOSE_RELATED_CUE = re.compile(
-    r'哪(?:一个|个)?样本|有哪些样本|哪(?:一个|个)?关联实验|\bwhich\s+(?:sample|experiment)\b',
-    re.I,
-)
-_BOTH_WIDENING = re.compile(
-    r'两类(?:关联|关系)?(?:都|均|全部|一起|全(?:要|看|列|查|收))|'
-    rf'(?:直接|实测)和{_CONTEXT_ZH}(?:都|均|全部)|'
+_UNION_SCOPE = re.compile(
+    r'两类(?:关联|关系)?(?:都|均|全部|一起|全要)|(?:不仅|不止)[^。；;！？!?\r\n]{0,24}(?:也|还)|'
     r'\bboth\s+(?:(?:relationship|association)\s+)?(?:kinds?|types?|scopes?)\b|'
-    r'\b(?:include|show|use|restore|all)\s+both\b',
+    r'\b(?:direct\w*)\b[^,.!?;]{0,30}\b(?:and|or)\b[^,.!?;]{0,25}\b(?:context|background)\b|'
+    r'\b(?:context|background)\b[^,.!?;]{0,30}\b(?:and|or)\b[^,.!?;]{0,25}\bdirect\w*\b|'
+    r'直接[^，,。；;！？!?\r\n]{0,18}(?:和|与|及|还是|以及)[^，,。；;！？!?\r\n]{0,18}(?:背景|上下文)|'
+    r'(?:背景|上下文)[^，,。；;！？!?\r\n]{0,18}(?:和|与|及|还是|以及)[^，,。；;！？!?\r\n]{0,18}直接',
     re.I,
 )
+_EXCL_CONTEXT = re.compile(
+    r'(?:排除|剔除|不要|不包括|不包含|不含|去掉|除去|不计入|不算)\s*(?:仅|只)?\s*(?:经(?:由|过)?|通过)?\s*(?:遗传|生物)?(?:背景|上下文|间接)|'
+    r'\b(?:exclude|excluding|omit|omitting|without|no|drop|dropping)\s+(?:(?:the|any|all|those|experiments?|records?|measurements?|rows?|ones?)\s+){0,3}'
+    r'(?:(?:associated|linked|related|made|recorded)\s+)?(?:(?:only|solely)\s+)?(?:(?:via|through)\s+)?(?:(?:a|the)\s+)?'
+    r'(?:(?:genetic|biological)\s+)?(?:context|background|indirect)\b',
+    re.I,
+)
+_EXCL_DIRECT = re.compile(
+    r'(?:排除|剔除|不要|不包括|不包含|不含|去掉|除去|不计入|不算|非)\s*(?:仅|只)?\s*(?:直接|直接关联|直接测量)|'
+    r'\b(?:exclude|excluding|omit|omitting|without|no|non-)\s*(?:(?:the|any|all|those|experiments?|records?|measurements?|rows?|ones?)\s+){0,3}'
+    r'(?:(?:associated|linked|related|made|recorded)\s+)?(?:(?:only|solely)\s+)?direct\b',
+    re.I,
+)
+_ONLY_DIRECT = re.compile(
+    r'(?:仅|只)(?:要|看|查|列出?|保留|含|算|限(?:于|定为))?\s*直接|'
+    r'\b(?:only|solely)\s+(?:the\s+)?direct\b|\bdirect[-\s]+only\b',
+    re.I,
+)
+_ONLY_CONTEXT = re.compile(
+    r'(?:仅|只)(?:要|看|查|列出?|保留|含|算|限(?:于|定为))?\s*(?:经(?:由|过)?|通过)?\s*(?:遗传|生物)?(?:背景|上下文|间接)|'
+    r'\b(?:only|solely)\s+(?:the\s+)?(?:(?:via|through)\s+(?:the\s+)?)?(?:(?:genetic|biological)\s+)?(?:context|background|indirect)\b|'
+    r'\b(?:context|background)[-\s]+only\b',
+    re.I,
+)
+_POS_DIRECT = re.compile(
+    r'直接(?:关联|引用|测量|定量|测得|记录)|'
+    r'\bdirectly\s+(?:associated|linked|related|referencing|measuring|measured|quantified)\b|'
+    r'\bdirect\s+(?:associations?|links?|records?|measurements?)\b',
+    re.I,
+)
+_POS_CONTEXT = re.compile(
+    r'(?:经(?:由|过)?|通过)\s*(?:遗传|生物)?(?:背景|上下文)|(?:遗传|生物)?背景关联|上下文关联|间接关联|'
+    r'\b(?:via|through)\s+(?:a\s+|the\s+)?(?:(?:genetic|biological)\s+)?(?:context|background)\b|'
+    r'\b(?:context|background)[-\s]+(?:associated|linked|records?|measurements?)\b|\bindirectly\s+associated\b',
+    re.I,
+)
+_ASSOC_ALL_EXPERIMENT_ROWS = re.compile(
+    r'(?:这些|相关|关联)实验(?:里|中|内)的?\s*(?:全部|所有)(?:测量)?(?:行|记录)|'
+    r'(?:包括|含)\s*(?:未提及|无关|不涉及)(?:该|这个)?元件的?(?:测量)?(?:行|记录)|'
+    r'\ball\s+measurements?\s+(?:in|inside|within|from)\s+those\s+experiments?\b|'
+    r'\bincluding\s+(?:rows|records|measurements?)\s+unrelated\s+to\b',
+    re.I,
+)
+_DUAL_BOUND_RANGE = re.compile(
+    r'(?<!\d)\d+(?:\.\d+)?\s*(?:~|～|到|至|-|–)\s*\d+(?:\.\d+)?\s*(?:[A-Za-z°℃%]+)?\s*(?:之间|以内)?|'
+    r'\bbetween\s+\d+(?:\.\d+)?\s+and\s+\d+(?:\.\d+)?\b|'
+    r'\d+(?:\.\d+)?\s*(?:<=?|≤)\s*[A-Za-z\u4e00-\u9fff_ ]{1,24}\s*(?:<=?|≤)\s*\d+(?:\.\d+)?',
+    re.I,
+)
+_COMPARISON_CLAUSE = re.compile(
+    r'(?:>=|<=|≥|≤|>|<|==?|＝|大于(?:或)?等于|小于(?:或)?等于|不低于|不超过|大于|小于|高于|低于|等于|'
+    r'\b(?:greater\s+than(?:\s+or\s+equal\s+to)?|less\s+than(?:\s+or\s+equal\s+to)?|at\s+least|at\s+most|above|below|equals?)\b)',
+    re.I,
+)
+_HOST_COMP_PREFIX = re.compile(r'(?:宿主(?:标签)?|\bhost(?:\s+label)?)\s*$', re.I)
+_ALL_RANGE_CUE = re.compile(
+    r'(?:全部|所有|完整)(?:的)?(?:关联|匹配|命中)?(?:实验|方法|清单|列表)|'
+    r'\b(?:all|every)\s+(?:(?:linked|associated|matching|matched)\s+)?(?:experiments?|methods?|titles?)\b|'
+    r'\bcomplete\s+(?:list|set)\b',
+    re.I,
+)
+_FULLWIDTH_TRANS = str.maketrans('０１２３４５６７８９', '0123456789')
+_CHINESE_NUMS = {'零': 0, '一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9}
 
 
-def part_read(proposal: V2Proposal) -> bool:
-    action = proposal.action
-    return isinstance(action, ObjectAction) and action.target.type == 'part' and action.tool in ('measurements', 'part_experiments')
+def clean_semantic_text(text: str) -> str:
+    """Strip quoted names, inline format examples, and column-header contexts."""
+    cleaned = _FORMAT_EXAMPLE.sub(' ', text)
+    cleaned = _QUOTED_TEXT.sub(' ', cleaned)
+    cleaned = _COLUMN_CONTEXT.sub(' ', cleaned)
+    return cleaned
 
 
-def references_context(message: str) -> bool:
-    return bool(_DEICTIC.search(message))
+def strip_excluded_and_examples(text: str) -> str:
+    cleaned = _FORMAT_EXAMPLE.sub(' ', text)
+    cleaned = _EXCLUDED_CLAUSE.sub(' ', cleaned)
+    return cleaned
 
 
-def references_context_any_kind(message: str) -> bool:
-    return bool(_ANY_ENTITY_DEICTIC.search(message) or typed_reference(message) is not None)
-
-
-def choose_related_cue(message: str) -> bool:
-    return bool(_CHOOSE_RELATED_CUE.search(message))
-
-
-def requests_complete(message: str) -> bool:
-    return bool(_ALL.search(message))
-
-
-def _target_issue(proposal: V2Proposal, wording: str, page: SessionObject | None,
-                  previous: SessionObject | None) -> str | None:
-    target = proposal.action.target
-    quotes = (proposal.targetQuote,) if proposal.targetQuote else ()
-    mentions = numbered_mentions(wording, target_evidence=quotes, literal_operands=True)
-    ids = requested_object_ids(mentions, 'part')
-    if any(ref.type != 'part' for ref, _ in mentions) and not ids:
-        return 'The request names a different entity type. Do not substitute the page or previous part.'
-    if proposal.targetQuote and proposal.targetQuote not in wording:
-        return 'The proposed target anchor does not occur in the current request.'
-    if target.mode == 'id':
-        if ids != {target.id}:
-            return 'Bind the unique complete part identifier in the request. Ignore examples, labels and excluded IDs.'
-    elif target.mode == 'name':
-        if ids:
-            return 'An explicit numeric part ID is present in the request; use target.mode="id" instead of mode="name".'
-        name = target.value
-        occurrences = list(re.finditer(r'(?<![A-Za-z0-9_])' + re.escape(name) + r'(?![A-Za-z0-9_])', wording, re.I))
-        usable = [hit for hit in occurrences if not display_operand(wording[:hit.start()], wording[hit.end():])
-                  and not _NEGATED.search(wording[:hit.start()])]
-        if len(usable) != 1 or target.match == 'contains' and not _NAME_FRAGMENT.search(wording):
-            return 'Use the complete literal part name for an exact directory lookup or ask which part.'
-    else:
-        source = explicit_context_scope(wording)
-        bound = page if target.reference == 'page' else previous if target.reference == 'previous' else None
-        confirms_ref = bool(
-            ids and bound is not None and bound['type'] == 'part'
-            and source == target.reference and ids == {bound['id']}
-        )
-        if (ids and not confirms_ref) or not _DEICTIC.search(wording):
-            return 'A page or previous reference requires an explicit reference in the request.'
-        if page and previous and page['type'] == previous['type'] and page['id'] != previous['id'] and not source:
-            return 'The page and previous objects differ. Ask which part to use.'
-        if source and target.reference not in ('demonstrative', source):
-            return 'Bind the reference to the requested page or previous object.'
+def _parse_chinese_int(token: str) -> str | None:
+    if len(token) == 1 and token in _CHINESE_NUMS:
+        return str(_CHINESE_NUMS[token])
+    if '十' in token and len(token) <= 3:
+        parts = token.split('十')
+        if len(parts) == 2:
+            tens = 1 if parts[0] == '' else _CHINESE_NUMS.get(parts[0])
+            ones = 0 if parts[1] == '' else _CHINESE_NUMS.get(parts[1])
+            if tens is not None and ones is not None:
+                return str(tens * 10 + ones)
     return None
 
 
-def _mask_display_span(match: re.Match[str]) -> str:
-    for group in ('drop', 'drop2', 'drop3'):
-        if match.group(group) is not None:
-            start = match.start(group) - match.start()
-            end = match.end(group) - match.start()
-            text = match[0]
-            return text[:start] + ' ' * (end - start) + text[end:]
-    return ' ' * len(match[0])
+def extract_numbers(text: str) -> set[str]:
+    """Extract normalized positive integers (Arabic, fullwidth, simple Chinese numerals)."""
+    normalized = text.translate(_FULLWIDTH_TRANS)
+    found = {m.group(0).lstrip('0') or '0' for m in re.finditer(r'(?<![A-Za-z0-9_])\d{1,20}(?![A-Za-z0-9_])', normalized)}
+    for m in re.finditer(r'(?:第\s*)?([一二两三四五六七八九十]{1,3})(?=\s*(?:号|个|项)?\s*(?:元件|实验|方法|背景|校准))', normalized):
+        parsed = _parse_chinese_int(m.group(1))
+        if parsed is not None:
+            found.add(parsed)
+    return found
 
 
-def _scope_wording(message: str) -> str:
-    return _V2_DISPLAY_VERBS.sub(_mask_display_span, association_wording(message))
-
-
-def _scope_quotes(proposal: V2Proposal) -> tuple[str | None, list[str]]:
-    req_quotes = [
-        item.quote for item in proposal.requirements
-        if item.role == 'filter' and SCOPE_PATH.fullmatch(item.path)
-    ]
-    if proposal.scopeQuote is not None:
-        return proposal.scopeQuote, req_quotes
-    return (req_quotes[0] if req_quotes else None), req_quotes
-
-
-def _unwrap_quote(text: str) -> str:
-    value = text.strip()
-    for left, right in _QUOTE_PAIRS:
-        if len(value) >= 2 and value.startswith(left) and value.endswith(right):
-            return value[1:-1].strip()
-    return value
-
-
-def _local_before(prefix: str) -> str:
-    start = 0
-    for match in _CONTRAST_SPLIT.finditer(prefix):
-        prev = match.group('prev')
-        if prev and prev.casefold() in _REQUEST_VERBS:
-            continue
-        start = match.end()
-    return prefix[start:]
-
-
-_INCLUSIVE_EXAMPLE_PREFIX = re.compile(
-    r'(?:包括|包含|含|\bincluding\b)\s*(?:(?:the|those|any)\s+)?$',
-    re.I,
-)
-_INCLUSIVE_DISALLOWED_BEFORE = re.compile(
-    r'(?:不|勿|非|没(?:有)?|未|只|仅|唯|\b(?:only|solely|not|never|no|without)\b)\s*$',
-    re.I,
-)
-
-
-def _scope_polarity(clause: str, local_before: str, clause_after: str) -> str:
-    if _DISPLAY_CONTEXT.search(clause):
-        return 'display'
-    if (_NEGATED_ONLY_CLAUSE.search(clause) or _DOUBLE_NEGATION_PHRASE.search(local_before)
-            or _POSTPOSED_DOUBLE_NEG.match(clause_after)):
-        return 'inclusive'
-    negated_after = bool(_POSTPOSED_EXCLUDE_ZH_TAIL.match(clause_after) or _POSTPOSED_EXCLUDE_EN_TAIL.match(clause_after))
-    if negated_after and DOUBLE_NEGATION_PREFIX.search(local_before):
-        return 'inclusive'
-    negated_before = bool(_DIRECT_PREFIX_NEG.search(local_before) or _LOCAL_SCOPE_NEGATION.search(local_before))
-    if negated_before or negated_after:
-        return 'negated'
-    inc = _INCLUSIVE_EXAMPLE_PREFIX.search(local_before)
-    if inc and not _INCLUSIVE_DISALLOWED_BEFORE.search(local_before[:inc.start()]):
-        return 'inclusive'
-    return 'positive'
-
-
-def _analyze_scope(scope_semantic: str) -> tuple[set[str], set[str], set[str], set[str], set[str]]:
-    positive: set[str] = set()
-    negated: set[str] = set()
-    exclusive: set[str] = set()
-    inclusive: set[str] = set()
-    display: set[str] = set()
-    normalized = _PAREN_INTERJECTION.sub(lambda m: ' ' * len(m[0]), scope_semantic)
-    for clause in _SCOPE_CLAUSE_END.split(normalized):
-        if not clause.strip():
-            continue
-        for kind, term in (('direct-records', _DIRECT_TERM), ('context-records', _CONTEXT_TERM)):
-            for match in term.finditer(clause):
-                local_before = _local_before(clause[:match.start()])
-                clause_after = clause[match.end():]
-                polarity = _scope_polarity(clause, local_before, clause_after)
-                internal_neg = bool(_INTERNAL_NEG_TERM.search(match[0]))
-                other = 'context-records' if kind == 'direct-records' else 'direct-records'
-                if polarity == 'display':
-                    display.add(other if internal_neg else kind)
-                    continue
-                if polarity == 'inclusive':
-                    inclusive.add(other if internal_neg else kind)
-                    continue
-                external_neg = polarity == 'negated'
-                if internal_neg and external_neg:
-                    negated.add(other)
-                    positive.add(kind)
-                elif internal_neg or external_neg:
-                    negated.add(kind)
-                else:
-                    positive.add(kind)
-                    if _ONLY_PREFIX.search(local_before) or (_ONLY_COMPOUND.search(match[0]) and not _ADDITIVE_INCLUDE.search(clause)):
-                        exclusive.add(kind)
-    return positive, negated, exclusive, inclusive, display
-
-
-def _resolves_combined_scope(text: str, kind: str) -> bool:
-    pos, neg, excl, incl, disp = _analyze_scope(text)
-    if neg == BOTH or (pos & neg) or len(excl) > 1 or incl or disp:
-        return False
-    return neg == BOTH - {kind} or excl == {kind}
-
-
-def _grounded_scope(quote: str | None, scope_semantic: str, kind: str) -> bool:
-    if not quote or not quote.strip():
-        return False
-    probe = _unwrap_quote(quote)
-    if not probe or _DISPLAY_CONTEXT.search(probe) or _NEGATED_ONLY_CLAUSE.search(probe) or _DOUBLE_NEGATION_PHRASE.search(probe):
-        return False
-    has_direct = bool(_DIRECT_TERM.search(probe))
-    has_context = bool(_CONTEXT_TERM.search(probe))
-    if not has_direct and not has_context:
-        return False
-    combined = has_direct and has_context
-    if combined and not _resolves_combined_scope(probe, kind):
-        return False
-    internal_neg_in_quote = bool(_INTERNAL_NEG_TERM.search(probe))
-    external_neg_in_quote = bool(_SCOPE_NEGATION_TOKEN.search(_INTERNAL_NEG_TERM.sub(' ', probe)))
-    normalized = _PAREN_INTERJECTION.sub(lambda m: ' ' * len(m[0]), scope_semantic)
-    left = r'(?<![A-Za-z0-9_])' if probe[0].isascii() and (probe[0].isalnum() or probe[0] == '_') else ''
-    right = r'(?![A-Za-z0-9_])' if probe[-1].isascii() and (probe[-1].isalnum() or probe[-1] == '_') else ''
-    pattern = re.compile(left + re.escape(probe) + right)
-    for match in pattern.finditer(scope_semantic):
-        before = scope_semantic[:match.start()]
-        after = scope_semantic[match.end():]
-        if display_operand(before, after):
-            continue
-        norm_before = normalized[:match.start()]
-        norm_after = normalized[match.end():]
-        clause_start = 0
-        for sep in _SCOPE_CLAUSE_END.finditer(norm_before):
-            clause_start = sep.end()
-        tail_end = _SCOPE_CLAUSE_END.search(norm_after)
-        clause_after = norm_after[:tail_end.start()] if tail_end else norm_after
-        clause = normalized[clause_start:match.end() + len(clause_after)]
-        if combined:
-            if _resolves_combined_scope(clause, kind):
+def _numeric_appears(value: int | float, text: str) -> bool:
+    normalized = text.translate(_FULLWIDTH_TRANS)
+    for m in re.finditer(r'(?<![A-Za-z0-9_.])-?\d+(?:\.\d+)?(?![A-Za-z0-9_.])', normalized):
+        try:
+            if float(m.group(0)) == float(value):
                 return True
+        except ValueError:
             continue
-        local_before = _local_before(normalized[clause_start:match.start()])
-        polarity = _scope_polarity(clause, local_before, clause_after)
-        if polarity in ('display', 'inclusive'):
+    return False
+
+
+def _session_verified_entities(session: QueryState) -> set[tuple[str, str]]:
+    entities: set[tuple[str, str]] = set()
+    if session.current is not None:
+        entities.add((session.current['type'], session.current['id']))
+    for task in (session.active_task, session.last_executed_task):
+        if task is None:
             continue
-        negated_before = polarity == 'negated'
-        if external_neg_in_quote and (negated_before or DOUBLE_NEGATION_PREFIX.search(local_before)):
-            continue
-        negated = internal_neg_in_quote ^ external_neg_in_quote ^ negated_before
-        if kind == 'direct-records' and ((has_direct and not negated) or (has_context and negated)):
+        if task.bound_target is not None:
+            entities.add((task.bound_target['type'], task.bound_target['id']))
+        call = task.base_call
+        if call is not None and hasattr(call, 'target') and call.target.mode == 'id' and call.target.id:
+            entities.add((call.target.type, call.target.id))
+    for turn in session.recent_turns:
+        for obj in turn.verified_entities:
+            entities.add((obj['type'], obj['id']))
+    return entities
+
+
+def _explicit_scope_marker(message: str) -> Literal['page', 'previous'] | None:
+    cleaned = clean_semantic_text(message)
+    has_page = bool(_EXPLICIT_PAGE_SCOPE.search(cleaned))
+    has_prev = bool(_EXPLICIT_PREV_SCOPE.search(cleaned))
+    if has_page and not has_prev:
+        return 'page'
+    if has_prev and not has_page:
+        return 'previous'
+    return None
+
+
+def is_readonly_or_external(message: str) -> bool:
+    cleaned = clean_semantic_text(message)
+    masked = _SAFE_READ_PHRASE.sub(' ', cleaned)
+    masked = _QUERY_REVISION_VERB.sub(' ', masked)
+    return bool(_READONLY_OR_EXTERNAL.search(masked))
+
+
+def _expected_association_scope(message: str) -> set[str] | Literal['conflict'] | None:
+    cleaned = clean_semantic_text(message)
+    cleaned = _DISPLAY_VERBS.sub(' ', cleaned)
+    cleaned = _DOUBLE_NEGATION.sub(' ', cleaned)
+    excl_ctx = bool(_EXCL_CONTEXT.search(cleaned))
+    excl_dir = bool(_EXCL_DIRECT.search(cleaned))
+    # Strip matched exclusion phrases before checking only-restrictions so
+    # "exclude experiments associated only through context" is not double-counted as only_ctx.
+    after_excl = _EXCL_CONTEXT.sub(' ', _EXCL_DIRECT.sub(' ', cleaned))
+    only_dir = bool(_ONLY_DIRECT.search(after_excl))
+    only_ctx = bool(_ONLY_CONTEXT.search(after_excl))
+    if (excl_ctx and excl_dir) or (only_dir and only_ctx) or (excl_ctx and only_ctx) or (excl_dir and only_dir):
+        return 'conflict'
+    if re.search(r'(?:排除|剔除|不要|\b(?:exclude|excluding|omit|without)\b)[^，,。；;.!?\r\n]{0,16}(?:两类|\bboth\b)', cleaned, re.I):
+        return 'conflict'
+    if _UNION_SCOPE.search(cleaned):
+        return None
+    if excl_ctx:
+        return {'direct-records'}
+    if excl_dir:
+        return {'context-records'}
+    if only_dir:
+        return {'direct-records'}
+    if only_ctx:
+        return {'context-records'}
+    pos_dir = bool(_POS_DIRECT.search(cleaned))
+    pos_ctx = bool(_POS_CONTEXT.search(cleaned))
+    if pos_dir and not pos_ctx:
+        return {'direct-records'}
+    if pos_ctx and not pos_dir:
+        return {'context-records'}
+    return None
+
+
+def _host_grounded(host: Host, grounding_text: str, exact_only: bool) -> bool:
+    raw = host.value.strip()
+    if raw.casefold() in grounding_text.casefold():
+        return True
+    if exact_only:
+        return False
+    for alias, target in SPECIES_HOST_ALIASES.items():
+        if target.casefold() == raw.casefold() and alias.casefold() in grounding_text.casefold():
             return True
-        if kind == 'context-records' and ((has_context and not negated) or (has_direct and negated)):
+    for alias, group in HOST_GROUP_ALIASES.items():
+        if group.casefold() == raw.casefold() and alias.casefold() in grounding_text.casefold():
             return True
     return False
 
 
-def has_scope_intent(message: str) -> tuple[bool, bool]:
-    """Return (has_any_scope_intent, is_both_widening) for an association turn."""
-    cleaned_message = _V2_BARE_LABELS.sub(
-        lambda m: ' ' * len(m[0]), _OMITTED_COLUMN.sub(lambda m: ' ' * len(m[0]), message),
-    )
-    scope_semantic = _scope_wording(cleaned_message)
-    if _BOTH_WIDENING.search(scope_semantic):
-        return True, True
-    positive, negated, exclusive, inclusive, _ = _analyze_scope(scope_semantic)
-    if positive or negated or exclusive or inclusive:
-        return True, False
-    if _UNION.search(scope_semantic) and not _ONLY_SCOPE.search(scope_semantic):
-        return True, True
-    intent = association_intent(cleaned_message, assumed_part=True)
-    if intent and (intent.explicit_scope or intent.clarification):
-        return True, False
-    return False, False
+def _value_grounded(value: str | int | float, grounding_text: str, options: tuple[str, ...] = ()) -> bool:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return _numeric_appears(value, grounding_text)
+    s = str(value).strip()
+    if not s:
+        return False
+    if s.casefold() in grounding_text.casefold():
+        return True
+    return any(opt.casefold() == s.casefold() for opt in options)
 
 
-def check_scope_and_grain(proposal: V2Proposal, message: str, *,
-                          require_scope_grounding: bool = True,
-                          check_grain: bool = True,
-                          check_range: bool = True,
-                          allow_both_widening: bool = False) -> dict[str, str]:
-    """Validate association relationship scope, grain and range independently of target binding."""
-    action = proposal.action
-    wording = without_format_examples(message)
-    semantic = QUOTED_NAME.sub(' ', wording)
+def _normalize_fresh_search(
+    call: ExperimentSearchCall,
+    origin_text: str,
+) -> tuple[ExperimentSearchCall, tuple[tuple[str, str], ...], dict[str, str]]:
+    """Normalize a fresh ExperimentSearchCall's hosts, fields, units, and display."""
     issues: dict[str, str] = {}
-    if is_readonly_or_external(message) or _FILTER.search(semantic):
-        issues['capacity'] = 'This operation cannot perform writes or apply the requested data filter.'
-    cleaned_message = _V2_BARE_LABELS.sub(
-        lambda m: ' ' * len(m[0]), _OMITTED_COLUMN.sub(lambda m: ' ' * len(m[0]), message),
+    norm_hosts = TaskMerger.normalize_hosts(call.hosts, origin_text)
+    norm_conditions: list[Condition] = []
+    req_map: dict[str, str] = {}
+    for cond in call.conditions:
+        canonical, requested, truncated = TaskMerger.resolve_condition_field(cond.field, origin_text, {})
+        if truncated is not None:
+            issues['field_truncated'] = (
+                f'Condition field "{cond.field}" was truncated from "{truncated}". '
+                f'Copy the complete custom field name "{truncated}" verbatim.'
+            )
+            continue
+        norm_conditions.append(Condition(
+            field=canonical,
+            op=cond.op,
+            value=cond.value,
+            unit=TaskMerger.normalize_unit(cond.unit),
+            scope=cond.scope,
+        ))
+        req_map[canonical.casefold()] = requested
+    updated = call.model_copy(update={
+        'hosts': norm_hosts,
+        'conditions': norm_conditions,
+        'display': TaskMerger.normalize_display_spec(call.display),
+    })
+    return updated, tuple(req_map.items()), issues
+
+
+def check_dialogue(
+    action: AskClarificationAction | ReportUnsupportedAction | DirectReplyAction,
+    message: str,
+    page: SessionObject | None,
+    session: QueryState,
+) -> GuardOutcome:
+    """Validate controlled dialogue exits (Layer 2 anchoring + Layer 3 write check)."""
+    if is_readonly_or_external(message) and not (
+        isinstance(action, ReportUnsupportedAction) and action.reasonCode == 'readonly'
+    ):
+        return FeedbackRetry({
+            'readonly_or_external': 'The request asks for a write or external operation. Use report_unsupported with reasonCode="readonly".',
+        })
+
+    if isinstance(action, ReportUnsupportedAction):
+        return UnsupportedAction(action.reasonCode, message)
+
+    if isinstance(action, DirectReplyAction):
+        return DirectReplyOutcome(action.replyKind, message)
+
+    grounding_text = message
+    if session.active_task is not None and session.active_task.origin_question:
+        grounding_text = session.active_task.origin_question + '\n' + message
+
+    # Anchor conditionField and conditionOptions to block internal code leakage.
+    anchored_field = action.conditionField
+    if anchored_field is not None:
+        cleaned = anchored_field.strip()
+        if _INTERNAL_CODE_RE.fullmatch(cleaned):
+            return FeedbackRetry({'conditionField': 'Do not emit internal identifier paths in conditionField.'})
+        if (cleaned.casefold() not in grounding_text.casefold()
+                and cleaned not in CHINESE_CONDITION_FIELD_ALIASES.values()
+                and cleaned not in CHINESE_CONDITION_FIELD_ALIASES):
+            return FeedbackRetry({'conditionField': f'conditionField "{cleaned}" must come from the user request.'})
+        anchored_field = cleaned
+
+    anchored_options: list[str] = []
+    for opt in action.conditionOptions:
+        val = opt.strip()
+        if not val or _INTERNAL_CODE_RE.fullmatch(val) or val.casefold() not in grounding_text.casefold():
+            return FeedbackRetry({'conditionOptions': 'Each condition option must come verbatim from the user request.'})
+        anchored_options.append(val)
+
+    # Ensure page-vs-previous conflict never produces a planless PendingChoice in v2.
+    if (action.missingSlot == 'target' and action.draftCall is None
+            and page is not None and session.current is not None
+            and page['type'] == session.current['type'] and page['id'] != session.current['id']
+            and not _IGNORE_PAGE.search(message)):
+        return FeedbackRetry({
+            'draft_call_required': 'Supply draftCall with the requested query operation so page-vs-previous choice can execute without replanning.',
+        })
+
+    draft = action.draftCall
+    req_map: tuple[tuple[str, str], ...] = ()
+    if draft is not None:
+        if isinstance(draft, ExperimentSearchCall):
+            draft, req_map, _ = _normalize_fresh_search(draft, grounding_text)
+        else:
+            draft = draft.model_copy(update={'display': TaskMerger.normalize_display_spec(draft.display)})
+
+    return ClarifyAction(
+        missing_slot=action.missingSlot,
+        reason_code=action.reasonCode,
+        question=message,
+        missing_target=action.missingTarget,
+        condition_field=anchored_field,
+        condition_options=tuple(anchored_options),
+        draft_call=draft,
+        requested_field_map=req_map,
     )
-    semantic = _OMITTED_COLUMN.sub(lambda m: ' ' * len(m[0]), semantic)
-    scope_semantic = _scope_wording(cleaned_message)
-    intent = association_intent(cleaned_message, assumed_part=True)
-    if intent and intent.clarification:
-        issues['capacity'] = f'Clarify {intent.clarification}: executable relationship or measurement scope.'
-    kinds = set(action.relationshipKinds)
-    if not kinds or len(kinds) != len(action.relationshipKinds):
-        issues['relationshipKinds'] = 'Use a nonempty set of distinct relationship kinds.'
-    else:
-        positive, negated, exclusive, inclusive, display = _analyze_scope(scope_semantic)
-        skipped = inclusive | display
-        expected = None
-        if negated == BOTH or (positive & negated) or len(exclusive) > 1:
-            issues['capacity'] = 'Clarify association_scope: executable relationship scope is contradictory.'
-        elif allow_both_widening and _BOTH_WIDENING.search(scope_semantic) and not negated and not exclusive:
-            expected = BOTH
-        elif len(negated) == 1:
-            expected = BOTH - negated
-        elif len(exclusive) == 1:
-            expected = set(exclusive)
-        elif (positive | inclusive) == BOTH or (_UNION.search(scope_semantic) and not _ONLY_SCOPE.search(scope_semantic)):
-            expected = BOTH
-        elif intent and intent.explicit_scope:
-            intent_kinds = set(intent.kinds)
-            if not (skipped and len(intent_kinds) == 1 and intent_kinds <= skipped and not positive) and not (inclusive - intent_kinds):
-                expected = intent_kinds
-        elif positive == {'context-records'} and not skipped and _BACKGROUND.search(scope_semantic):
-            expected = {'context-records'}
-        if expected is not None and kinds != expected:
-            issues['relationshipKinds'] = 'Retain the relationship limit or exclusion in the original request.'
-        elif (expected is None and positive == {'direct-records'} and not skipped
-              and not _UNION.search(scope_semantic) and kinds != {'direct-records'}):
-            issues['relationshipKinds'] = 'Retain the relationship limit or exclusion in the original request.'
-        elif len(kinds) == 1 and require_scope_grounding:
-            kind = next(iter(kinds))
-            primary, req_quotes = _scope_quotes(proposal)
-            invalid_quotes = any(not _grounded_scope(extra, scope_semantic, kind) for extra in req_quotes)
-            if expected is None:
-                if not _grounded_scope(primary, scope_semantic, kind) or invalid_quotes:
-                    issues['relationshipKinds'] = 'Ground the narrower scope in the request. Display instructions do not narrow the rows.'
-            elif invalid_quotes or (proposal.scopeQuote is not None and not _grounded_scope(proposal.scopeQuote, scope_semantic, kind)):
-                issues['relationshipKinds'] = 'Ground the narrower scope in the request. Display instructions do not narrow the rows.'
-    if check_grain:
-        records = requests_record_listing(scope_semantic) or bool(_EACH_RECORD.search(scope_semantic))
-        experiment_rows = not records and (
-            bool(_EXPERIMENT_ROWS.search(scope_semantic))
-            or (intent is not None and intent.tool == 'part_experiments')
+
+
+def check_terminal(
+    call: TerminalCall,
+    message: str,
+    page: SessionObject | None,
+    session: QueryState,
+    *,
+    origin_question: str | None = None,
+    origin_page: SessionObject | None = None,
+    requested_field_map: tuple[tuple[str, str], ...] = (),
+    bound_target: SessionObject | None = None,
+    inherited_target: bool = False,
+    inherited_record_id: bool = False,
+    from_selection: bool = False,
+    from_incremental: bool = False,
+    base_conditions: tuple[Condition, ...] = (),
+    base_hosts: tuple[Host, ...] = (),
+    step: int = 0,
+    prior_soft_codes: frozenset[str] = frozenset(),
+) -> GuardOutcome:
+    """Run Layers 1-3 deterministic verification on a TerminalCall."""
+    question = origin_question or message
+    grounding_text = question if message in question else (question + '\n' + message)
+    non_excluded_text = strip_excluded_and_examples(grounding_text)
+    current_non_excluded = strip_excluded_and_examples(message)
+
+    # Normalize display & fresh experiment_search before Layer 1-3 checks
+    call = call.model_copy(update={'display': TaskMerger.normalize_display_spec(call.display)})
+    if isinstance(call, ExperimentSearchCall) and not from_incremental:
+        call, requested_field_map, norm_issues = _normalize_fresh_search(call, grounding_text)
+        if norm_issues:
+            return FeedbackRetry(norm_issues)
+
+    # ---------- Layer 3 Hard Tier 1: write / external API check (runs early) ----------
+    if is_readonly_or_external(message):
+        return FeedbackRetry({
+            'readonly_or_external': 'Write operations and external APIs are unsupported. Return report_unsupported with reasonCode="readonly".',
+        })
+
+    # ---------- Layer 1: Schema, tool capability, and tool-column consistency ----------
+    if isinstance(call, PartExperimentsCall):
+        if call.target.type != 'part':
+            return FeedbackRetry({'target': 'part_experiments requires target.type="part".'})
+        if not call.relationshipKinds or len(set(call.relationshipKinds)) != len(call.relationshipKinds):
+            return FeedbackRetry({'relationshipKinds': 'relationshipKinds must be nonempty without duplicates.'})
+        if any(col in _RECORD_ONLY_COLUMNS for col in call.display.columns):
+            return FeedbackRetry({
+                'tool_column_mismatch': 'part_experiments returns experiment rows and cannot project measurement-level columns (recordId/measurementName/value/unit). Switch to measurements while preserving the part target, relationshipKinds, and columns.',
+            })
+
+    elif isinstance(call, MeasurementsCall):
+        if call.target.type not in ('part', 'experiment', 'sample'):
+            return FeedbackRetry({'target': 'measurements supports target.type in (part, experiment, sample).'})
+        if call.target.type == 'part' and (not call.relationshipKinds or len(set(call.relationshipKinds)) != len(call.relationshipKinds)):
+            return FeedbackRetry({'relationshipKinds': 'relationshipKinds must be nonempty without duplicates.'})
+
+    elif isinstance(call, RecordMeasurementsCall):
+        if call.target.type != 'experiment':
+            return FeedbackRetry({'target': 'record_measurements requires target.type="experiment".'})
+        if not (call.recordId and call.recordId.strip()):
+            return ClarifyAction(
+                missing_slot='record',
+                reason_code='missing_record',
+                question=question,
+                draft_call=call,
+            )
+
+    elif isinstance(call, ExperimentMethodCall):
+        if call.target.type not in ('experiment', 'sample'):
+            return FeedbackRetry({'target': 'experiment_method supports target.type in (experiment, sample).'})
+
+    elif isinstance(call, ObjectDetailsCall):
+        if call.target.type == 'sample' and call.fields:
+            return FeedbackRetry({'fields': 'object_details does not support fields on sample targets; use measurements or experiment target.'})
+        allowed_fields = set(public_fields_for(call.target.type)) if call.target.type != 'sample' else set()
+        bad_fields = [f for f in call.fields if f not in allowed_fields]
+        if bad_fields:
+            return FeedbackRetry({'fields': f'Unsupported object_details fields for {call.target.type}: {", ".join(bad_fields)}.'})
+
+    elif isinstance(call, CatalogSearchCall):
+        if call.field not in CATALOG_FIELDS[call.entityKind]:
+            return FeedbackRetry({'field': f'Unsupported catalog_search field "{call.field}" for {call.entityKind}.'})
+        if _RESERVED_CATALOG_CHARS.search(call.value):
+            return ClarifyAction(
+                missing_slot='condition',
+                reason_code='invalid_search_name_symbols',
+                question=question,
+            )
+
+    elif isinstance(call, MethodSearchCall):
+        if call.searchIn == 'body' and call.match == 'exact':
+            return UnsupportedAction('method_body_exact', question)
+
+    elif isinstance(call, ExperimentSearchCall):
+        if not call.sameRecord:
+            return UnsupportedAction('condition_combination', question)
+        if call.resultKind == 'records':
+            return FeedbackRetry({
+                'search_result_kind_unsupported': 'experiment_search returns matching experiments (resultKind="experiments"), not individual measurement rows.',
+            })
+        valid_groups = set(HOST_GROUP_ALIASES.values())
+        for host in call.hosts:
+            if host.match == 'group' and host.value not in valid_groups:
+                return FeedbackRetry({'hosts': f'Unsupported host group "{host.value}". Use match="exact" for specific hosts.'})
+        for cond in call.conditions:
+            if cond.op in ('gt', 'gte', 'lt', 'lte') and not (isinstance(cond.value, (int, float)) and not isinstance(cond.value, bool)):
+                return FeedbackRetry({'conditions': f'Numeric comparison "{cond.op}" on "{cond.field}" requires a numeric value.'})
+        if call.combination == 'or':
+            by_field: dict[str, list[Condition]] = {}
+            for cond in call.conditions:
+                by_field.setdefault(cond.field.casefold(), []).append(cond)
+            multi_groups = [grp for grp in by_field.values() if len(grp) >= 2]
+            if len(multi_groups) == 1 and len(multi_groups[0]) == 2:
+                pair = multi_groups[0]
+                if (all(c.op in ('eq', 'contains') and isinstance(c.value, str) for c in pair)
+                        and pair[0].value.strip().casefold() != pair[1].value.strip().casefold()):
+                    pair_key = pair[0].field.casefold()
+                    common = [c for c in call.conditions if c.field.casefold() != pair_key]
+                    if len(common) < MAX_SEARCH_CONDITIONS:
+                        draft = call.model_copy(update={'conditions': common, 'combination': 'and'})
+                        return ClarifyAction(
+                            missing_slot='condition',
+                            reason_code='condition_options',
+                            question=question,
+                            condition_field=pair[0].field,
+                            condition_options=(pair[0].value.strip(), pair[1].value.strip()),
+                            draft_call=draft,
+                            requested_field_map=requested_field_map,
+                        )
+            return UnsupportedAction('condition_combination', question)
+        # Missing unit on numeric Temperature / Time -> deterministic clarification saving draft
+        for cond in call.conditions:
+            if (cond.field.casefold() in ('temperature', 'time')
+                    and isinstance(cond.value, (int, float)) and not isinstance(cond.value, bool)
+                    and not cond.unit):
+                return ClarifyAction(
+                    missing_slot='unit',
+                    reason_code='condition_unit',
+                    question=question,
+                    condition_field=cond.field,
+                    draft_call=call,
+                    requested_field_map=requested_field_map,
+                )
+        if not call.hosts and not call.conditions:
+            return ClarifyAction(
+                missing_slot='condition',
+                reason_code='condition_required',
+                question=question,
+            )
+
+    # ---------- Layer 2: Objective grounding, ignore-current-page, and conflict guards ----------
+    ignore_page = bool(_IGNORE_PAGE.search(message))
+    effective_page = origin_page if origin_page is not None and from_incremental else page
+    resolved_bound = bound_target
+
+    if hasattr(call, 'target') and not from_selection:
+        target = call.target
+        if ignore_page:
+            if target.source == 'page' or target.referenceBasis == 'explicit_page':
+                return FeedbackRetry({
+                    'ignore_page_violated': 'The user explicitly asked to ignore the current page. Never bind source="page" or explicit_page.',
+                })
+            if (target.mode == 'id' and page is not None and target.id == page['id']
+                    and target.id not in extract_numbers(current_non_excluded)):
+                return FeedbackRetry({
+                    'ignore_page_violated': 'The user excluded the current page. Do not bind the current page ID; use another stated target or ask_clarification.',
+                })
+
+        if not inherited_target:
+            if target.mode == 'id':
+                if target.source == 'user_text':
+                    nums = extract_numbers(non_excluded_text)
+                    if target.id not in nums:
+                        if page is not None and target.id == page['id']:
+                            return FeedbackRetry({
+                                'page_id_copied': 'pageObject.id did not appear in the user message. Never copy pageObject.id into mode="id"; use mode="reference", source="page", referenceBasis="explicit_page" if referring to the current page, or ask_clarification.',
+                            })
+                        return FeedbackRetry({
+                            'id_ungrounded': f'Numeric ID "{target.id}" does not appear in the user message.',
+                        })
+                elif target.source == 'session':
+                    if (target.type, target.id) not in _session_verified_entities(session):
+                        if page is not None and target.id == page['id']:
+                            return FeedbackRetry({
+                                'page_id_copied': 'Do not copy pageObject.id into mode="id" with source="session".',
+                            })
+                        return FeedbackRetry({
+                            'id_ungrounded': f'Session entity {target.type}:{target.id} was not verified in this session.',
+                        })
+            elif target.mode == 'name':
+                assert target.value is not None
+                if target.value.strip().casefold() not in grounding_text.casefold():
+                    return FeedbackRetry({
+                        'ungrounded_literal': f'Entity name "{target.value}" does not appear in the user request.',
+                    })
+
+            # Page vs session.current / failed-task conflict guard (independent of model guess!)
+            has_explicit_current_id = bool(target.mode == 'id' and target.source == 'user_text' and target.id in extract_numbers(current_non_excluded))
+            has_explicit_current_name = bool(target.mode == 'name' and target.value and target.value.strip().casefold() in message.casefold())
+            if (not ignore_page and not has_explicit_current_id and not has_explicit_current_name
+                    and page is not None and target.type == page['type']):
+                explicit_scope = _explicit_scope_marker(message)
+                has_prev_conflict = (
+                    session.current is not None
+                    and session.current['type'] == page['type']
+                    and session.current['id'] != page['id']
+                )
+                failed_task = session.active_task if (session.active_task and session.active_task.status == 'failed') else None
+                failed_alt_label: str | None = None
+                has_failed_conflict = False
+                if not has_prev_conflict and failed_task is not None:
+                    f_call = failed_task.base_call
+                    if f_call is not None and hasattr(f_call, 'target') and f_call.target.type == page['type']:
+                        if f_call.target.mode == 'id' and f_call.target.id != page['id']:
+                            has_failed_conflict = True
+                            failed_alt_label = f_call.target.id
+                        elif f_call.target.mode == 'name' and f_call.target.value:
+                            has_failed_conflict = True
+                            failed_alt_label = f_call.target.value
+                    elif f_call is None and failed_task.origin_question:
+                        f_nums = extract_numbers(strip_excluded_and_examples(failed_task.origin_question)) - {page['id']}
+                        if len(f_nums) == 1:
+                            has_failed_conflict = True
+                            failed_alt_label = next(iter(f_nums))
+                        elif len(f_nums) > 1 or (failed_task.origin_page is not None and failed_task.origin_page != page):
+                            has_failed_conflict = True
+                            failed_alt_label = None
+
+                if has_prev_conflict:
+                    if explicit_scope is None:
+                        plan, _ = TaskMerger.terminal_to_query_plan(call)
+                        return OfferConflictChoice(call, plan, question, page, session.current)
+                    if explicit_scope == 'page' and target.source == 'session':
+                        return FeedbackRetry({'scope_reference_mismatch': 'The user specified the current page; bind source="page", referenceBasis="explicit_page".'})
+                    if explicit_scope == 'previous' and target.source == 'page':
+                        return FeedbackRetry({'scope_reference_mismatch': 'The user specified the previous object; bind source="session", referenceBasis="explicit_previous".'})
+                elif has_failed_conflict and explicit_scope is None:
+                    return ClarifyAction(
+                        missing_slot='target',
+                        reason_code='target',
+                        question=message,
+                        missing_target=page['type'],
+                        draft_call=call,
+                        server_template='target_failed_or_page' if failed_alt_label else 'target_failed_ambiguous',
+                        failed_page_id=page['id'],
+                        failed_previous_label=failed_alt_label,
+                    )
+
+        # Reference target resolution
+        if target.mode == 'reference' and resolved_bound is None:
+            if target.referenceBasis == 'explicit_page':
+                if effective_page is not None and effective_page['type'] == target.type:
+                    resolved_bound = effective_page
+                else:
+                    return FeedbackRetry({'page_target_missing': f'No {target.type} pageObject is open to satisfy explicit_page.'})
+            elif target.referenceBasis == 'explicit_previous':
+                if session.current is not None and session.current['type'] == target.type:
+                    resolved_bound = session.current
+                else:
+                    return FeedbackRetry({'previous_target_missing': f'No previous {target.type} exists in this session.'})
+            else:
+                page_ok = effective_page if (not ignore_page and effective_page is not None and effective_page['type'] == target.type) else None
+                prev_ok = session.current if (session.current is not None and session.current['type'] == target.type) else None
+                if page_ok is not None and prev_ok is not None and page_ok['id'] != prev_ok['id']:
+                    plan, _ = TaskMerger.terminal_to_query_plan(call)
+                    return OfferConflictChoice(call, plan, question, page_ok, prev_ok)
+                resolved_bound = page_ok or prev_ok
+                if resolved_bound is None:
+                    reason: ClarificationReasonCode = 'record_experiment' if isinstance(call, RecordMeasurementsCall) else 'target'
+                    return ClarifyAction(
+                        missing_slot='target',
+                        reason_code=reason,
+                        question=question,
+                        missing_target=target.type,
+                        draft_call=call,
+                    )
+        elif target.mode == 'id' and resolved_bound is None:
+            resolved_bound = {'type': target.type, 'id': target.id}
+
+    # Literal grounding for non-inherited operands
+    if isinstance(call, RecordMeasurementsCall) and not inherited_record_id and call.recordId:
+        if call.recordId.strip().casefold() not in grounding_text.casefold():
+            return FeedbackRetry({'ungrounded_literal': f'recordId "{call.recordId}" does not appear in the user request.'})
+    if isinstance(call, ObjectDetailsCall) and call.recordId and not inherited_record_id:
+        if call.recordId.strip().casefold() not in grounding_text.casefold():
+            return FeedbackRetry({'ungrounded_literal': f'recordId "{call.recordId}" does not appear in the user request.'})
+    if isinstance(call, MethodSearchCall) and not from_incremental:
+        if call.term.strip().casefold() not in grounding_text.casefold():
+            return FeedbackRetry({'ungrounded_literal': f'Method search term "{call.term}" does not appear in the user request.'})
+    if isinstance(call, CatalogSearchCall) and not from_incremental:
+        if call.value.strip().casefold() not in grounding_text.casefold():
+            return FeedbackRetry({'ungrounded_literal': f'Catalog search value "{call.value}" does not appear in the user request.'})
+    if isinstance(call, ExperimentSearchCall):
+        base_host_keys = {(h.value.casefold(), h.match) for h in base_hosts}
+        exact_host = TaskMerger.requests_exact_host(message)
+        for host in call.hosts:
+            if (host.value.casefold(), host.match) in base_host_keys:
+                continue
+            if exact_host and host.match != 'exact':
+                return FeedbackRetry({'hosts': 'Exact host label matching was requested; keep host.match="exact" and copy the host literal verbatim.'})
+            if not _host_grounded(host, grounding_text, exact_host):
+                return FeedbackRetry({'ungrounded_literal': f'Host "{host.value}" is not grounded in the user request.'})
+        base_cond_keys = {(c.field.casefold(), c.op, str(c.value).casefold()) for c in base_conditions}
+        options = session.active_task.condition_options if session.active_task is not None else ()
+        for cond in call.conditions:
+            if (cond.field.casefold(), cond.op, str(cond.value).casefold()) in base_cond_keys:
+                continue
+            if not _value_grounded(cond.value, grounding_text, options):
+                return FeedbackRetry({'ungrounded_literal': f'Condition value "{cond.value}" for "{cond.field}" is not grounded in the user request.'})
+
+    # ---------- Layer 3: High-precision asymmetric hard/soft challenges ----------
+    l3_text = message
+    if (not from_incremental and not from_selection
+            and session.active_task is not None and session.active_task.status == 'awaiting_slot'
+            and session.active_task.origin_question
+            and not _UNION_SCOPE.search(clean_semantic_text(message))):
+        l3_text = session.active_task.origin_question + '\n' + message
+
+    semantic_l3 = clean_semantic_text(l3_text)
+
+    # Layer 3 Hard Tier 2: unsupported filter operators (!=, cross-record, silent OR -> AND)
+    if isinstance(call, ExperimentSearchCall):
+        if _INEQUALITY_OP.search(semantic_l3):
+            return FeedbackRetry({
+                'unsupported_filter_operator': 'Inequality (!= / not equal to) filters are unsupported. Return report_unsupported with reasonCode="condition_combination".',
+            })
+        if _CROSS_RECORD.search(semantic_l3):
+            return FeedbackRetry({
+                'unsupported_filter_operator': 'Cross-record condition combinations are unsupported. Return report_unsupported with reasonCode="condition_combination".',
+            })
+        or_match = _FILTER_OR_CUE.search(semantic_l3)
+        if or_match and not _DISPLAY_OR_NOISE.search(or_match.group(0)) and call.combination == 'and':
+            return FeedbackRetry({
+                'unsupported_filter_operator': 'An OR filter was detected in the user request. Do not silently convert OR into AND or drop alternatives: for two alternative text values of the SAME field pass both with combination="or"; for cross-field OR return report_unsupported with reasonCode="condition_combination".',
+            })
+        # Hard Tier 5: explicit dual-bound range dropped one bound
+        if _DUAL_BOUND_RANGE.search(semantic_l3):
+            by_field_ops: dict[str, set[str]] = {}
+            for cond in call.conditions:
+                by_field_ops.setdefault(cond.field.casefold(), set()).add(cond.op)
+            has_pair = any(
+                bool(ops & {'gt', 'gte'}) and bool(ops & {'lt', 'lte'})
+                for ops in by_field_ops.values()
+            )
+            if not has_pair:
+                return FeedbackRetry({
+                    'range_bound_dropped': 'An explicit numeric range with both lower and upper bounds was stated; include BOTH the lower bound (gt/gte) and upper bound (lt/lte) conditions.',
+                })
+
+    # Layer 3 Hard Tier 3: unilateral association scope contradiction or conflicting double exclusion
+    if isinstance(call, (PartExperimentsCall, MeasurementsCall)) and call.target.type == 'part':
+        expected_scope = _expected_association_scope(l3_text)
+        if expected_scope == 'conflict':
+            return ClarifyAction('relationship', 'association_scope', question)
+        if expected_scope is not None and set(call.relationshipKinds) != expected_scope:
+            return FeedbackRetry({
+                'scope_contradiction': f'The request specifies a narrower association scope ({sorted(expected_scope)}), contradicting relationshipKinds={call.relationshipKinds}. Match the requested scope or ask_clarification.',
+            })
+
+    # Layer 3 Hard Tier 4: part-association experiments + all unrelated measurements inside them
+    if isinstance(call, MeasurementsCall) and call.target.type == 'part' and _ASSOC_ALL_EXPERIMENT_ROWS.search(semantic_l3):
+        part_draft = PartExperimentsCall(
+            target=call.target,
+            relationshipKinds=list(call.relationshipKinds),
+            display=call.display,
         )
-        if records and action.tool != 'measurements':
-            issues['tool'] = 'Use action.tool="measurements" to return the requested individual measurements, not a deduplicated experiment list.'
-        elif action.tool == 'measurements' and experiment_rows:
-            issues['tool'] = 'Use action.tool="part_experiments" for experiment rows. A measurement can describe the relationship instead of the requested output.'
-    if check_range and _ALL.search(semantic) and action.resultRange != 'all':
-        issues['resultRange'] = 'The request asks for the complete set. Preserve coverage and continuation.'
-    return issues
+        return FeedbackRetry(
+            {
+                'association_context_measurements': 'Requesting ALL measurements inside associated experiments (including rows unrelated to the part) cannot run via measurements(part). Use ask_clarification with missingSlot="relationship", reasonCode="association_context_measurements", and draftCall=part_experiments.',
+            },
+            suggested_call=part_draft,
+        )
+
+    # Layer 3 Soft Tier 1 & 2 (confirmationNote allowed ONLY on step >= 2 matching prior_soft_codes)
+    soft_issues: dict[str, str] = {}
+    soft_codes: set[str] = set()
+    has_confirm = bool(step >= 1 and call.confirmationNote and call.confirmationNote.strip())
+
+    if isinstance(call, ExperimentSearchCall) and not _DUAL_BOUND_RANGE.search(semantic_l3):
+        comp_hits = [
+            m for m in _COMPARISON_CLAUSE.finditer(semantic_l3)
+            if not _HOST_COMP_PREFIX.search(semantic_l3[:m.start()])
+        ]
+        if len(comp_hits) > len(call.conditions) and not (has_confirm and 'potential_dropped_condition' in prior_soft_codes):
+            soft_issues['potential_dropped_condition'] = (
+                f'The request appears to contain {len(comp_hits)} comparison clauses, but only {len(call.conditions)} '
+                'condition(s) were emitted. Include every stated filter, or confirm via confirmationNote if extra comparisons were non-filter prose.'
+            )
+            soft_codes.add('potential_dropped_condition')
+
+    if isinstance(call, (PartExperimentsCall, ExperimentSearchCall, MethodSearchCall)):
+        if (call.resultRange == 'batch' and _ALL_RANGE_CUE.search(semantic_l3)
+                and not (has_confirm and 'range_mismatch' in prior_soft_codes)):
+            soft_issues['range_mismatch'] = (
+                'The request asks for the complete/all list, but resultRange="batch". Set resultRange="all" or confirm via confirmationNote.'
+            )
+            soft_codes.add('range_mismatch')
+
+    if soft_issues:
+        return FeedbackRetry(soft_issues, soft_codes=frozenset(soft_codes))
+
+    plan, req_fields = TaskMerger.terminal_to_query_plan(
+        call,
+        bound_target=resolved_bound,
+        requested_field_map=requested_field_map,
+    )
+    return ExecuteTerminal(
+        call=call,
+        plan=plan,
+        question=question,
+        requested_fields=req_fields,
+        requested_field_map=requested_field_map,
+        bound_target=resolved_bound,
+        page=effective_page,
+        from_selection=from_selection,
+    )
 
 
-def check(proposal: V2Proposal, message: str, page: SessionObject | None,
-          previous: SessionObject | None, *, selected: bool = False) -> dict[str, str]:
-    action = proposal.action
-    wording = strip_inline_examples(message)
-    issues = {}
-    target_error = None if selected else _target_issue(proposal, wording, page, previous)
-    if target_error:
-        issues['target'] = target_error
-    if proposal.unresolvedRequirements:
-        issues['unresolvedRequirements'] = 'Resolve missing inputs before executing.'
-    for field in ('recordId', 'chooseRelated', 'fields'):
-        if getattr(action, field):
-            issues[field] = f'{field} is incompatible with this association read. Preserve the other verified fields.'
-    issues.update(check_scope_and_grain(proposal, message, require_scope_grounding=not selected))
-    return issues
+def converge_issues(
+    issues: dict[str, str],
+    message: str,
+    last_call: TerminalCall | None = None,
+    suggested_call: TerminalCall | None = None,
+) -> GuardOutcome:
+    """Deterministically converge unresolved Guard errors to controlled clarification/unsupported (never HTTP 500)."""
+    codes = set(issues)
+    if 'readonly_or_external' in codes:
+        return UnsupportedAction('readonly', message)
+    if 'unsupported_filter_operator' in codes:
+        return UnsupportedAction('condition_combination', message)
+    if 'conditions_limit' in codes:
+        return ClarifyAction('condition', 'conditions_limit', message)
+    if 'association_context_measurements' in codes:
+        return ClarifyAction(
+            'relationship',
+            'association_context_measurements',
+            message,
+            draft_call=suggested_call or last_call,
+        )
+    if 'scope_contradiction' in codes:
+        return ClarifyAction('relationship', 'association_scope', message)
+    if codes & {'tool_column_mismatch', 'search_result_kind_unsupported'}:
+        return ClarifyAction('result_kind', 'association_grain', message)
+    if codes & {
+        'page_id_copied',
+        'id_ungrounded',
+        'ignore_page_violated',
+        'page_target_missing',
+        'previous_target_missing',
+        'scope_reference_mismatch',
+        'draft_call_required',
+    }:
+        fixed_target: TargetKind | None = (
+            'experiment' if isinstance(last_call, RecordMeasurementsCall)
+            else 'part' if isinstance(last_call, PartExperimentsCall)
+            else None
+        )
+        reason: ClarificationReasonCode = 'record_experiment' if isinstance(last_call, RecordMeasurementsCall) else 'target'
+        return ClarifyAction('target', reason, message, missing_target=fixed_target)
+    if codes & {'field_truncated', 'range_bound_dropped', 'potential_dropped_condition', 'ungrounded_literal', 'hosts', 'conditions'}:
+        return ClarifyAction('condition', 'condition_required', message)
+    return ClarifyAction('target', 'target', message)

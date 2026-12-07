@@ -55,12 +55,6 @@ class PendingClarification:
     condition_options: tuple[str, str] | None = None
 
 
-@dataclass
-class AssociationTurn:
-    part_id: str
-    tool: Literal['part_experiments', 'measurements']
-
-
 TurnStatus = Literal['answer', 'empty', 'partial', 'sources_only', 'clarification', 'unsupported', 'failed']
 
 
@@ -114,7 +108,6 @@ class QueryState:
     failed_plan: PlannedQuery | None = None
     failed_draft: UnverifiedDraft | None = None
     attempting_plan: PlannedQuery | None = None
-    association_turns: list[AssociationTurn] = field(default_factory=list)
     active_task: ActiveTask | None = None
     last_executed_task: ActiveTask | None = None
     recent_turns: list[TurnDigest] = field(default_factory=list)

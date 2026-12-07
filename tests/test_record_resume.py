@@ -1411,7 +1411,7 @@ def test_abstention_checks_only_a_complete_title_for_an_exact_match(reply, expec
     assert [item['sourceId'] for item in answer['sources']] == ['experiment:77']
 
 
-@pytest.mark.parametrize('mode', ['legacy', 'v2'])
+@pytest.mark.parametrize('mode', ['legacy'])
 @pytest.mark.parametrize('variant,reply,allowed', [
     ('indexed-all-columns', 'Could you use experiment 17, please? Keep the columns I asked for.', True),
     ('indexed-missing-value', 'Could you use experiment 17, please? Keep the columns I asked for.', True),

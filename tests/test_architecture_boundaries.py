@@ -158,3 +158,25 @@ def test_qa_internal_dependency_boundaries():
         'application/qa/Continuation.py',
         ('assistant.application.qa.Planning', 'assistant.application.qa.AgentLoop'),
     )
+
+
+def test_v2_lean_orchestrator_does_not_import_legacy_regex_modules():
+    legacy_modules = (
+        'assistant.application.qa.Planning',
+        'assistant.application.qa.PlanRepair',
+        'assistant.application.qa.Validation',
+        'assistant.application.qa.AssociationIntent',
+        'assistant.application.qa.ConditionFields',
+        'assistant.application.qa.ConditionOperands',
+        'assistant.application.qa.RecordResume',
+        'assistant.application.qa.RecordProjection',
+        'assistant.application.qa.QueryIntent',
+        'assistant.application.qa.Followups',
+    )
+    for rel in (
+        'application/qa/PromptBuilder.py',
+        'application/qa/TaskMerger.py',
+        'application/qa/ActionGuard.py',
+        'application/qa/AgentLoop.py',
+    ):
+        _assert_file_forbidden(rel, legacy_modules)
