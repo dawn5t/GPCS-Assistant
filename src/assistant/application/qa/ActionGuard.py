@@ -128,13 +128,21 @@ _FORMAT_EXAMPLE = re.compile(
     r'(?:例如|比如|示例|举例|\be\.g\.)\s*[:：]?\s*[^，,。；;！？!?\r\n]{1,60}',
     re.I,
 )
+_ZH_CONTEXT_TERM = r'(?:(?:遗传|生物)?背景|上下文|上级项|所属对象|间接)'
+_EN_CONTEXT_TERM = (
+    r'(?:(?:genetic|biological|higher[-\s]+level|owning)\s+)?'
+    r'(?:contexts?|backgrounds?|indirect\w*)|'
+    r'(?:higher[-\s]+level|owning)\s+objects?'
+)
+
 _COLUMN_CONTEXT = re.compile(
     r'(?:表头|列名|列标题)\s*(?:写(?:成|为)?|设(?:成|为)?|用|叫|为|是|[:：])?\s*[^，,。；;！？!?\r\n]{1,40}|'
     r'\b(?:column|header|heading)\s+(?:named|called|labeled|labelled|titled)\s+[^,.;!?\r\n]{1,40}|'
-    r'(?:不要|去掉|省略|排除)\s*(?:显示|列出)?\s*(?:直接|背景|上下文|关联)[^，,。；;！？!?\r\n]{0,12}(?:列|表头|字段)|'
+    r'(?:不要|去掉|省略|排除)\s*(?:显示|列出)?\s*(?:直接|背景|上下文|上级项|所属对象|关联)[^，,。；;！？!?\r\n]{0,12}(?:列|表头|字段)|'
     r"\b(?:omit(?:ting)?|exclud(?:e|es|ing)|hid(?:e|ing)|remov(?:e|es|ing)|drop(?:ping)?|"
     r"(?:do\s+not|don['’]t)\s+(?:show|include|display))\s+(?:the\s+)?"
-    r'(?:(?:genetic|biological)\s+)?(?:background|context|direct|relationship)[^,.;!?\r\n]{0,24}\b(?:column|header|heading|field)s?\b',
+    r'(?:(?:genetic|biological|higher[-\s]+level|owning)\s+)?'
+    r'(?:backgrounds?|contexts?|objects?|direct|relationship)[^,.;!?\r\n]{0,24}\b(?:column|header|heading|field)s?\b',
     re.I,
 )
 _ENTITY_WORDS_ZH = r'(?:实验|元件|方法|背景|校准|样品|项目)'
@@ -252,22 +260,29 @@ _DOUBLE_NEGATION = re.compile(
     re.I,
 )
 _UNION_SCOPE = re.compile(
-    r'两类(?:关联|关系)?(?:都|均|全部|一起|全要)|(?:不仅|不止|(?:不要|并非|不是)\s*(?:只|仅))[^。；;！？!?\r\n]{0,24}(?:也|还|都)|'
+    r'(?:两类|两种|双方|二者)(?:关联|关系)?(?:都|均|全部|一起|全要|包括|包含|算)|'
+    r'(?:不仅|不止|(?:不要|并非|不是)\s*(?:只|仅))[^。；;！？!?\r\n]{0,24}(?:也|还|都)|'
     r'\bnot\s+(?:only|just)\b[^.!?\r\n]{0,36}\b(?:also|too|as\s+well|but)\b|'
     r'\bboth\s+(?:(?:relationship|association)\s+)?(?:kinds?|types?|scopes?)\b|'
-    r'\b(?:direct\w*)\b[^,.!?;]{0,30}\b(?:and|or)\b[^,.!?;]{0,25}\b(?:context|background)\b|'
-    r'\b(?:context|background)\b[^,.!?;]{0,30}\b(?:and|or)\b[^,.!?;]{0,25}\bdirect\w*\b|'
-    r'直接[^，,。；;！？!?\r\n]{0,18}(?:和|与|及|还是|以及)[^，,。；;！？!?\r\n]{0,18}(?:背景|上下文)|'
-    r'(?:背景|上下文)[^，,。；;！？!?\r\n]{0,18}(?:和|与|及|还是|以及)[^，,。；;！？!?\r\n]{0,18}直接',
+    r'\binclud(?:e|es|ing)\s+both\b|'
+    r'\bboth\b[^,.!?;]{0,20}\bdirect\w*\b[^,.!?;]{0,30}\band\b|'
+    r'\bboth\b[^,.!?;]{0,36}\band\b[^,.!?;]{0,20}\bdirect\w*\b|'
+    r'\bwhether\b[^,.!?;]{0,20}\bdirect\w*\b[^,.!?;]{0,30}\bor\b|'
+    r'\b(?:direct\w*)\b[^,.!?;]{0,36}\b(?:and|or|plus|as\s+well\s+as)\b[^,.!?;]{0,36}(?:' + _EN_CONTEXT_TERM + r')\b|'
+    r'\b(?:' + _EN_CONTEXT_TERM + r')\b[^,.!?;]{0,36}\b(?:and|or|plus|as\s+well\s+as)\b[^,.!?;]{0,36}direct\w*\b|'
+    r'直接[^，,。；;！？!?\r\n]{0,20}(?:和|与|及|还是|以及|或者?|跟|、)[^，,。；;！？!?\r\n]{0,20}' + _ZH_CONTEXT_TERM + r'|'
+    + _ZH_CONTEXT_TERM + r'[^，,。；;！？!?\r\n]{0,20}(?:和|与|及|还是|以及|或者?|跟|、)[^，,。；;！？!?\r\n]{0,20}直接|'
+    r'直接[^，,。；;！？!?\r\n]{0,20}(?:和|与|及|以及|或者?|跟|、)[^，,。；;！？!?\r\n]{1,24}(?:都算|都包括|都包含|都要|均算|均包括|均包含|一并)|'
+    r'(?:包括|包含|含)\s*直接[^，,。；;！？!?\r\n]{0,12}在内',
     re.I,
 )
 _EXCL_CONTEXT = re.compile(
-    r'(?:排除|剔除|不要|不包括|不包含|不含|去掉|除去|不计入|不算)\s*(?:仅|只)?\s*(?:经(?:由|过)?|通过)?\s*(?:遗传|生物)?(?:背景|上下文|间接)|'
-    r'(?:(?:把|将)\s*)?(?:(?:经(?:由|过)?|通过)?\s*(?:遗传|生物)?(?:背景|上下文|间接)(?:关联|记录|测量)?(?:的)?(?:实验|记录|测量)?)\s*'
+    r'(?:排除|剔除|不要|不包括|不包含|不含|去掉|除去|不计入|不算)\s*(?:仅|只)?\s*(?:经(?:由|过)?|通过)?\s*' + _ZH_CONTEXT_TERM + r'|'
+    r'(?:(?:把|将)\s*)?(?:(?:经(?:由|过)?|通过)?\s*' + _ZH_CONTEXT_TERM + r'(?:关联|关系|记录|测量)?(?:的)?(?:实验|记录|测量)?)\s*'
     r'(?:排除(?:掉)?|剔除(?:掉)?|去掉|删掉|移除|不要|不算|不计入)|'
     r'\b(?:exclude|excluding|omit|omitting|without|no|drop|dropping)\s+(?:(?:the|any|all|those|experiments?|records?|measurements?|rows?|ones?)\s+){0,3}'
-    r'(?:(?:associated|linked|related|made|recorded)\s+)?(?:(?:only|solely)\s+)?(?:(?:via|through)\s+)?(?:(?:a|the)\s+)?'
-    r'(?:(?:genetic|biological)\s+)?(?:context|background|indirect)\b',
+    r'(?:(?:associated|linked|related|made|recorded)\s+)?(?:(?:only|solely)\s+)?(?:(?:via|through)\s+)?(?:(?:a|an|the|its|their)\s+)?'
+    r'(?:' + _EN_CONTEXT_TERM + r')\b',
     re.I,
 )
 _EXCL_DIRECT = re.compile(
@@ -275,18 +290,18 @@ _EXCL_DIRECT = re.compile(
     r'(?:(?:把|将)\s*)?(?:直接(?:关联|记录|测量|引用|挂(?:载|在))?(?:的)?(?:实验|记录|测量)?|直连(?:的)?(?:实验|记录)?)\s*'
     r'(?:排除(?:掉)?|剔除(?:掉)?|去掉|删掉|移除|不要|不算|不计入)|'
     r'\b(?:exclude|excluding|omit|omitting|without|no|non-)\s*(?:(?:the|any|all|those|experiments?|records?|measurements?|rows?|ones?)\s+){0,3}'
-    r'(?:(?:associated|linked|related|made|recorded)\s+)?(?:(?:only|solely)\s+)?direct\b',
+    r'(?:(?:associated|linked|related|made|recorded)\s+)?(?:(?:only|solely)\s+)?direct(?:ly)?\b',
     re.I,
 )
 _ONLY_DIRECT = re.compile(
-    r'(?:仅|只)(?:要|看|查|列出?|保留|含|算|限(?:于|定为))?\s*直接|'
-    r'\b(?:only|solely)\s+(?:the\s+)?direct\b|\bdirect[-\s]+only\b',
+    r'(?<!不)(?:仅|只)(?:要|看|查|列出?|保留|含|算|限(?:于|定为))?\s*直接|'
+    r'\b(?<!not\s)(?:only|solely)\s+(?:the\s+)?direct(?:ly)?\b|\bdirect[-\s]+only\b',
     re.I,
 )
 _ONLY_CONTEXT = re.compile(
-    r'(?:仅|只)(?:要|看|查|列出?|保留|含|算|限(?:于|定为))?\s*(?:经(?:由|过)?|通过)?\s*(?:遗传|生物)?(?:背景|上下文|间接)|'
-    r'\b(?:only|solely)\s+(?:the\s+)?(?:(?:via|through)\s+(?:the\s+)?)?(?:(?:genetic|biological)\s+)?(?:context|background|indirect)\b|'
-    r'\b(?:context|background)[-\s]+only\b',
+    r'(?<!不)(?:仅|只)(?:要|看|查|列出?|保留|含|算|限(?:于|定为))?\s*(?:经(?:由|过)?|通过)?\s*' + _ZH_CONTEXT_TERM + r'|'
+    r'\b(?<!not\s)(?:only|solely)\s+(?:the\s+)?(?:(?:via|through)\s+(?:(?:a|an|the|its|their)\s+)?)?(?:' + _EN_CONTEXT_TERM + r')\b|'
+    r'\b(?:' + _EN_CONTEXT_TERM + r')[-\s]+only\b',
     re.I,
 )
 _POS_DIRECT = re.compile(
@@ -296,9 +311,11 @@ _POS_DIRECT = re.compile(
     re.I,
 )
 _POS_CONTEXT = re.compile(
-    r'(?:经(?:由|过)?|通过)\s*(?:遗传|生物)?(?:背景|上下文)|(?:遗传|生物)?背景关联|上下文关联|间接关联|'
-    r'\b(?:via|through)\s+(?:a\s+|the\s+)?(?:(?:genetic|biological)\s+)?(?:context|background)\b|'
-    r'\b(?:context|background)[-\s]+(?:associated|linked|records?|measurements?)\b|\bindirectly\s+associated\b',
+    r'(?:经(?:由|过)?|通过)\s*' + _ZH_CONTEXT_TERM + r'|'
+    + _ZH_CONTEXT_TERM + r'(?:关联|关系|记录|测量)|'
+    r'\b(?:via|through)\s+(?:(?:a|an|the|its|their)\s+)?(?:' + _EN_CONTEXT_TERM + r')\b|'
+    r'\b(?:' + _EN_CONTEXT_TERM + r')[-\s]+(?:associated|linked|related|records?|measurements?|associations?)\b|'
+    r'\bindirectly\s+(?:associated|linked|related)\b',
     re.I,
 )
 _ASSOC_ALL_EXPERIMENT_ROWS = re.compile(
@@ -510,10 +527,7 @@ def _normalize_fresh_search(
     for cond in call.conditions:
         canonical, requested, truncated = TaskMerger.resolve_condition_field(cond.field, origin_text, {})
         if truncated is not None:
-            issues['field_truncated'] = (
-                f'Condition field "{cond.field}" was truncated from "{truncated}". '
-                f'Copy the complete custom field name "{truncated}" verbatim.'
-            )
+            issues['field_truncated'] = TaskMerger.field_truncated_feedback(cond.field, truncated)
             continue
         norm_conditions.append(Condition(
             field=canonical,

@@ -177,6 +177,14 @@ _NON_FIELD_QUOTE_BEFORE = re.compile(
     re.I,
 )
 _QUOTED_SPAN = re.compile(r'["“「『`\']([^"”」』`\'\r\n]{1,60})["”」』`\']')
+_SHORT_STANDARD_FIELDS = frozenset({
+    *(v.casefold() for v in CHINESE_CONDITION_FIELD_ALIASES.values()),
+    'temperature', 'temp', 'time', 'duration', 'medium', 'media', 'ph',
+    'od', 'od600', 'concentration', 'volume', 'pressure', 'speed', 'rpm',
+    'buffer', 'solvent', 'wavelength', 'density', 'ratio', 'rate', 'dose',
+    'intensity', 'light', 'power', 'voltage', 'current', 'mass', 'weight',
+    'size', 'length', 'age', 'strain', 'host',
+})
 _PRE_STOPWORDS = frozenset({
     'a', 'an', 'the', 'in', 'on', 'at', 'of', 'for', 'with', 'where', 'when', 'and', 'or', 'by', 'to', 'from',
     'is', 'are', 'was', 'were', 'be', 'been', 'being', 'has', 'have', 'had', 'as', 'that', 'which', 'whose',
@@ -185,6 +193,14 @@ _PRE_STOPWORDS = frozenset({
     'but', 'so', 'very', 'more', 'most', 'please', 'pls', 'want', 'need', 'see', 'look', 'looking',
     'record', 'records', 'recorded', 'recording', 'experiment', 'experiments', 'condition', 'conditions',
     'field', 'fields', 'filter', 'filters', 'filtering', 'filtered', 'value', 'values', 'same', 'host', 'hosts',
+    'attribute', 'attributes', 'property', 'properties', 'parameter', 'parameters', 'param', 'params',
+    'variable', 'variables', 'var', 'key', 'keys', 'entry', 'entries', 'metric', 'metrics', 'tag', 'tags',
+    'label', 'labels', 'factor', 'factors', 'item', 'items', 'column', 'columns', 'col', 'setting', 'settings',
+    'descriptor', 'descriptors', 'metadata', 'feature', 'features', 'dimension', 'dimensions', 'criterion',
+    'criteria', 'constraint', 'constraints', 'clause', 'clauses', 'environment', 'environmental', 'env',
+    'name', 'named', 'called', 'identifier', 'spec', 'type', 'kind', 'unit', 'units', 'level', 'levels',
+    'data', 'info', 'annotation', 'annotations', 'trait', 'traits', 'marker', 'markers', 'indicator',
+    'indicators', 'slot', 'slots', 'channel', 'channels',
     'find', 'finding', 'found', 'list', 'listing', 'listed', 'show', 'showing', 'shown', 'search', 'searching',
     'query', 'querying', 'get', 'getting', 'return', 'returning', 'give', 'giving', 'given', 'take', 'taking',
     'set', 'setting', 'change', 'changing', 'update', 'updating', 'remove', 'removing', 'drop', 'dropping',
@@ -382,8 +398,11 @@ def detect_truncated_field(raw_field: str, origin_text: str) -> str | None:
     if colon_hit and colon_hit.group(1).strip():
         return _normalize_spaces(colon_hit.group(0))
 
-    # 4. Preceding English modifier word directly attached to a single-word English field: e.g. "Growth Temperature"
-    if needle.isascii() and ' ' not in needle:
+    # 4. Preceding English modifier word directly attached to a known short standard field:
+    # e.g. "Growth Temperature" truncated to "Temperature", "Culture Medium" truncated to "Medium".
+    # Unknown custom identifiers (e.g. "SampleCode", "RackSlot") are exempt so grammatical wrapper
+    # nouns like "environment attribute SampleCode" are never prepended.
+    if needle.isascii() and ' ' not in needle and needle_cf in _SHORT_STANDARD_FIELDS:
         pre_pattern = re.compile(
             r'\b([A-Za-z][A-Za-z0-9\-]{1,24})\s+' + re.escape(needle) + r'\b',
             re.I,
@@ -397,6 +416,15 @@ def detect_truncated_field(raw_field: str, origin_text: str) -> str | None:
             if _FIELD_COMPARISON_AFTER.match(after) or _FIELD_CUE_BEFORE.search(before):
                 return _normalize_spaces(hit.group(0))
     return None
+
+
+def field_truncated_feedback(raw_field: str, truncated: str) -> str:
+    """Build non-coercive retry feedback asking the model to verify a potentially shortened field name."""
+    return (
+        f'Condition field "{raw_field}" may have been shortened from "{truncated}" in the user request. '
+        f'Check the exact literal field name in the request and keep its complete unmodified name if '
+        f'"{truncated}" is a multi-word custom field.'
+    )
 
 
 def _is_literally_locked(raw_field: str, origin_text: str) -> bool:
@@ -480,10 +508,7 @@ def _merge_conditions(
     for patch in upserts:
         canonical, requested, truncated = resolve_condition_field(patch.field, origin_text, base_lookup)
         if truncated is not None:
-            issues['field_truncated'] = (
-                f'Condition field "{patch.field}" was truncated from "{truncated}". '
-                f'Copy the complete literal field name "{truncated}" verbatim.'
-            )
+            issues['field_truncated'] = field_truncated_feedback(patch.field, truncated)
             continue
         cf = canonical.casefold()
         same_field_indices = [idx for idx, item in enumerate(conditions) if item.field.casefold() == cf]
@@ -669,10 +694,7 @@ def merge_fill_pending_slot(
             canonical, requested, truncated = resolve_condition_field(action.conditionField, combined_question, base_lookup)
             if truncated is not None:
                 return MergeError({
-                    'field_truncated': (
-                        f'Condition field "{action.conditionField}" was truncated from "{truncated}". '
-                        f'Copy the complete literal field name "{truncated}" verbatim.'
-                    ),
+                    'field_truncated': field_truncated_feedback(action.conditionField, truncated),
                 })
             target_indices: list[int] = []
             if active_task.condition_field:

@@ -990,3 +990,312 @@ def test_stage3_cross_type_session_demonstrative_hijack_and_dynamic_limit_wiring
     payload = PromptBuilder.build_context_payload('next question', {'type': 'part', 'id': '58'}, big_session, 'zh', dynamic_limit=600)
     dynamic_part = {k: v for k, v in payload.items() if k in ('currentObject', 'activeTask', 'lastExecutedTask', 'recentTurns', 'currentCandidates')}
     assert len(json.dumps(dynamic_part, ensure_ascii=False, separators=(',', ':'))) <= 600
+
+
+def test_b01_custom_english_field_preceding_descriptors_pass_one_shot_while_standard_truncation_blocks():
+    from assistant.application.qa import TaskMerger
+
+    # 1. Custom identifiers preceded by ordinary English descriptor nouns must NOT be flagged as truncated
+    assert TaskMerger.detect_truncated_field('SampleCode', 'Find experiments with record-level environment attribute SampleCode equals X1') is None
+    assert TaskMerger.detect_truncated_field('RackSlot', 'Find experiments where property RackSlot = A2') is None
+    assert TaskMerger.detect_truncated_field('BatchKey', 'Find experiments where parameter BatchKey = K9') is None
+    assert TaskMerger.detect_truncated_field('Zscore', 'Find experiments where biological indicator Zscore >= 2') is None
+    assert TaskMerger.detect_truncated_field('Temperature', 'Find experiments where attribute Temperature >= 30 C') is None
+    assert TaskMerger.detect_truncated_field('Medium', 'Find experiments where environment parameter Medium = M9') is None
+
+    # 2. Genuine truncations of known short standard fields & quoted multi-word fields remain caught,
+    #    with non-coercive retry feedback asking the model to verify the exact literal field name.
+    assert TaskMerger.detect_truncated_field('Medium', 'Find experiments with Culture Medium = LB') == 'Culture Medium'
+    assert TaskMerger.detect_truncated_field('Temperature', 'Find experiments with Growth Temperature >= 30 C') == 'Growth Temperature'
+    assert TaskMerger.detect_truncated_field('Code', 'Find experiments with "Custom Sample Code" = X1') == 'Custom Sample Code'
+    fb = TaskMerger.field_truncated_feedback('Medium', 'Culture Medium')
+    assert 'may have been shortened' in fb and 'Culture Medium' in fb
+
+    # 3. End-to-end 1-shot public HTTP verification (no forced rewrite into "attribute SampleCode")
+    def gpcs_custom(req: httpx.Request) -> httpx.Response:
+        if req.url.path == '/api/experiment/search':
+            conds = [json.loads(v) for k, v in req.url.params.multi_items() if k == 'condition']
+            assert len(conds) == 1 and conds[0]['field'] == 'SampleCode' and conds[0]['value'] == 'X1'
+            return httpx.Response(200, json={
+                'generation': 'g-b01',
+                'total': 1,
+                'hasMore': False,
+                'nextCursor': None,
+                'conditionFieldChecks': [{'field': 'SampleCode', 'state': 'present'}],
+                'items': [{
+                    'experimentId': 12,
+                    'name': 'Exp12',
+                    'methodId': None,
+                    'contextIds': [],
+                    'recordIds': ['R1'],
+                    'conditions': [{'name': 'SampleCode', 'value': 'X1', 'unit': '', 'scope': 'record', 'recordId': 'R1'}],
+                }],
+            })
+        return _base_gpcs(req)
+
+    search_reply = {'action': {
+        'kind': 'experiment_search',
+        'conditions': [{'field': 'SampleCode', 'op': 'eq', 'value': 'X1'}],
+    }}
+    client, _, model_log = _make_app(gpcs_custom, [search_reply])
+    with client:
+        client.get('/assistant/capabilities')
+        r = client.post('/assistant/query', json=dict(
+            requestId='b01-1', scopeKey='fixture', locale='en',
+            message='Find experiments with record-level environment attribute SampleCode equals X1.',
+        ))
+        assert r.status_code == 200 and r.json()['status'] == 'answer'
+        assert len(model_log) == 1
+
+
+def test_b02_neutral_hierarchy_terms_association_scope_and_duplicate_part_candidates():
+    from assistant.application.qa.ActionGuard import _expected_association_scope
+
+    # 1. Neutral Chinese & English hierarchy terms in full-union queries return None (both kinds)
+    for union_msg in (
+        '查某元件全部关联实验（直接关联和经上级项关联都算）',
+        '查元件 48 的关联实验，直接关联与经由上级项关联都包括',
+        '查元件 48 的关联实验，直接关联或经上级项关联都算',
+        '查元件 48 的关联实验，直接关联和通过所属对象关联都包含',
+        '查元件 48 包括直接关联在内的全部关联实验',
+        '不仅直接关联，经上级项关联也算',
+        'List all experiments linked to part 48 (both direct and via higher-level contexts)',
+        'List experiments for part 48 (both via higher-level contexts and directly)',
+        'List experiments for part 48, including both direct and owning objects',
+        'List experiments for part 48, omit the higher-level context column',
+        '查元件 48 的关联实验，去掉上级项关联列',
+    ):
+        assert _expected_association_scope(union_msg) is None, f'Expected None for {union_msg!r}'
+
+    # 2. Unilateral neutral hierarchy restriction -> context-records
+    for ctx_msg in (
+        '查元件 48 通过所属对象关联的实验',
+        '查元件 48 仅经由上级项关联的实验',
+        'List experiments linked only via higher-level contexts',
+    ):
+        assert _expected_association_scope(ctx_msg) == {'context-records'}, f'Expected context-records for {ctx_msg!r}'
+
+    # 3. Exclusions using neutral hierarchy terms -> direct-records; double exclusion -> conflict
+    for dir_msg in (
+        '查元件 48 的关联实验，不含经由上级项关联的',
+        '查元件 48 的关联实验，把通过所属对象关联的排除掉',
+        'List experiments for part 48, excluding owning contexts',
+        'List experiments for part 48, without higher-level objects',
+    ):
+        assert _expected_association_scope(dir_msg) == {'direct-records'}, f'Expected direct-records for {dir_msg!r}'
+    assert _expected_association_scope('查元件 48 关联实验，排除直接关联也排除经上级项关联') == 'conflict'
+
+    # 4. End-to-end 1-shot full-scope query AND duplicate-name candidate resolution without scope_contradiction
+    def gpcs_dup(req: httpx.Request) -> httpx.Response:
+        if req.url.path == '/api/part/view' and req.url.params.get('filter') == 'name#SynthDup':
+            return httpx.Response(200, json={'items': [
+                {'ID': 48, 'name': 'SynthDup'},
+                {'ID': 49, 'name': 'SynthDup'},
+            ]})
+        if req.url.path == '/api/part/detail/48':
+            return httpx.Response(200, json={'ID': 48, 'name': 'SynthDup'})
+        if req.url.path == '/api/part/detail/49':
+            return httpx.Response(200, json={'ID': 49, 'name': 'SynthDup'})
+        return _base_gpcs(req)
+
+    full_id_reply = {'action': {
+        'kind': 'part_experiments',
+        'target': {'mode': 'id', 'type': 'part', 'source': 'user_text', 'id': '48'},
+        'relationshipKinds': ['direct-records', 'context-records'],
+        'resultRange': 'all',
+    }}
+    dup_name_reply = {'action': {
+        'kind': 'part_experiments',
+        'target': {'mode': 'name', 'type': 'part', 'source': 'user_text', 'value': 'SynthDup', 'match': 'exact'},
+        'relationshipKinds': ['direct-records', 'context-records'],
+        'resultRange': 'all',
+    }}
+    c1, g1, m1 = _make_app(gpcs_dup, [full_id_reply, dup_name_reply])
+    with c1:
+        c1.get('/assistant/capabilities')
+        r1 = c1.post('/assistant/query', json=dict(
+            requestId='b02-1', scopeKey='fixture', locale='zh',
+            message='查元件 48 全部关联实验（直接关联和经上级项关联都算）。',
+        )).json()
+        assert r1['status'] == 'answer' and len(m1) == 1
+        assert any(path == '/api/part/48/experiments' and dict(params).get('relation') == 'all' for path, params in g1)
+
+        r2 = c1.post('/assistant/query', json=dict(
+            requestId='b02-2', scopeKey='fixture', locale='zh',
+            message='查元件 SynthDup 全部关联实验（直接关联和经上级项关联都算）。',
+        )).json()
+        assert r2['status'] == 'clarification' and len(m1) == 2
+        assert {(c['type'], c['id']) for c in r2['candidates']} == {('part', '48'), ('part', '49')}
+
+
+def test_b03_reference_scope_conflict_natural_language_selection_and_name_drift_preservation():
+    state = {'exp13_deleted': False, 'dup_renamed': False}
+
+    def gpcs_b03(req: httpx.Request) -> httpx.Response:
+        path = req.url.path
+        if path == '/api/experiment/detail/13':
+            if state['exp13_deleted']:
+                return httpx.Response(404, json={'message': 'not found'})
+            return httpx.Response(200, json={
+                'ID': 13,
+                'name': 'Synthetic Experiment Thirteen',
+                'methodID': 3,
+                'records': [{'ID': 'R13_1', 'name': 'OD600', 'value': 0.5, 'unit': ''}],
+            })
+        if path == '/api/part/view' and req.url.params.get('filter') == 'name#DriftPart':
+            return httpx.Response(200, json={'items': [
+                {'ID': 48, 'name': 'DriftPart'},
+                {'ID': 49, 'name': 'DriftPart'},
+            ]})
+        if path == '/api/part/detail/48':
+            return httpx.Response(200, json={'ID': 48, 'name': 'DriftPart-Renamed' if state['dup_renamed'] else 'DriftPart'})
+        if path == '/api/part/detail/49':
+            return httpx.Response(200, json={'ID': 49, 'name': 'DriftPart'})
+        return _base_gpcs(req)
+
+    # 1. Turn 1 queries exp 12 -> Turn 2 pageObject=exp 13 ambiguous -> Turn 3 natural-language select_candidate picks page exp 13!
+    t1_exp12 = {'action': {
+        'kind': 'experiment_method',
+        'target': {'mode': 'id', 'type': 'experiment', 'source': 'user_text', 'id': '12'},
+        'content': 'registration',
+    }}
+    t2_ambig = {'action': {
+        'kind': 'experiment_method',
+        'target': {'mode': 'reference', 'type': 'experiment', 'source': 'user_text', 'referenceBasis': 'demonstrative'},
+        'content': 'registration',
+    }}
+    chosen_cid: dict[str, str] = {}
+
+    def t3_nl_select(_req):
+        return {'action': {'kind': 'select_candidate', 'candidateId': chosen_cid['page']}}
+
+    c1, g1, m1 = _make_app(gpcs_b03, [t1_exp12, t2_ambig, t3_nl_select])
+    with c1:
+        c1.get('/assistant/capabilities')
+        r1 = c1.post('/assistant/query', json=dict(requestId='b03-1', scopeKey='fixture', locale='zh', message='实验 12 登记的方法是什么？')).json()
+        assert r1['status'] == 'answer'
+        cid = r1['conversationId']
+
+        g1.clear()
+        r2 = c1.post('/assistant/query', json=dict(
+            requestId='b03-2', scopeKey='fixture', locale='zh', conversationId=cid,
+            pageObject={'type': 'experiment', 'id': '13'}, message='这个实验登记的方法是什么？',
+        )).json()
+        assert r2['status'] == 'clarification'
+        assert not any('/experiment/detail/13' in p for p, _ in g1)
+        page_cand = next(c for c in r2['candidates'] if c['id'] == '13' and c.get('referenceScope') == 'page')
+        chosen_cid['page'] = page_cand['candidateId']
+
+        r3 = c1.post('/assistant/query', json=dict(
+            requestId='b03-3', scopeKey='fixture', locale='zh', conversationId=cid,
+            pageObject={'type': 'experiment', 'id': '13'}, message='用当前页面打开的那个实验',
+        ))
+        assert r3.status_code == 200, r3.text
+        ans3 = r3.json()
+        assert ans3['status'] == 'answer'
+        assert ans3['experimentMethod']['experimentId'] == '13'
+        assert ans3['experimentMethod']['methodId'] == '3'
+
+    # 1b. Natural-language selection of previous candidate also succeeds cleanly via public HTTP,
+    #     and direct unit check confirms placeholder name=id on scope candidates never triggers 409
+    c1b, _, _ = _make_app(gpcs_b03, [
+        t1_exp12,
+        t2_ambig,
+        lambda _r: {'action': {'kind': 'select_candidate', 'candidateId': chosen_cid['prev']}},
+    ])
+    with c1b:
+        c1b.get('/assistant/capabilities')
+        r1 = c1b.post('/assistant/query', json=dict(requestId='b03p-1', scopeKey='fixture', locale='zh', message='实验 12 登记的方法是什么？')).json()
+        r2 = c1b.post('/assistant/query', json=dict(
+            requestId='b03p-2', scopeKey='fixture', locale='zh', conversationId=r1['conversationId'],
+            pageObject={'type': 'experiment', 'id': '13'}, message='这个实验登记的方法是什么？',
+        )).json()
+        chosen_cid['prev'] = next(c['candidateId'] for c in r2['candidates'] if c['id'] == '12' and c.get('referenceScope') == 'previous')
+        r3 = c1b.post('/assistant/query', json=dict(
+            requestId='b03p-3', scopeKey='fixture', locale='zh', conversationId=r1['conversationId'],
+            pageObject={'type': 'experiment', 'id': '13'}, message='选刚才查过的那个实验',
+        ))
+        assert r3.status_code == 200, r3.text
+        ans3b = r3.json()
+        assert ans3b['status'] == 'answer' and ans3b['experimentMethod']['experimentId'] == '12'
+
+    # 1c. Unit verification of _verify_selected_candidate with explicit ID-placeholder name='13'
+    import asyncio
+    from assistant.application.conversation.Conversation import PendingChoice
+    from assistant.application.qa.AgentLoop import _verify_selected_candidate
+    from assistant.infrastructure.GPCSClient import GPCS
+
+    async def _run_placeholder_verify():
+        cfg = Settings(
+            _env_file=None,
+            access_mode='shared',
+            scope_confirmed=True,
+            scope_key='fixture',
+            gpcs_url='http://gpcs.test',
+            model_url='http://model.test/v1',
+            model_name='fixture',
+        )
+        gpcs = GPCS(cfg, httpx.MockTransport(gpcs_b03), asyncio.Semaphore(4))
+        choice = PendingChoice(
+            question='这个实验登记的方法是什么？',
+            intent='overview',
+            candidates={
+                'cid-page': {'type': 'experiment', 'id': '13', 'name': '13'},
+                'cid-prev': {'type': 'experiment', 'id': '12', 'name': '12'},
+            },
+            scopes={'cid-page': 'page', 'cid-prev': 'previous'},
+        )
+        verified_page = await _verify_selected_candidate(gpcs, choice, 'cid-page', lambda: None)
+        assert verified_page == {'type': 'experiment', 'id': '13', 'name': 'Synthetic Experiment Thirteen'}
+        verified_prev = await _verify_selected_candidate(gpcs, choice, 'cid-prev', lambda: None)
+        assert verified_prev == {'type': 'experiment', 'id': '12', 'name': 'Temperature gradient sample assay'}
+        # A real catalog-resolved name (name != id) on a scope candidate STILL enforces anti-drift
+        from assistant.contracts.Failure import Failure
+        drifted_choice = PendingChoice(
+            question='这个实验登记的方法是什么？',
+            intent='overview',
+            candidates={'cid-prev': {'type': 'experiment', 'id': '12', 'name': 'Renamed Old Name'}},
+            scopes={'cid-prev': 'previous'},
+        )
+        with pytest.raises(Failure) as exc_info:
+            await _verify_selected_candidate(gpcs, drifted_choice, 'cid-prev', lambda: None)
+        assert exc_info.value.status == 409 and exc_info.value.code == 'candidate_changed'
+
+    asyncio.run(_run_placeholder_verify())
+
+    # 2. Deleted reference-scope candidate still raises 409 candidate_changed
+    c2, _, _ = _make_app(gpcs_b03, [t1_exp12, t2_ambig, t3_nl_select])
+    with c2:
+        c2.get('/assistant/capabilities')
+        r1 = c2.post('/assistant/query', json=dict(requestId='b03d-1', scopeKey='fixture', locale='zh', message='实验 12 登记的方法是什么？')).json()
+        r2 = c2.post('/assistant/query', json=dict(
+            requestId='b03d-2', scopeKey='fixture', locale='zh', conversationId=r1['conversationId'],
+            pageObject={'type': 'experiment', 'id': '13'}, message='这个实验登记的方法是什么？',
+        )).json()
+        chosen_cid['page'] = next(c['candidateId'] for c in r2['candidates'] if c['id'] == '13')
+        state['exp13_deleted'] = True
+        r3 = c2.post('/assistant/query', json=dict(
+            requestId='b03d-3', scopeKey='fixture', locale='zh', conversationId=r1['conversationId'],
+            pageObject={'type': 'experiment', 'id': '13'}, message='用当前页面打开的那个实验',
+        ))
+        assert r3.status_code == 409 and r3.json()['code'] == 'candidate_changed'
+        state['exp13_deleted'] = False
+
+    # 3. Name-search duplicate candidate renamed upstream STILL strictly raises 409 candidate_changed
+    dup_call = {'action': {
+        'kind': 'part_experiments',
+        'target': {'mode': 'name', 'type': 'part', 'source': 'user_text', 'value': 'DriftPart', 'match': 'exact'},
+    }}
+    dup_cid: dict[str, str] = {}
+    c3, _, _ = _make_app(gpcs_b03, [dup_call, lambda _r: {'action': {'kind': 'select_candidate', 'candidateId': dup_cid['id']}}])
+    with c3:
+        c3.get('/assistant/capabilities')
+        r1 = c3.post('/assistant/query', json=dict(requestId='b03n-1', scopeKey='fixture', locale='zh', message='查元件 DriftPart 的关联实验')).json()
+        assert r1['status'] == 'clarification'
+        dup_cid['id'] = next(c['candidateId'] for c in r1['candidates'] if c['id'] == '48')
+        state['dup_renamed'] = True
+        r2 = c3.post('/assistant/query', json=dict(
+            requestId='b03n-2', scopeKey='fixture', locale='zh', conversationId=r1['conversationId'],
+            message='选编号 48 那个',
+        ))
+        assert r2.status_code == 409 and r2.json()['code'] == 'candidate_changed'

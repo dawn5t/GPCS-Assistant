@@ -36,6 +36,14 @@ from assistant.infrastructure.ModelClient import Model
 _CONDITIONS_LIMIT_ERROR = re.compile(r'conditions:.*at most \d+ items', re.I)
 
 
+def _expected_candidate_name(choice: PendingChoice, candidate_id: str, obj: SessionObject) -> str | None:
+    """Skip name verification for unverified ID-placeholder reference-scope candidates."""
+    raw_name = obj.get('name')
+    if candidate_id in choice.scopes and (not raw_name or raw_name == obj['id']):
+        return None
+    return raw_name
+
+
 async def _verify_selected_candidate(
     gpcs: GPCS,
     choice: PendingChoice,
@@ -46,14 +54,14 @@ async def _verify_selected_candidate(
     verify_access()
     obj = choice.candidates[candidate_id]
     kind = obj['type']
+    expected_name = _expected_candidate_name(choice, candidate_id, obj)
     if choice.method_directory and kind == 'method':
         rows = await gpcs.catalog_page('method', 1, 'ID=' + obj['id'], page_size=1)
-        expected_name = obj.get('name')
         if (len(rows) != 1 or str(rows[0].ID) != obj['id']
                 or (expected_name is not None and rows[0].name.strip().casefold() != expected_name.strip().casefold())):
             raise Failure(409, 'candidate_changed', 'Selected method candidate changed before planning.')
         verify_access()
-        return SessionObject(type='method', id=obj['id'], name=obj.get('name', obj['id']))
+        return SessionObject(type='method', id=obj['id'], name=rows[0].name)
     if kind == 'sample':
         try:
             await gpcs.detail('experiment', obj['experimentId'], target_detail=True, sample_id=obj.get('sampleId'))
@@ -70,13 +78,18 @@ async def _verify_selected_candidate(
             sampleId=obj['sampleId'],
         )
     try:
-        await gpcs.detail(kind, obj['id'], target_detail=True, expected_name=obj.get('name'))
+        detail = await gpcs.detail(kind, obj['id'], target_detail=True, expected_name=expected_name)
     except Failure as exc:
         if exc.code != 'object_not_found':
             raise
         raise Failure(409, 'candidate_changed', 'Selected candidate changed before planning.') from None
     verify_access()
-    return SessionObject(type=kind, id=obj['id'], name=obj.get('name', obj['id']))
+    verified: SessionObject = {'type': kind, 'id': obj['id']}
+    if isinstance(detail.get('name'), str) and detail['name']:
+        verified['name'] = detail['name']
+    elif expected_name is not None:
+        verified['name'] = expected_name
+    return verified
 
 
 def _action_fingerprint(envelope: AgentEnvelope) -> str:
