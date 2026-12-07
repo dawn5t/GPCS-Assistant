@@ -239,6 +239,7 @@ class FillPendingSlotAction(QueryValue):
     kind: Literal['fill_pending_slot'] = 'fill_pending_slot'
     target: GroundedTarget | None = None
     recordId: str | None = Field(default=None, max_length=128)
+    hosts: list[Host] | None = Field(default=None, max_length=20)
     conditionField: str | None = Field(default=None, max_length=60)
     conditionOp: ConditionOp | None = None
     conditionValue: ScalarValue | None = None

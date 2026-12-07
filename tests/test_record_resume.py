@@ -1411,7 +1411,6 @@ def test_abstention_checks_only_a_complete_title_for_an_exact_match(reply, expec
     assert [item['sourceId'] for item in answer['sources']] == ['experiment:77']
 
 
-@pytest.mark.parametrize('mode', ['legacy'])
 @pytest.mark.parametrize('variant,reply,allowed', [
     ('indexed-all-columns', 'Could you use experiment 17, please? Keep the columns I asked for.', True),
     ('indexed-missing-value', 'Could you use experiment 17, please? Keep the columns I asked for.', True),
@@ -1429,8 +1428,8 @@ def test_abstention_checks_only_a_complete_title_for_an_exact_match(reply, expec
     'polite-thanks-question-rejected', 'contraction-dont-rejected', 'uncertain-could-it-be',
     'bare-please-question',
 ])
-def test_record_missing_experiment_accepts_indexed_column_quotes_and_polite_reply(monkeypatch, mode, variant, reply, allowed):
-    monkeypatch.setenv('GPCS_ASSISTANT_QUERY_ORCHESTRATOR_MODE', mode)
+def test_record_missing_experiment_accepts_indexed_column_quotes_and_polite_reply(monkeypatch, variant, reply, allowed):
+    monkeypatch.setenv('GPCS_ASSISTANT_QUERY_ORCHESTRATOR_MODE', 'legacy')
     first = 'What’s the exact reading saved for record 4_2? I need the measurement name, original unit and a source link.'
     record_quote = 'record 4_2'
     if variant == 'quoted-record-missing-value':
@@ -1479,14 +1478,6 @@ def test_record_missing_experiment_accepts_indexed_column_quotes_and_polite_repl
         ]})
 
     def second_turn(payload):
-        if mode == 'v2':
-            assert 'pendingTask' in payload
-            assert payload['pendingTask']['verified']['action']['recordId'] == '4_2'
-            return {
-                'continuation': 'clarification',
-                'action': {'tool': 'record_measurements', 'recordId': '4_2',
-                           'target': {'mode': 'id', 'type': 'experiment', 'id': '17'}},
-            }
         assert 'missingExperiment' in payload
         assert payload['missingExperiment']['recordId'] == '4_2'
         return {'decision': 'supply', 'experimentId': '17', 'experimentName': None, 'quote': 'experiment 17'}

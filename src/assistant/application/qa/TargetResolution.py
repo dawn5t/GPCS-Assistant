@@ -173,7 +173,7 @@ async def resolve_selection(
     proposal.action.chooseRelated = None
     if session.clarification:
         page = session.clarification.page
-    elif session.active_task is not None and session.active_task.origin_page is not None:
+    elif page is None and session.active_task is not None and session.active_task.origin_page is not None:
         page = session.active_task.origin_page
     session.clarification = None
     session.failed_request = session.failed_plan = None

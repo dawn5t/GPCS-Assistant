@@ -18,6 +18,14 @@ _FORBIDDEN_INTERNAL_TOKENS: tuple[str, ...] = (
     'sourcePlacement',
     'globalEnvironment',
     'recordEnvironment',
+    'plan_unverified',
+    'association_context_measurements',
+    'condition_combination',
+    'conditions_limit',
+    'range_bound_dropped',
+    'field_truncated',
+    'page_id_copied',
+    'id_ungrounded',
 )
 _NON_NEUTRAL_TERMS = re.compile(r'父实验|母实验|父对象|父项|父节点|父提交|\bparent\s+(?:experiment|object|item)\b', re.I)
 

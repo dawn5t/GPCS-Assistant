@@ -532,3 +532,432 @@ def test_sample_experiment_method_uses_experiment_id_and_dynamic_budget_prunes_s
     apply_dynamic_budget(dynamic, limit=MAX_DYNAMIC_CONTEXT_CHARS)
     assert len(json.dumps(dynamic, ensure_ascii=False, separators=(',', ':'))) <= MAX_DYNAMIC_CONTEXT_CHARS
     assert dynamic['activeTask']['baseCall']['recordId'] == 'A7|run-2'
+
+
+def test_stage3_page_or_previous_and_empty_condition_options_never_crash():
+    # 1. ask_clarification(reasonCode='page_or_previous') without conflict never raises KeyError('page_id')
+    no_conflict = {'action': {
+        'kind': 'ask_clarification',
+        'missingSlot': 'target',
+        'reasonCode': 'page_or_previous',
+    }}
+    c1, _, _ = _make_app(_base_gpcs, [no_conflict])
+    with c1:
+        c1.get('/assistant/capabilities')
+        r1 = c1.post('/assistant/query', json=dict(requestId='pp-1', scopeKey='fixture', locale='zh', message='查它的实验'))
+        assert r1.status_code == 200 and r1.json()['status'] == 'clarification'
+
+    # 2. With real page vs session.current conflict + draftCall, converts to clickable OfferConflictChoice
+    t1_part = {'action': {'kind': 'part_experiments', 'target': {'mode': 'id', 'type': 'part', 'source': 'user_text', 'id': '48'}}}
+    t2_clarify = {'action': {
+        'kind': 'ask_clarification',
+        'missingSlot': 'target',
+        'reasonCode': 'page_or_previous',
+        'draftCall': {
+            'kind': 'part_experiments',
+            'target': {'mode': 'reference', 'type': 'part', 'source': 'user_text', 'referenceBasis': 'demonstrative'},
+            'relationshipKinds': ['direct-records'],
+        },
+    }}
+    c2, _, _ = _make_app(_base_gpcs, [t1_part, t2_clarify])
+    with c2:
+        c2.get('/assistant/capabilities')
+        a1 = c2.post('/assistant/query', json=dict(requestId='pp-2a', scopeKey='fixture', locale='zh', message='查元件 48 关联实验')).json()
+        a2 = c2.post('/assistant/query', json=dict(
+            requestId='pp-2b', scopeKey='fixture', locale='zh', conversationId=a1['conversationId'],
+            pageObject={'type': 'part', 'id': '901'}, message='只看它的直接关联',
+        ))
+        assert a2.status_code == 200
+        body = a2.json()
+        assert body['status'] == 'clarification'
+        assert {c['id'] for c in body['candidates']} == {'48', '901'}
+        assert '901' in body['summary'] and '48' in body['summary']
+
+    # 3. Empty conditionOptions on condition_options degrades cleanly to status='unsupported'
+    empty_opts = {'action': {
+        'kind': 'ask_clarification',
+        'missingSlot': 'condition',
+        'reasonCode': 'condition_options',
+        'conditionOptions': [],
+    }}
+    c3, _, _ = _make_app(_base_gpcs, [empty_opts])
+    with c3:
+        c3.get('/assistant/capabilities')
+        r3 = c3.post('/assistant/query', json=dict(requestId='pp-3', scopeKey='fixture', locale='zh', message='查条件'))
+        assert r3.status_code == 200 and r3.json()['status'] == 'unsupported'
+
+
+def test_stage3_404_object_does_not_pollute_session_current_or_verified_entities():
+    def gpcs_with_404(req: httpx.Request) -> httpx.Response:
+        if req.url.path in ('/api/part/detail/99999', '/api/experiment/detail/99999'):
+            return httpx.Response(404, json={'message': 'not found'})
+        return _base_gpcs(req)
+
+    # T1 succeeds on part 48; T2 hits 404 on part 99999 (overview via _retrieve); T3 hits 404 via part_experiments;
+    # T4 tries to cite part 99999 via source='session' -> MUST be rejected by Layer 2 (not verified)!
+    t1_ok = {'action': {'kind': 'part_experiments', 'target': {'mode': 'id', 'type': 'part', 'source': 'user_text', 'id': '48'}}}
+    t2_404_overview = {'action': {'kind': 'object_details', 'target': {'mode': 'id', 'type': 'part', 'source': 'user_text', 'id': '99999'}}}
+    t3_404_assoc = {'action': {'kind': 'part_experiments', 'target': {'mode': 'id', 'type': 'part', 'source': 'user_text', 'id': '99999'}}}
+    t4_forged_session = {'action': {'kind': 'part_experiments', 'target': {'mode': 'id', 'type': 'part', 'source': 'session', 'id': '99999'}}}
+
+    client, gpcs_log, _ = _make_app(gpcs_with_404, [t1_ok, t2_404_overview, t3_404_assoc, t4_forged_session, t4_forged_session])
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = client.post('/assistant/query', json=dict(requestId='nf-1', scopeKey='fixture', locale='zh', message='查元件 48 的关联实验')).json()
+        assert r1['status'] == 'answer'
+        cid = r1['conversationId']
+
+        r2 = client.post('/assistant/query', json=dict(requestId='nf-2', scopeKey='fixture', locale='zh', conversationId=cid, message='查元件 99999 的概览')).json()
+        assert r2['status'] == 'empty'
+
+        r3 = client.post('/assistant/query', json=dict(requestId='nf-3', scopeKey='fixture', locale='zh', conversationId=cid, message='查元件 99999 的关联实验')).json()
+        assert r3['status'] == 'empty'
+
+        gpcs_log.clear()
+        r4 = client.post('/assistant/query', json=dict(requestId='nf-4', scopeKey='fixture', locale='zh', conversationId=cid, message='继续查刚才那个元件')).json()
+        assert r4['status'] == 'clarification'
+        assert not any('/api/part/detail/99999' in path for path, _ in gpcs_log)
+
+
+def test_stage3_association_scope_double_negation_and_chinese_post_exclusion():
+    from assistant.application.qa.ActionGuard import _expected_association_scope
+
+    # Double negations must NOT invert scope to a single kind
+    assert _expected_association_scope('查元件 48 的关联实验，不要排除经背景关联的') is None
+    assert _expected_association_scope('List experiments for part 48, do not exclude context-associated ones') is None
+    assert _expected_association_scope('查元件 48 的关联实验，不要排除直接关联的') is None
+    assert _expected_association_scope('查元件 48 的关联实验，不要把直接关联的排除掉') is None
+    assert _expected_association_scope('查元件 48 的关联实验，不要只看直接关联，经背景关联的也要') is None
+
+    # Chinese post-position exclusions must exclude the named side (NOT select it!)
+    assert _expected_association_scope('查元件 48 的关联实验，把直接关联的排除掉') == {'context-records'}
+    assert _expected_association_scope('查元件 48 的关联实验，直接关联的不要') == {'context-records'}
+    assert _expected_association_scope('查元件 48 的关联实验，经背景关联的去掉') == {'direct-records'}
+
+
+def test_stage3_search_range_bio_ids_field_truncation_and_over_3_conditions_hard_block():
+    from assistant.application.conversation.Conversation import QueryState
+    from assistant.application.qa import ActionGuard, TaskMerger
+    from assistant.application.query.AgentProtocol import ExperimentSearchCall
+    from assistant.application.query.QueryPlan import Condition, Host
+
+    session = QueryState()
+
+    # 1. Hyphenated biological IDs & dates must NOT trigger range_bound_dropped
+    for msg, call in [
+        (
+            '查培养基为 M9-2 的实验',
+            ExperimentSearchCall(conditions=[Condition(field='Medium', op='eq', value='M9-2')]),
+        ),
+        (
+            'Find experiments with host W303-1A and Temperature >= 30 C',
+            ExperimentSearchCall(
+                hosts=[Host(value='W303-1A', match='exact')],
+                conditions=[Condition(field='Temperature', op='gte', value=30, unit='C')],
+            ),
+        ),
+        (
+            'Find experiments using BL21-3 with Medium = LB',
+            ExperimentSearchCall(
+                hosts=[Host(value='BL21-3', match='exact')],
+                conditions=[Condition(field='Medium', op='eq', value='LB')],
+            ),
+        ),
+        (
+            '查 2024-05-01 之后且 Medium = LB 的实验',
+            ExperimentSearchCall(conditions=[Condition(field='Medium', op='eq', value='LB')]),
+        ),
+    ]:
+        out = ActionGuard.check_terminal(call, msg, None, session)
+        assert isinstance(out, ActionGuard.ExecuteTerminal), f'{msg!r} unexpectedly returned {out!r}'
+
+    # 2. Normal English verbs, parenthetical examples & quoted hosts must NOT trigger field_truncated
+    assert TaskMerger.detect_truncated_field('Temperature', 'Please check temperature >= 30 C') is None
+    assert TaskMerger.detect_truncated_field('Medium', 'Find experiments matching medium = YPD') is None
+    assert TaskMerger.detect_truncated_field('Medium', 'Find experiments using medium = LB') is None
+    assert TaskMerger.detect_truncated_field('Medium', '查 Medium（例如 YPD）等于 LB 的实验') is None
+    assert TaskMerger.detect_truncated_field(
+        'Temperature', "Find experiments with host 'High Temperature Strain' and temperature >= 30 C",
+    ) is None
+    # Genuine multi-word custom fields are still caught
+    assert TaskMerger.detect_truncated_field('Temperature', 'Find experiments with Growth Temperature >= 30 C') == 'Growth Temperature'
+    assert TaskMerger.detect_truncated_field('Medium', 'Find experiments with Medium (rich) = LB') == 'Medium (rich)'
+
+    # 3. >3 explicit conditions is a HARD block (cannot be bypassed by confirmationNote) and converges to conditions_limit
+    four_msg = '查 Temperature >= 30 C 且 Time >= 2 h 且 pH = 7 且 Medium = LB 的实验'
+    dropped_call = ExperimentSearchCall(
+        conditions=[
+            Condition(field='Temperature', op='gte', value=30, unit='C'),
+            Condition(field='Time', op='gte', value=2, unit='h'),
+            Condition(field='pH', op='eq', value=7),
+        ],
+        confirmationNote='confirmed',
+    )
+    out_step0 = ActionGuard.check_terminal(dropped_call, four_msg, None, session, step=0)
+    assert isinstance(out_step0, ActionGuard.FeedbackRetry) and 'conditions_limit' in out_step0.issues and not out_step0.soft_codes
+    out_step1 = ActionGuard.check_terminal(
+        dropped_call, four_msg, None, session, step=1, prior_soft_codes=frozenset({'potential_dropped_condition'}),
+    )
+    assert isinstance(out_step1, ActionGuard.FeedbackRetry) and 'conditions_limit' in out_step1.issues
+    converged = ActionGuard.converge_issues(out_step1.issues, four_msg, last_call=dropped_call)
+    assert isinstance(converged, ActionGuard.ClarifyAction) and converged.reason_code == 'conditions_limit'
+
+    # 4. Dual-bound range + extra condition still flags dropping the extra condition
+    range_plus_extra = 'Temperature 30-37 C and Medium = LB'
+    only_range = ExperimentSearchCall(conditions=[
+        Condition(field='Temperature', op='gte', value=30, unit='C'),
+        Condition(field='Temperature', op='lte', value=37, unit='C'),
+    ])
+    out_extra = ActionGuard.check_terminal(only_range, range_plus_extra, None, session, step=0)
+    assert isinstance(out_extra, ActionGuard.FeedbackRetry) and 'potential_dropped_condition' in out_extra.issues
+
+
+def test_stage3_layer2_hijack_ignore_page_live_page_and_inherited_conflict():
+    from assistant.application.conversation.Conversation import ActiveTask, QueryState
+    from assistant.application.qa import ActionGuard
+    from assistant.application.query.AgentProtocol import GroundedTarget, PartExperimentsCall, RecordMeasurementsCall
+
+    # 1. Explicit different entity+ID blocks mode='reference' hijack onto open pageObject (both explicit_page & demonstrative)
+    for basis in ('explicit_page', 'demonstrative'):
+        hijack = PartExperimentsCall(
+            target=GroundedTarget(mode='reference', type='part', source='page', referenceBasis=basis),
+        )
+        out = ActionGuard.check_terminal(
+            hijack, 'For experiment 23, give its registered method.', {'type': 'part', 'id': '58'}, QueryState(),
+        )
+        assert isinstance(out, ActionGuard.FeedbackRetry) and 'target_mismatch' in out.issues
+        conv = ActionGuard.converge_issues(out.issues, 'For experiment 23, give its registered method.', last_call=hijack)
+        assert isinstance(conv, ActionGuard.ClarifyAction) and conv.missing_target is None
+
+    # 2. Ignore-page variants, excluded clauses, and hyphenated recordId ('run-2') never leak page.id='2'
+    rec_copy = RecordMeasurementsCall(
+        target=GroundedTarget(mode='id', type='experiment', source='user_text', id='2'),
+        recordId='A7|run-2',
+    )
+    out_run2 = ActionGuard.check_terminal(rec_copy, '查记录 A7|run-2 的测量值', {'type': 'experiment', 'id': '2'}, QueryState())
+    assert isinstance(out_run2, ActionGuard.FeedbackRetry) and 'page_id_copied' in out_run2.issues
+
+    rec_page = RecordMeasurementsCall(
+        target=GroundedTarget(mode='reference', type='experiment', source='page', referenceBasis='explicit_page'),
+        recordId='A7|run-2',
+    )
+    out_ign = ActionGuard.check_terminal(rec_page, '不要管当前页面，查记录 A7|run-2', {'type': 'experiment', 'id': '12'}, QueryState())
+    assert isinstance(out_ign, ActionGuard.FeedbackRetry) and 'ignore_page_violated' in out_ign.issues
+
+    rec_12 = RecordMeasurementsCall(
+        target=GroundedTarget(mode='id', type='experiment', source='user_text', id='12'),
+        recordId='A7|run-2',
+    )
+    for excl_msg in ('不要用当前页的实验 12，查记录 A7|run-2', '不是 12 号实验，查记录 A7|run-2'):
+        out_excl = ActionGuard.check_terminal(rec_12, excl_msg, {'type': 'experiment', 'id': '12'}, QueryState())
+        assert isinstance(out_excl, ActionGuard.FeedbackRetry) and set(out_excl.issues) & {'ignore_page_violated', 'page_id_copied', 'id_ungrounded'}
+
+    # 3. Live page switching in incremental fill_pending_slot & revise_active_query uses live Turn 2 page (not stale origin_page)
+    out_switch = ActionGuard.check_terminal(
+        RecordMeasurementsCall(
+            target=GroundedTarget(mode='reference', type='experiment', source='page', referenceBasis='explicit_page'),
+            recordId='B1_1',
+        ),
+        '改成查当前页的记录 B1_1',
+        {'type': 'experiment', 'id': '99'},
+        QueryState(),
+        origin_question='查记录 A7|run-2\n改成查当前页的记录 B1_1',
+        origin_page={'type': 'experiment', 'id': '12'},
+        from_incremental=True,
+    )
+    assert isinstance(out_switch, ActionGuard.ExecuteTerminal)
+    assert out_switch.bound_target == {'type': 'experiment', 'id': '99'}
+
+    # 4. inherited_target=True under page vs session.current conflict enforces conflict choice & explicit page switch
+    conflict_session = QueryState(
+        current={'type': 'part', 'id': '48'},
+        active_task=ActiveTask(
+            status='executed',
+            base_call=PartExperimentsCall(target=GroundedTarget(mode='id', type='part', source='session', id='48')),
+            bound_target={'type': 'part', 'id': '48'},
+        ),
+    )
+    inherited_call = PartExperimentsCall(
+        target=GroundedTarget(mode='id', type='part', source='session', id='48'),
+        relationshipKinds=['direct-records'],
+    )
+    out_pronoun = ActionGuard.check_terminal(
+        inherited_call, '只看它的直接关联', {'type': 'part', 'id': '901'}, conflict_session,
+        bound_target={'type': 'part', 'id': '48'}, inherited_target=True, from_incremental=True,
+    )
+    assert isinstance(out_pronoun, ActionGuard.OfferConflictChoice)
+    assert out_pronoun.page['id'] == '901' and out_pronoun.previous['id'] == '48'
+
+    out_req_page = ActionGuard.check_terminal(
+        inherited_call, '改成查当前页，只看直接关联', {'type': 'part', 'id': '901'}, conflict_session,
+        bound_target={'type': 'part', 'id': '48'}, inherited_target=True, from_incremental=True,
+    )
+    assert isinstance(out_req_page, ActionGuard.FeedbackRetry) and 'scope_reference_mismatch' in out_req_page.issues
+
+
+def test_stage3_task_merger_limits_group_hosts_and_fill_pending_slot_renames_and_hosts():
+    from assistant.application.conversation.Conversation import ActiveTask
+    from assistant.application.qa import TaskMerger
+    from assistant.application.query.AgentProtocol import (
+        DisplayPatch,
+        DisplaySpec,
+        ExperimentSearchCall,
+        FillPendingSlotAction,
+        HostReplacement,
+        ReviseActiveQueryAction,
+    )
+    from assistant.application.query.QueryPlan import Condition, Host
+
+    # 1. Display column overflow (>20) returns MergeError instead of Pydantic ValidationError
+    col_task = ActiveTask(
+        status='executed',
+        base_call=ExperimentSearchCall(
+            conditions=[Condition(field='Medium', op='eq', value='LB')],
+            display=DisplaySpec(columns=[f'col{i}' for i in range(18)]),
+        ),
+    )
+    overflow_cols = TaskMerger.merge_revise_active_query(
+        ReviseActiveQueryAction(displayPatch=DisplayPatch(addColumns=['a', 'b', 'c', 'd'])),
+        col_task, col_task, 'add more columns',
+    )
+    assert isinstance(overflow_cols, TaskMerger.MergeError) and 'displayPatch' in overflow_cols.issues
+
+    # 2. Host overflow (>20) returns MergeError
+    host_task = ActiveTask(
+        status='executed',
+        base_call=ExperimentSearchCall(hosts=[Host(value=f'H{i}', match='exact') for i in range(19)]),
+    )
+    overflow_hosts = TaskMerger.merge_revise_active_query(
+        ReviseActiveQueryAction(addHosts=[Host(value='H19', match='exact'), Host(value='H20', match='exact')]),
+        host_task, host_task, 'add H19 and H20',
+    )
+    assert isinstance(overflow_hosts, TaskMerger.MergeError) and 'hosts' in overflow_hosts.issues
+
+    # 3. replaceHost & removeHosts match HOST_GROUP_ALIASES ('酵母' -> 'yeast')
+    yeast_task = ActiveTask(
+        status='executed',
+        base_call=ExperimentSearchCall(
+            hosts=[Host(value='yeast', match='group')],
+            conditions=[Condition(field='Medium', op='eq', value='YPD')],
+        ),
+    )
+    replaced = TaskMerger.merge_revise_active_query(
+        ReviseActiveQueryAction(replaceHost=HostReplacement(old='酵母', new=Host(value='大肠杆菌', match='exact'))),
+        yeast_task, yeast_task, '把酵母换成大肠杆菌',
+    )
+    assert isinstance(replaced, TaskMerger.MergeSuccess)
+    assert [(h.value, h.match) for h in replaced.call.hosts] == [('Escherichia coli', 'exact')]
+
+    removed = TaskMerger.merge_revise_active_query(
+        ReviseActiveQueryAction(removeHosts=['酵母']),
+        yeast_task, yeast_task, '去掉酵母宿主限制',
+    )
+    assert isinstance(removed, TaskMerger.MergeSuccess) and removed.call.hosts == []
+
+    # 4. fill_pending_slot inherits existing op/scope AND preserves OR condition_op/condition_scope
+    existing_cond_task = ActiveTask(
+        status='awaiting_slot',
+        base_call=ExperimentSearchCall(conditions=[Condition(field='Temperature', op='gte', value=30, unit='C', scope='experiment')]),
+        condition_field='Temperature',
+        origin_question='Temperature >= 30 C',
+    )
+    updated_val = TaskMerger.merge_fill_pending_slot(
+        FillPendingSlotAction(conditionValue=35), existing_cond_task, '改成 35',
+    )
+    assert isinstance(updated_val, TaskMerger.MergeSuccess)
+    assert updated_val.call.conditions[0].op == 'gte' and updated_val.call.conditions[0].scope == 'experiment'
+
+    or_task = ActiveTask(
+        status='awaiting_slot',
+        base_call=ExperimentSearchCall(conditions=[]),
+        condition_field='Medium',
+        condition_options=('LB', 'YPD'),
+        condition_op='contains',
+        condition_scope='experiment',
+        origin_question='Medium contains LB or YPD',
+    )
+    picked_or = TaskMerger.merge_fill_pending_slot(
+        FillPendingSlotAction(conditionValue='LB'), or_task, '选 LB',
+    )
+    assert isinstance(picked_or, TaskMerger.MergeSuccess)
+    assert picked_or.call.conditions[0].op == 'contains' and picked_or.call.conditions[0].scope == 'experiment'
+
+    # 5. fill_pending_slot renames absent conditionField in-place (preserving value & other conditions)
+    absent_task = ActiveTask(
+        status='awaiting_slot',
+        base_call=ExperimentSearchCall(conditions=[
+            Condition(field='FooBar', op='eq', value='LB'),
+            Condition(field='Temperature', op='gte', value=30, unit='C'),
+        ]),
+        condition_field='FooBar',
+        origin_question='FooBar = LB and Temperature >= 30 C',
+    )
+    renamed = TaskMerger.merge_fill_pending_slot(
+        FillPendingSlotAction(conditionField='Medium'), absent_task, '字段名应该是 Medium',
+    )
+    assert isinstance(renamed, TaskMerger.MergeSuccess)
+    assert [(c.field, c.value) for c in renamed.call.conditions] == [('Medium', 'LB'), ('Temperature', 30)]
+
+    # 6. fill_pending_slot supplies specific hosts for host_specific clarification while preserving conditions
+    host_clarify_task = ActiveTask(
+        status='awaiting_slot',
+        base_call=ExperimentSearchCall(
+            hosts=[Host(value='yeast', match='group')],
+            conditions=[Condition(field='Temperature', op='gte', value=30, unit='C')],
+        ),
+        origin_question='yeast and Temperature >= 30 C',
+    )
+    filled_host = TaskMerger.merge_fill_pending_slot(
+        FillPendingSlotAction(hosts=[Host(value='Saccharomyces cerevisiae', match='exact')]),
+        host_clarify_task,
+        'Use Saccharomyces cerevisiae',
+    )
+    assert isinstance(filled_host, TaskMerger.MergeSuccess)
+    assert [(h.value, h.match) for h in filled_host.call.hosts] == [('Saccharomyces cerevisiae', 'exact')]
+    assert len(filled_host.call.conditions) == 1 and filled_host.call.conditions[0].field == 'Temperature'
+
+
+def test_stage3_v2_record_resume_polite_supply_and_negative_rejection():
+    # Migrated v2 contract coverage for polite experiment supply vs negative exclusion ("Please don't use experiment 12.")
+    t1_missing = {'action': {
+        'kind': 'record_measurements',
+        'target': {'mode': 'reference', 'type': 'experiment', 'source': 'user_text', 'referenceBasis': 'demonstrative'},
+        'recordId': 'A7|run-2',
+        'display': {'columns': ['measurementName', 'value', 'unit', 'source']},
+    }}
+    t2_fill_12 = {'action': {
+        'kind': 'fill_pending_slot',
+        'target': {'mode': 'id', 'type': 'experiment', 'source': 'user_text', 'id': '12'},
+    }}
+
+    # Negative reply: even if model tries fill_pending_slot(id='12'), Layer 2 blocks it -> clarification, 0 reads
+    c_neg, gpcs_neg, _ = _make_app(_base_gpcs, [t1_missing, t2_fill_12, t2_fill_12])
+    with c_neg:
+        c_neg.get('/assistant/capabilities')
+        r1 = c_neg.post('/assistant/query', json=dict(
+            requestId='vr-neg-1', scopeKey='fixture', locale='en',
+            message='What is saved for record A7|run-2? Give measurement name, value, unit, and source.',
+        )).json()
+        assert r1['status'] == 'clarification'
+        gpcs_neg.clear()
+        r2 = c_neg.post('/assistant/query', json=dict(
+            requestId='vr-neg-2', scopeKey='fixture', locale='en', conversationId=r1['conversationId'],
+            message="Please don't use experiment 12.",
+        )).json()
+        assert r2['status'] == 'clarification' and all(p == '/api/part/view' for p, _ in gpcs_neg)
+
+    # Polite affirmative reply resumes with exact preserved columns
+    c_ok, gpcs_ok, _ = _make_app(_base_gpcs, [t1_missing, t2_fill_12])
+    with c_ok:
+        c_ok.get('/assistant/capabilities')
+        r1 = c_ok.post('/assistant/query', json=dict(
+            requestId='vr-ok-1', scopeKey='fixture', locale='en',
+            message='What is saved for record A7|run-2? Give measurement name, value, unit, and source.',
+        )).json()
+        r2 = c_ok.post('/assistant/query', json=dict(
+            requestId='vr-ok-2', scopeKey='fixture', locale='en', conversationId=r1['conversationId'],
+            message='Could you use experiment 12, please? Keep the columns I asked for.',
+        )).json()
+        assert r2['status'] == 'answer'
+        assert r2['display']['columns'] == ['measurementName', 'value', 'unit', 'source']
+        assert r2['facts'][0]['recordId'] == 'A7|run-2' and any('/api/experiment/detail/12' in p for p, _ in gpcs_ok)

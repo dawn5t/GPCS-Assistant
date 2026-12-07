@@ -343,9 +343,8 @@ async def _propose(model, message, current, previous=None, *, language=None,
                            previousPlan=repair_draft.model_dump())
             if evidence_paths:
                 payload['evidenceOnly'] = sorted(evidence_paths)
-    first_proposal = None
     for attempt in range(int(saved_draft is not None), 2):
-        if first_proposal is None and model.calls >= model.config.model_calls:
+        if model.calls >= model.config.model_calls:
             raise PlanUnverified(saved_draft)
         remaining=model.deadline-perf_counter()-model.config.gpcs_timeout-model.config.response_reserve_seconds
         if remaining<=0:
@@ -373,8 +372,6 @@ async def _propose(model, message, current, previous=None, *, language=None,
                 if verified_data is not None:
                     return verified_data
                 raise PlanUnverified(saved_draft) from None
-        elif first_proposal is not None:
-            proposal, first_proposal = first_proposal, None
         else:
             proposal=await model.structured(INSTRUCTION,payload,QueryPlan,max_output_tokens=limit,
                                            timeout_seconds=min(model.config.model_timeout,remaining))

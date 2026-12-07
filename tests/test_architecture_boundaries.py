@@ -180,3 +180,12 @@ def test_v2_lean_orchestrator_does_not_import_legacy_regex_modules():
         'application/qa/AgentLoop.py',
     ):
         _assert_file_forbidden(rel, legacy_modules)
+    _assert_file_forbidden(
+        'application/qa/Planning.py',
+        (
+            'assistant.application.qa.AgentLoop',
+            'assistant.application.qa.ActionGuard',
+            'assistant.application.qa.TaskMerger',
+            'assistant.application.qa.PromptBuilder',
+        ),
+    )

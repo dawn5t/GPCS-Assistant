@@ -18,10 +18,13 @@ from assistant.application.query.AgentProtocol import (
     AskClarificationAction,
     CatalogSearchCall,
     ClarificationReasonCode,
+    ConditionOp,
+    ConditionScope,
     DirectReplyAction,
     DirectReplyKind,
     ExperimentMethodCall,
     ExperimentSearchCall,
+    GroundedTarget,
     MeasurementsCall,
     MethodSearchCall,
     ObjectDetailsCall,
@@ -78,6 +81,8 @@ class ClarifyAction:
     missing_target: TargetKind | None = None
     condition_field: str | None = None
     condition_options: tuple[str, ...] = ()
+    condition_op: ConditionOp | None = None
+    condition_scope: ConditionScope | None = None
     draft_call: TerminalCall | None = None
     requested_field_map: tuple[tuple[str, str], ...] = ()
     server_template: Literal['target_failed_or_page', 'target_failed_ambiguous'] | None = None
@@ -132,17 +137,49 @@ _COLUMN_CONTEXT = re.compile(
     r'(?:(?:genetic|biological)\s+)?(?:background|context|direct|relationship)[^,.;!?\r\n]{0,24}\b(?:column|header|heading|field)s?\b',
     re.I,
 )
+_ENTITY_WORDS_ZH = r'(?:实验|元件|方法|背景|校准|样品|项目)'
+_ENTITY_WORDS_EN = r'(?:part|experiment|method|context|calibration|sample|project)'
+_ZH_TYPE_MAP: dict[str, str] = {
+    '实验': 'experiment',
+    '元件': 'part',
+    '方法': 'method',
+    '背景': 'context',
+    '校准': 'calibration',
+    '样品': 'sample',
+    '项目': 'project',
+}
+_EXPLICIT_TYPED_ID_ZH = re.compile(r'(实验|元件|方法|背景|校准|样品|项目)\s*#?\s*(\d{1,20})(?![A-Za-z0-9_|/-])')
+_EXPLICIT_TYPED_ID_ZH_REV = re.compile(r'(?<![A-Za-z0-9_|/-])(\d{1,20})\s*号\s*(实验|元件|方法|背景|校准|样品|项目)')
+_EXPLICIT_TYPED_ID_EN = re.compile(
+    r'\b(part|experiment|method|context|calibration|sample|project)\s*#?\s*(\d{1,20})(?![A-Za-z0-9_|/-])',
+    re.I,
+)
+_DEMONSTRATIVE_PRONOUN = re.compile(
+    r'(?:它(?:们)?|其(?=[的关联测量记录方法实验])|'
+    r'(?:这个|该)(?!\s*(?:条件|筛选|列|表|表格|格式|单位|字段|结果|查询|范围))|'
+    r'\b(?:it|its)\b|'
+    r'\b(?:this|that)\b(?!\s+(?:table|column|columns|filter|condition|field|unit|format|list|query|search|range|scope)))',
+    re.I,
+)
+
 _EXCLUDED_CLAUSE = re.compile(
-    r'(?:忽略|不要用|别用|不用|别管|不看|排除|不是|并非)\s*(?:当前页|本页|这页)?\s*'
-    r'(?:[（(][^）)\r\n]{0,30}[）)]|(?:实验|元件|方法|背景|校准|part|experiment|method|context|calibration)\s*#?\s*\d{1,20})|'
-    r'\b(?:ignore|disregard|do\s+not\s+use|don[\'’]t\s+use|exclude|not)\s+(?:the\s+)?'
-    r'(?:current\s+page\s*(?:\([^)\r\n]{0,30}\))?|(?:part|experiment|method|context|calibration)\s*#?\s*\d{1,20})\b',
+    r'(?:忽略|不要用|别用|不用|不要管|别管|不用管|不要看|别看|不看|勿用|排除|不是|并非)\s*'
+    r'(?:(?:当前页(?:面)?|本页(?:面)?|这(?:一)?页(?:面)?|页面)\s*的?\s*)?'
+    r'(?:[（(][^）)\r\n]{0,30}[）)]|'
+    + _ENTITY_WORDS_ZH + r'\s*#?\s*\d{1,20}|'
+    r'\d{1,20}\s*号\s*' + _ENTITY_WORDS_ZH + r'|'
+    + _ENTITY_WORDS_EN + r'\s*#?\s*\d{1,20})|'
+    r'\b(?:ignore|disregard|(?:do\s+not|don[\'’]t)\s+use|exclude|not)\s+(?:the\s+)?'
+    r'(?:current\s+page\s*(?:\([^)\r\n]{0,30}\))?(?:\s+of\s+)?|'
+    + _ENTITY_WORDS_EN + r'\s*#?\s*\d{1,20})\b',
     re.I,
 )
 
 _IGNORE_PAGE = re.compile(
-    r'(?:忽略|不要用|别用|不用|不是|不看|别管)\s*(?:当前页|本页|这页|当前页面|这个页面)|'
-    r'\b(?:ignore|disregard|do\s+not\s+use|don[\'’]t\s+use|not)\s+(?:the\s+)?(?:current|this)\s+page\b',
+    r'(?:忽略|不要用|别用|不用|不要管|别管|不用管|不要看|别看|不看|勿用|勿看|不是|并非)\s*'
+    r'(?:当前页(?:面)?|本页(?:面)?|这(?:一)?页(?:面)?|页面)|'
+    r'\b(?:ignore|disregard|(?:do\s+not|don[\'’]t)\s+(?:use|look\s+at|refer\s+to)|not)\s+'
+    r'(?:the\s+)?(?:current|this)\s+page\b',
     re.I,
 )
 _EXPLICIT_PAGE_SCOPE = re.compile(
@@ -193,7 +230,11 @@ _FILTER_OR_CUE = re.compile(
     r'[^，,。；;！？!?\r\n]{1,30}(?:或者|或|\bor\b)\s*[^，,。；;！？!?\r\n]{1,30}',
     re.I,
 )
-_DISPLAY_OR_NOISE = re.compile(r'(?:编号|名称|来源|单位|列|表格|实验清单|逐条测量|或者直接|还是)', re.I)
+_DISPLAY_OR_NOISE = re.compile(
+    r'(?:编号|名称|来源|单位|列|表格|实验清单|逐条测量|或者直接|还是|方法|列表|格式|'
+    r'\b(?:table|list|format|brief|json|markdown|columns?)\b)',
+    re.I,
+)
 
 _DISPLAY_VERBS = re.compile(
     r'直接\s*(?:把[^，,。；;！？!?\r\n]{0,20}(?:列|给|展示|显示|输出|返回)|(?:列出?|列给我|告诉|给出?|给我|展示|显示|输出|返回|标出|标记))|'
@@ -202,14 +243,17 @@ _DISPLAY_VERBS = re.compile(
     re.I,
 )
 _DOUBLE_NEGATION = re.compile(
-    r"(?:不要|别|不用|无需|不能|不可)\s*(?:把|将)?\s*(?:排除|剔除|忽略|省略|去掉|漏掉)|"
-    r"(?:不要|并非|不是)\s*(?:只|仅)|"
-    r"\b(?:do\s+not|don['’]t|never)\s+(?:exclude|omit|drop|skip|ignore|limit\s+to)\b|"
-    r'\bnot\s+(?:only|just)\b',
+    r'(?:不要|别|不用|无需|不能|不可|勿)\s*(?:把|将)[^，,。；;！？!?\r\n]{1,18}(?:排除(?:掉)?|剔除(?:掉)?|忽略|省略|去掉|漏掉)|'
+    r'(?:不要|别|不用|无需|不能|不可|勿)\s*(?:把|将)?\s*(?:排除|剔除|忽略|省略|去掉|漏掉|只|仅)[^，,。；;！？!?\r\n]{0,24}|'
+    r'(?:并非|不是)\s*(?:只|仅)[^，,。；;！？!?\r\n]{0,20}|'
+    r"\b(?:do\s+not|don['’]t|never|avoid)\s+(?:exclud(?:e|ing)|omit(?:ting)?|drop(?:ping)?|skip(?:ping)?|ignor(?:e|ing)|limit(?:ing)?\s+to)"
+    r'[^,.;!?\r\n]{0,48}|'
+    r'\bnot\s+(?:only|just)\b[^,.;!?\r\n]{0,36}',
     re.I,
 )
 _UNION_SCOPE = re.compile(
-    r'两类(?:关联|关系)?(?:都|均|全部|一起|全要)|(?:不仅|不止)[^。；;！？!?\r\n]{0,24}(?:也|还)|'
+    r'两类(?:关联|关系)?(?:都|均|全部|一起|全要)|(?:不仅|不止|(?:不要|并非|不是)\s*(?:只|仅))[^。；;！？!?\r\n]{0,24}(?:也|还|都)|'
+    r'\bnot\s+(?:only|just)\b[^.!?\r\n]{0,36}\b(?:also|too|as\s+well|but)\b|'
     r'\bboth\s+(?:(?:relationship|association)\s+)?(?:kinds?|types?|scopes?)\b|'
     r'\b(?:direct\w*)\b[^,.!?;]{0,30}\b(?:and|or)\b[^,.!?;]{0,25}\b(?:context|background)\b|'
     r'\b(?:context|background)\b[^,.!?;]{0,30}\b(?:and|or)\b[^,.!?;]{0,25}\bdirect\w*\b|'
@@ -219,6 +263,8 @@ _UNION_SCOPE = re.compile(
 )
 _EXCL_CONTEXT = re.compile(
     r'(?:排除|剔除|不要|不包括|不包含|不含|去掉|除去|不计入|不算)\s*(?:仅|只)?\s*(?:经(?:由|过)?|通过)?\s*(?:遗传|生物)?(?:背景|上下文|间接)|'
+    r'(?:(?:把|将)\s*)?(?:(?:经(?:由|过)?|通过)?\s*(?:遗传|生物)?(?:背景|上下文|间接)(?:关联|记录|测量)?(?:的)?(?:实验|记录|测量)?)\s*'
+    r'(?:排除(?:掉)?|剔除(?:掉)?|去掉|删掉|移除|不要|不算|不计入)|'
     r'\b(?:exclude|excluding|omit|omitting|without|no|drop|dropping)\s+(?:(?:the|any|all|those|experiments?|records?|measurements?|rows?|ones?)\s+){0,3}'
     r'(?:(?:associated|linked|related|made|recorded)\s+)?(?:(?:only|solely)\s+)?(?:(?:via|through)\s+)?(?:(?:a|the)\s+)?'
     r'(?:(?:genetic|biological)\s+)?(?:context|background|indirect)\b',
@@ -226,6 +272,8 @@ _EXCL_CONTEXT = re.compile(
 )
 _EXCL_DIRECT = re.compile(
     r'(?:排除|剔除|不要|不包括|不包含|不含|去掉|除去|不计入|不算|非)\s*(?:仅|只)?\s*(?:直接|直接关联|直接测量)|'
+    r'(?:(?:把|将)\s*)?(?:直接(?:关联|记录|测量|引用|挂(?:载|在))?(?:的)?(?:实验|记录|测量)?|直连(?:的)?(?:实验|记录)?)\s*'
+    r'(?:排除(?:掉)?|剔除(?:掉)?|去掉|删掉|移除|不要|不算|不计入)|'
     r'\b(?:exclude|excluding|omit|omitting|without|no|non-)\s*(?:(?:the|any|all|those|experiments?|records?|measurements?|rows?|ones?)\s+){0,3}'
     r'(?:(?:associated|linked|related|made|recorded)\s+)?(?:(?:only|solely)\s+)?direct\b',
     re.I,
@@ -260,10 +308,18 @@ _ASSOC_ALL_EXPERIMENT_ROWS = re.compile(
     r'\bincluding\s+(?:rows|records|measurements?)\s+unrelated\s+to\b',
     re.I,
 )
+_RANGE_UNIT = r'(?:°C|℃|mM|uM|μM|nM|mg|ug|μg|kg|mL|uL|μL|min|hrs?|days?|rpm|OD|bps?|kb|%|°?[CFK]|h|s|d|M|g|L)'
 _DUAL_BOUND_RANGE = re.compile(
-    r'(?<!\d)\d+(?:\.\d+)?\s*(?:~|～|到|至|-|–)\s*\d+(?:\.\d+)?\s*(?:[A-Za-z°℃%]+)?\s*(?:之间|以内)?|'
-    r'\bbetween\s+\d+(?:\.\d+)?\s+and\s+\d+(?:\.\d+)?\b|'
-    r'\d+(?:\.\d+)?\s*(?:<=?|≤)\s*[A-Za-z\u4e00-\u9fff_ ]{1,24}\s*(?:<=?|≤)\s*\d+(?:\.\d+)?',
+    r'(?<![A-Za-z0-9_/-])\d+(?:\.\d+)?(?:\s*' + _RANGE_UNIT + r')?\s*(?:~|～|到|至|-|–|\bto\b)\s*\d+(?:\.\d+)?'
+    r'(?!\s*[-/]\s*\d)'
+    r'(?:(?:\s*' + _RANGE_UNIT + r'(?![A-Za-z0-9_/-]))|(?![A-Za-z0-9_/-]))'
+    r'(?:\s*(?:之间|以内))?|'
+    r'\bbetween\s+\d+(?:\.\d+)?(?:\s*' + _RANGE_UNIT + r')?\s+and\s+\d+(?:\.\d+)?(?:\s*' + _RANGE_UNIT + r')?\b|'
+    r'(?<![A-Za-z0-9_/-])\d+(?:\.\d+)?\s*(?:<=?|≤)\s*[A-Za-z\u4e00-\u9fff_ ]{1,24}\s*(?:<=?|≤)\s*\d+(?:\.\d+)?(?![A-Za-z0-9_/-])',
+    re.I,
+)
+_DUAL_BOUND_WITH_PREFIX = re.compile(
+    r'(?:==?|＝|等于|\bequals?\b)?\s*(?:' + _DUAL_BOUND_RANGE.pattern + r')',
     re.I,
 )
 _COMPARISON_CLAUSE = re.compile(
@@ -271,7 +327,10 @@ _COMPARISON_CLAUSE = re.compile(
     r'\b(?:greater\s+than(?:\s+or\s+equal\s+to)?|less\s+than(?:\s+or\s+equal\s+to)?|at\s+least|at\s+most|above|below|equals?)\b)',
     re.I,
 )
-_HOST_COMP_PREFIX = re.compile(r'(?:宿主(?:标签)?|\bhost(?:\s+label)?)\s*$', re.I)
+_HOST_COMP_PREFIX = re.compile(
+    r'(?:宿主(?:标签|名)?|菌株|物种|\b(?:host(?:\s+label)?|strain|organism|species)\b)\s*$',
+    re.I,
+)
 _ALL_RANGE_CUE = re.compile(
     r'(?:全部|所有|完整)(?:的)?(?:关联|匹配|命中)?(?:实验|方法|清单|列表)|'
     r'\b(?:all|every)\s+(?:(?:linked|associated|matching|matched)\s+)?(?:experiments?|methods?|titles?)\b|'
@@ -312,12 +371,27 @@ def _parse_chinese_int(token: str) -> str | None:
 def extract_numbers(text: str) -> set[str]:
     """Extract normalized positive integers (Arabic, fullwidth, simple Chinese numerals)."""
     normalized = text.translate(_FULLWIDTH_TRANS)
-    found = {m.group(0).lstrip('0') or '0' for m in re.finditer(r'(?<![A-Za-z0-9_])\d{1,20}(?![A-Za-z0-9_])', normalized)}
+    found = {
+        m.group(0).lstrip('0') or '0'
+        for m in re.finditer(r'(?<![A-Za-z0-9_|/-])\d{1,20}(?![A-Za-z0-9_|/-])', normalized)
+    }
     for m in re.finditer(r'(?:第\s*)?([一二两三四五六七八九十]{1,3})(?=\s*(?:号|个|项)?\s*(?:元件|实验|方法|背景|校准))', normalized):
         parsed = _parse_chinese_int(m.group(1))
         if parsed is not None:
             found.add(parsed)
     return found
+
+
+def _explicit_typed_ids(text: str) -> set[tuple[str, str]]:
+    normalized = text.translate(_FULLWIDTH_TRANS)
+    refs: set[tuple[str, str]] = set()
+    for match in _EXPLICIT_TYPED_ID_ZH.finditer(normalized):
+        refs.add((_ZH_TYPE_MAP[match.group(1)], match.group(2).lstrip('0') or '0'))
+    for match in _EXPLICIT_TYPED_ID_ZH_REV.finditer(normalized):
+        refs.add((_ZH_TYPE_MAP[match.group(2)], match.group(1).lstrip('0') or '0'))
+    for match in _EXPLICIT_TYPED_ID_EN.finditer(normalized):
+        refs.add((match.group(1).casefold(), match.group(2).lstrip('0') or '0'))
+    return refs
 
 
 def _numeric_appears(value: int | float, text: str) -> bool:
@@ -340,9 +414,6 @@ def _session_verified_entities(session: QueryState) -> set[tuple[str, str]]:
             continue
         if task.bound_target is not None:
             entities.add((task.bound_target['type'], task.bound_target['id']))
-        call = task.base_call
-        if call is not None and hasattr(call, 'target') and call.target.mode == 'id' and call.target.id:
-            entities.add((call.target.type, call.target.id))
     for turn in session.recent_turns:
         for obj in turn.verified_entities:
             entities.add((obj['type'], obj['id']))
@@ -368,13 +439,13 @@ def is_readonly_or_external(message: str) -> bool:
 
 
 def _expected_association_scope(message: str) -> set[str] | Literal['conflict'] | None:
-    cleaned = clean_semantic_text(message)
-    cleaned = _DISPLAY_VERBS.sub(' ', cleaned)
-    cleaned = _DOUBLE_NEGATION.sub(' ', cleaned)
+    after_display = _DISPLAY_VERBS.sub(' ', clean_semantic_text(message))
+    cleaned = _DOUBLE_NEGATION.sub(' ', after_display)
     excl_ctx = bool(_EXCL_CONTEXT.search(cleaned))
     excl_dir = bool(_EXCL_DIRECT.search(cleaned))
-    # Strip matched exclusion phrases before checking only-restrictions so
-    # "exclude experiments associated only through context" is not double-counted as only_ctx.
+    # Strip matched exclusion phrases before checking only/positive restrictions so
+    # "exclude experiments associated only through context" or "把直接关联的排除掉"
+    # is never misread as selecting the excluded side.
     after_excl = _EXCL_CONTEXT.sub(' ', _EXCL_DIRECT.sub(' ', cleaned))
     only_dir = bool(_ONLY_DIRECT.search(after_excl))
     only_ctx = bool(_ONLY_CONTEXT.search(after_excl))
@@ -382,7 +453,7 @@ def _expected_association_scope(message: str) -> set[str] | Literal['conflict'] 
         return 'conflict'
     if re.search(r'(?:排除|剔除|不要|\b(?:exclude|excluding|omit|without)\b)[^，,。；;.!?\r\n]{0,16}(?:两类|\bboth\b)', cleaned, re.I):
         return 'conflict'
-    if _UNION_SCOPE.search(cleaned):
+    if _UNION_SCOPE.search(after_display):
         return None
     if excl_ctx:
         return {'direct-records'}
@@ -392,8 +463,8 @@ def _expected_association_scope(message: str) -> set[str] | Literal['conflict'] 
         return {'direct-records'}
     if only_ctx:
         return {'context-records'}
-    pos_dir = bool(_POS_DIRECT.search(cleaned))
-    pos_ctx = bool(_POS_CONTEXT.search(cleaned))
+    pos_dir = bool(_POS_DIRECT.search(after_excl))
+    pos_ctx = bool(_POS_CONTEXT.search(after_excl))
     if pos_dir and not pos_ctx:
         return {'direct-records'}
     if pos_ctx and not pos_dir:
@@ -503,11 +574,19 @@ def check_dialogue(
             return FeedbackRetry({'conditionOptions': 'Each condition option must come verbatim from the user request.'})
         anchored_options.append(val)
 
+    if action.reasonCode == 'condition_options' and len(anchored_options) < 2:
+        return UnsupportedAction('condition_combination', message)
+
+    has_page_prev_conflict = bool(
+        page is not None
+        and session.current is not None
+        and page['type'] == session.current['type']
+        and page['id'] != session.current['id']
+        and not _IGNORE_PAGE.search(message)
+    )
+
     # Ensure page-vs-previous conflict never produces a planless PendingChoice in v2.
-    if (action.missingSlot == 'target' and action.draftCall is None
-            and page is not None and session.current is not None
-            and page['type'] == session.current['type'] and page['id'] != session.current['id']
-            and not _IGNORE_PAGE.search(message)):
+    if action.missingSlot == 'target' and action.draftCall is None and has_page_prev_conflict:
         return FeedbackRetry({
             'draft_call_required': 'Supply draftCall with the requested query operation so page-vs-previous choice can execute without replanning.',
         })
@@ -520,9 +599,18 @@ def check_dialogue(
         else:
             draft = draft.model_copy(update={'display': TaskMerger.normalize_display_spec(draft.display)})
 
+    if (action.missingSlot == 'target' and has_page_prev_conflict
+            and draft is not None and action.reasonCode in ('page_or_previous', 'target')
+            and hasattr(draft, 'target') and page is not None and session.current is not None
+            and draft.target.type == page['type']):
+        plan, _ = TaskMerger.terminal_to_query_plan(draft)
+        return OfferConflictChoice(draft, plan, message, page, session.current)
+
+    reason_code: ClarificationReasonCode = 'target' if action.reasonCode == 'page_or_previous' else action.reasonCode
+
     return ClarifyAction(
         missing_slot=action.missingSlot,
-        reason_code=action.reasonCode,
+        reason_code=reason_code,
         question=message,
         missing_target=action.missingTarget,
         condition_field=anchored_field,
@@ -532,45 +620,23 @@ def check_dialogue(
     )
 
 
-def check_terminal(
+def _count_effective_comparisons(semantic_text: str) -> tuple[int, int]:
+    """Return (dual_range_count, effective_comparison_count) without double-counting range prefixes."""
+    dual_count = sum(1 for _ in _DUAL_BOUND_RANGE.finditer(semantic_text))
+    without_ranges = _DUAL_BOUND_WITH_PREFIX.sub(' ', semantic_text)
+    comp_hits = [
+        m for m in _COMPARISON_CLAUSE.finditer(without_ranges)
+        if not _HOST_COMP_PREFIX.search(without_ranges[:m.start()])
+    ]
+    return dual_count, len(comp_hits) + 2 * dual_count
+
+
+def _check_layer1_capabilities(
     call: TerminalCall,
-    message: str,
-    page: SessionObject | None,
-    session: QueryState,
-    *,
-    origin_question: str | None = None,
-    origin_page: SessionObject | None = None,
-    requested_field_map: tuple[tuple[str, str], ...] = (),
-    bound_target: SessionObject | None = None,
-    inherited_target: bool = False,
-    inherited_record_id: bool = False,
-    from_selection: bool = False,
-    from_incremental: bool = False,
-    base_conditions: tuple[Condition, ...] = (),
-    base_hosts: tuple[Host, ...] = (),
-    step: int = 0,
-    prior_soft_codes: frozenset[str] = frozenset(),
-) -> GuardOutcome:
-    """Run Layers 1-3 deterministic verification on a TerminalCall."""
-    question = origin_question or message
-    grounding_text = question if message in question else (question + '\n' + message)
-    non_excluded_text = strip_excluded_and_examples(grounding_text)
-    current_non_excluded = strip_excluded_and_examples(message)
-
-    # Normalize display & fresh experiment_search before Layer 1-3 checks
-    call = call.model_copy(update={'display': TaskMerger.normalize_display_spec(call.display)})
-    if isinstance(call, ExperimentSearchCall) and not from_incremental:
-        call, requested_field_map, norm_issues = _normalize_fresh_search(call, grounding_text)
-        if norm_issues:
-            return FeedbackRetry(norm_issues)
-
-    # ---------- Layer 3 Hard Tier 1: write / external API check (runs early) ----------
-    if is_readonly_or_external(message):
-        return FeedbackRetry({
-            'readonly_or_external': 'Write operations and external APIs are unsupported. Return report_unsupported with reasonCode="readonly".',
-        })
-
-    # ---------- Layer 1: Schema, tool capability, and tool-column consistency ----------
+    question: str,
+    requested_field_map: tuple[tuple[str, str], ...],
+) -> GuardOutcome | None:
+    """Layer 1: Schema, tool capability, and tool-column consistency checks."""
     if isinstance(call, PartExperimentsCall):
         if call.target.type != 'part':
             return FeedbackRetry({'target': 'part_experiments requires target.type="part".'})
@@ -657,6 +723,8 @@ def check_terminal(
                             question=question,
                             condition_field=pair[0].field,
                             condition_options=(pair[0].value.strip(), pair[1].value.strip()),
+                            condition_op=pair[0].op,
+                            condition_scope=pair[0].scope,
                             draft_call=draft,
                             requested_field_map=requested_field_map,
                         )
@@ -680,102 +748,156 @@ def check_terminal(
                 reason_code='condition_required',
                 question=question,
             )
+    return None
 
-    # ---------- Layer 2: Objective grounding, ignore-current-page, and conflict guards ----------
+
+def _check_layer2_grounding(
+    call: TerminalCall,
+    message: str,
+    question: str,
+    grounding_text: str,
+    non_excluded_text: str,
+    current_non_excluded: str,
+    effective_page: SessionObject | None,
+    session: QueryState,
+    *,
+    bound_target: SessionObject | None,
+    inherited_target: bool,
+    inherited_record_id: bool,
+    from_selection: bool,
+    from_incremental: bool,
+    base_conditions: tuple[Condition, ...],
+    base_hosts: tuple[Host, ...],
+) -> tuple[SessionObject | None, GuardOutcome | None]:
+    """Layer 2: Objective grounding, ignore-current-page, and page-vs-previous conflict guards."""
     ignore_page = bool(_IGNORE_PAGE.search(message))
-    effective_page = origin_page if origin_page is not None and from_incremental else page
+    explicit_scope = _explicit_scope_marker(message)
     resolved_bound = bound_target
 
     if hasattr(call, 'target') and not from_selection:
         target = call.target
         if ignore_page:
             if target.source == 'page' or target.referenceBasis == 'explicit_page':
-                return FeedbackRetry({
+                return None, FeedbackRetry({
                     'ignore_page_violated': 'The user explicitly asked to ignore the current page. Never bind source="page" or explicit_page.',
                 })
-            if (target.mode == 'id' and page is not None and target.id == page['id']
+            if (target.mode == 'id' and effective_page is not None and target.id == effective_page['id']
                     and target.id not in extract_numbers(current_non_excluded)):
-                return FeedbackRetry({
+                return None, FeedbackRetry({
                     'ignore_page_violated': 'The user excluded the current page. Do not bind the current page ID; use another stated target or ask_clarification.',
                 })
 
-        if not inherited_target:
+        if inherited_target:
+            # Incremental revision omitting target must still honor explicit page request or pronoun conflict.
+            if (not ignore_page and effective_page is not None and session.current is not None
+                    and effective_page['type'] == target.type
+                    and session.current['type'] == effective_page['type']
+                    and session.current['id'] != effective_page['id']):
+                if explicit_scope == 'page' and (
+                        resolved_bound is None
+                        or (resolved_bound['type'], resolved_bound['id']) != (effective_page['type'], effective_page['id'])
+                ):
+                    return None, FeedbackRetry({
+                        'scope_reference_mismatch': 'The user specified the current page; include target with source="page", referenceBasis="explicit_page".',
+                    })
+                if explicit_scope is None and _DEMONSTRATIVE_PRONOUN.search(clean_semantic_text(message)):
+                    neutral_call = call.model_copy(update={
+                        'target': GroundedTarget(
+                            mode='reference',
+                            type=target.type,
+                            source='user_text',
+                            referenceBasis='demonstrative',
+                        ),
+                    })
+                    plan, _ = TaskMerger.terminal_to_query_plan(neutral_call)
+                    return None, OfferConflictChoice(neutral_call, plan, question, effective_page, session.current)
+        else:
             if target.mode == 'id':
                 if target.source == 'user_text':
                     nums = extract_numbers(non_excluded_text)
                     if target.id not in nums:
-                        if page is not None and target.id == page['id']:
-                            return FeedbackRetry({
+                        if effective_page is not None and target.id == effective_page['id']:
+                            return None, FeedbackRetry({
                                 'page_id_copied': 'pageObject.id did not appear in the user message. Never copy pageObject.id into mode="id"; use mode="reference", source="page", referenceBasis="explicit_page" if referring to the current page, or ask_clarification.',
                             })
-                        return FeedbackRetry({
+                        return None, FeedbackRetry({
                             'id_ungrounded': f'Numeric ID "{target.id}" does not appear in the user message.',
                         })
                 elif target.source == 'session':
                     if (target.type, target.id) not in _session_verified_entities(session):
-                        if page is not None and target.id == page['id']:
-                            return FeedbackRetry({
+                        if effective_page is not None and target.id == effective_page['id']:
+                            return None, FeedbackRetry({
                                 'page_id_copied': 'Do not copy pageObject.id into mode="id" with source="session".',
                             })
-                        return FeedbackRetry({
+                        return None, FeedbackRetry({
                             'id_ungrounded': f'Session entity {target.type}:{target.id} was not verified in this session.',
                         })
             elif target.mode == 'name':
                 assert target.value is not None
                 if target.value.strip().casefold() not in grounding_text.casefold():
-                    return FeedbackRetry({
+                    return None, FeedbackRetry({
                         'ungrounded_literal': f'Entity name "{target.value}" does not appear in the user request.',
                     })
+            elif target.mode == 'reference' and effective_page is not None:
+                # Prevent hijacking an explicitly named different entity+ID onto the open pageObject.
+                if (target.source == 'page' or target.referenceBasis == 'explicit_page'
+                        or (target.referenceBasis == 'demonstrative' and session.current is None)):
+                    explicit_refs = _explicit_typed_ids(current_non_excluded)
+                    page_key = (effective_page['type'], effective_page['id'])
+                    other_refs = {ref for ref in explicit_refs if ref != page_key}
+                    if other_refs and explicit_scope != 'page':
+                        return None, FeedbackRetry({
+                            'target_mismatch': f'The user explicitly named another entity ({sorted(other_refs)}) without requesting the current page. Use that explicit target instead of binding pageObject.',
+                        })
 
             # Page vs session.current / failed-task conflict guard (independent of model guess!)
             has_explicit_current_id = bool(target.mode == 'id' and target.source == 'user_text' and target.id in extract_numbers(current_non_excluded))
             has_explicit_current_name = bool(target.mode == 'name' and target.value and target.value.strip().casefold() in message.casefold())
             if (not ignore_page and not has_explicit_current_id and not has_explicit_current_name
-                    and page is not None and target.type == page['type']):
-                explicit_scope = _explicit_scope_marker(message)
+                    and effective_page is not None and target.type == effective_page['type']):
                 has_prev_conflict = (
                     session.current is not None
-                    and session.current['type'] == page['type']
-                    and session.current['id'] != page['id']
+                    and session.current['type'] == effective_page['type']
+                    and session.current['id'] != effective_page['id']
                 )
                 failed_task = session.active_task if (session.active_task and session.active_task.status == 'failed') else None
                 failed_alt_label: str | None = None
                 has_failed_conflict = False
                 if not has_prev_conflict and failed_task is not None:
                     f_call = failed_task.base_call
-                    if f_call is not None and hasattr(f_call, 'target') and f_call.target.type == page['type']:
-                        if f_call.target.mode == 'id' and f_call.target.id != page['id']:
+                    if f_call is not None and hasattr(f_call, 'target') and f_call.target.type == effective_page['type']:
+                        if f_call.target.mode == 'id' and f_call.target.id != effective_page['id']:
                             has_failed_conflict = True
                             failed_alt_label = f_call.target.id
                         elif f_call.target.mode == 'name' and f_call.target.value:
                             has_failed_conflict = True
                             failed_alt_label = f_call.target.value
                     elif f_call is None and failed_task.origin_question:
-                        f_nums = extract_numbers(strip_excluded_and_examples(failed_task.origin_question)) - {page['id']}
+                        f_nums = extract_numbers(strip_excluded_and_examples(failed_task.origin_question)) - {effective_page['id']}
                         if len(f_nums) == 1:
                             has_failed_conflict = True
                             failed_alt_label = next(iter(f_nums))
-                        elif len(f_nums) > 1 or (failed_task.origin_page is not None and failed_task.origin_page != page):
+                        elif len(f_nums) > 1 or (failed_task.origin_page is not None and failed_task.origin_page != effective_page):
                             has_failed_conflict = True
                             failed_alt_label = None
 
                 if has_prev_conflict:
                     if explicit_scope is None:
                         plan, _ = TaskMerger.terminal_to_query_plan(call)
-                        return OfferConflictChoice(call, plan, question, page, session.current)
+                        return None, OfferConflictChoice(call, plan, question, effective_page, session.current)
                     if explicit_scope == 'page' and target.source == 'session':
-                        return FeedbackRetry({'scope_reference_mismatch': 'The user specified the current page; bind source="page", referenceBasis="explicit_page".'})
+                        return None, FeedbackRetry({'scope_reference_mismatch': 'The user specified the current page; bind source="page", referenceBasis="explicit_page".'})
                     if explicit_scope == 'previous' and target.source == 'page':
-                        return FeedbackRetry({'scope_reference_mismatch': 'The user specified the previous object; bind source="session", referenceBasis="explicit_previous".'})
+                        return None, FeedbackRetry({'scope_reference_mismatch': 'The user specified the previous object; bind source="session", referenceBasis="explicit_previous".'})
                 elif has_failed_conflict and explicit_scope is None:
-                    return ClarifyAction(
+                    return None, ClarifyAction(
                         missing_slot='target',
                         reason_code='target',
                         question=message,
-                        missing_target=page['type'],
+                        missing_target=effective_page['type'],
                         draft_call=call,
                         server_template='target_failed_or_page' if failed_alt_label else 'target_failed_ambiguous',
-                        failed_page_id=page['id'],
+                        failed_page_id=effective_page['id'],
                         failed_previous_label=failed_alt_label,
                     )
 
@@ -785,22 +907,22 @@ def check_terminal(
                 if effective_page is not None and effective_page['type'] == target.type:
                     resolved_bound = effective_page
                 else:
-                    return FeedbackRetry({'page_target_missing': f'No {target.type} pageObject is open to satisfy explicit_page.'})
+                    return None, FeedbackRetry({'page_target_missing': f'No {target.type} pageObject is open to satisfy explicit_page.'})
             elif target.referenceBasis == 'explicit_previous':
                 if session.current is not None and session.current['type'] == target.type:
                     resolved_bound = session.current
                 else:
-                    return FeedbackRetry({'previous_target_missing': f'No previous {target.type} exists in this session.'})
+                    return None, FeedbackRetry({'previous_target_missing': f'No previous {target.type} exists in this session.'})
             else:
                 page_ok = effective_page if (not ignore_page and effective_page is not None and effective_page['type'] == target.type) else None
                 prev_ok = session.current if (session.current is not None and session.current['type'] == target.type) else None
                 if page_ok is not None and prev_ok is not None and page_ok['id'] != prev_ok['id']:
                     plan, _ = TaskMerger.terminal_to_query_plan(call)
-                    return OfferConflictChoice(call, plan, question, page_ok, prev_ok)
+                    return None, OfferConflictChoice(call, plan, question, page_ok, prev_ok)
                 resolved_bound = page_ok or prev_ok
                 if resolved_bound is None:
                     reason: ClarificationReasonCode = 'record_experiment' if isinstance(call, RecordMeasurementsCall) else 'target'
-                    return ClarifyAction(
+                    return None, ClarifyAction(
                         missing_slot='target',
                         reason_code=reason,
                         question=question,
@@ -813,16 +935,16 @@ def check_terminal(
     # Literal grounding for non-inherited operands
     if isinstance(call, RecordMeasurementsCall) and not inherited_record_id and call.recordId:
         if call.recordId.strip().casefold() not in grounding_text.casefold():
-            return FeedbackRetry({'ungrounded_literal': f'recordId "{call.recordId}" does not appear in the user request.'})
+            return None, FeedbackRetry({'ungrounded_literal': f'recordId "{call.recordId}" does not appear in the user request.'})
     if isinstance(call, ObjectDetailsCall) and call.recordId and not inherited_record_id:
         if call.recordId.strip().casefold() not in grounding_text.casefold():
-            return FeedbackRetry({'ungrounded_literal': f'recordId "{call.recordId}" does not appear in the user request.'})
+            return None, FeedbackRetry({'ungrounded_literal': f'recordId "{call.recordId}" does not appear in the user request.'})
     if isinstance(call, MethodSearchCall) and not from_incremental:
         if call.term.strip().casefold() not in grounding_text.casefold():
-            return FeedbackRetry({'ungrounded_literal': f'Method search term "{call.term}" does not appear in the user request.'})
+            return None, FeedbackRetry({'ungrounded_literal': f'Method search term "{call.term}" does not appear in the user request.'})
     if isinstance(call, CatalogSearchCall) and not from_incremental:
         if call.value.strip().casefold() not in grounding_text.casefold():
-            return FeedbackRetry({'ungrounded_literal': f'Catalog search value "{call.value}" does not appear in the user request.'})
+            return None, FeedbackRetry({'ungrounded_literal': f'Catalog search value "{call.value}" does not appear in the user request.'})
     if isinstance(call, ExperimentSearchCall):
         base_host_keys = {(h.value.casefold(), h.match) for h in base_hosts}
         exact_host = TaskMerger.requests_exact_host(message)
@@ -830,28 +952,52 @@ def check_terminal(
             if (host.value.casefold(), host.match) in base_host_keys:
                 continue
             if exact_host and host.match != 'exact':
-                return FeedbackRetry({'hosts': 'Exact host label matching was requested; keep host.match="exact" and copy the host literal verbatim.'})
+                return None, FeedbackRetry({'hosts': 'Exact host label matching was requested; keep host.match="exact" and copy the host literal verbatim.'})
             if not _host_grounded(host, grounding_text, exact_host):
-                return FeedbackRetry({'ungrounded_literal': f'Host "{host.value}" is not grounded in the user request.'})
+                return None, FeedbackRetry({'ungrounded_literal': f'Host "{host.value}" is not grounded in the user request.'})
         base_cond_keys = {(c.field.casefold(), c.op, str(c.value).casefold()) for c in base_conditions}
         options = session.active_task.condition_options if session.active_task is not None else ()
         for cond in call.conditions:
             if (cond.field.casefold(), cond.op, str(cond.value).casefold()) in base_cond_keys:
                 continue
             if not _value_grounded(cond.value, grounding_text, options):
-                return FeedbackRetry({'ungrounded_literal': f'Condition value "{cond.value}" for "{cond.field}" is not grounded in the user request.'})
+                return None, FeedbackRetry({'ungrounded_literal': f'Condition value "{cond.value}" for "{cond.field}" is not grounded in the user request.'})
 
-    # ---------- Layer 3: High-precision asymmetric hard/soft challenges ----------
+    return resolved_bound, None
+
+
+def _check_layer3_asymmetric(
+    call: TerminalCall,
+    message: str,
+    question: str,
+    session: QueryState,
+    *,
+    from_selection: bool,
+    from_incremental: bool,
+    step: int,
+    prior_soft_codes: frozenset[str],
+) -> GuardOutcome | None:
+    """Layer 3: High-precision asymmetric hard/soft omission and over-scope challenges."""
     l3_text = message
+    origin_l3: str | None = None
     if (not from_incremental and not from_selection
             and session.active_task is not None and session.active_task.status == 'awaiting_slot'
             and session.active_task.origin_question
             and not _UNION_SCOPE.search(clean_semantic_text(message))):
-        l3_text = session.active_task.origin_question + '\n' + message
+        origin_l3 = session.active_task.origin_question
+        l3_text = origin_l3 + '\n' + message
 
     semantic_l3 = clean_semantic_text(l3_text)
+    semantic_msg = clean_semantic_text(message)
+    msg_dual, msg_comp = _count_effective_comparisons(semantic_msg)
+    if origin_l3 is not None:
+        orig_dual, orig_comp = _count_effective_comparisons(clean_semantic_text(origin_l3))
+        dual_count = max(msg_dual, orig_dual)
+        effective_comp_count = max(msg_comp, orig_comp)
+    else:
+        dual_count, effective_comp_count = msg_dual, msg_comp
 
-    # Layer 3 Hard Tier 2: unsupported filter operators (!=, cross-record, silent OR -> AND)
+    # Layer 3 Hard Tier 2: unsupported filter operators (!=, cross-record, silent OR -> AND, >3 conditions)
     if isinstance(call, ExperimentSearchCall):
         if _INEQUALITY_OP.search(semantic_l3):
             return FeedbackRetry({
@@ -866,8 +1012,12 @@ def check_terminal(
             return FeedbackRetry({
                 'unsupported_filter_operator': 'An OR filter was detected in the user request. Do not silently convert OR into AND or drop alternatives: for two alternative text values of the SAME field pass both with combination="or"; for cross-field OR return report_unsupported with reasonCode="condition_combination".',
             })
+        if effective_comp_count > MAX_SEARCH_CONDITIONS:
+            return FeedbackRetry({
+                'conditions_limit': f'The request specifies {effective_comp_count} condition constraints, exceeding the limit of {MAX_SEARCH_CONDITIONS}. Never silently drop conditions; return ask_clarification with missingSlot="condition", reasonCode="conditions_limit".',
+            })
         # Hard Tier 5: explicit dual-bound range dropped one bound
-        if _DUAL_BOUND_RANGE.search(semantic_l3):
+        if dual_count > 0:
             by_field_ops: dict[str, set[str]] = {}
             for cond in call.conditions:
                 by_field_ops.setdefault(cond.field.casefold(), set()).add(cond.op)
@@ -909,14 +1059,10 @@ def check_terminal(
     soft_codes: set[str] = set()
     has_confirm = bool(step >= 1 and call.confirmationNote and call.confirmationNote.strip())
 
-    if isinstance(call, ExperimentSearchCall) and not _DUAL_BOUND_RANGE.search(semantic_l3):
-        comp_hits = [
-            m for m in _COMPARISON_CLAUSE.finditer(semantic_l3)
-            if not _HOST_COMP_PREFIX.search(semantic_l3[:m.start()])
-        ]
-        if len(comp_hits) > len(call.conditions) and not (has_confirm and 'potential_dropped_condition' in prior_soft_codes):
+    if isinstance(call, ExperimentSearchCall):
+        if effective_comp_count > len(call.conditions) and not (has_confirm and 'potential_dropped_condition' in prior_soft_codes):
             soft_issues['potential_dropped_condition'] = (
-                f'The request appears to contain {len(comp_hits)} comparison clauses, but only {len(call.conditions)} '
+                f'The request appears to contain {effective_comp_count} comparison constraints, but only {len(call.conditions)} '
                 'condition(s) were emitted. Include every stated filter, or confirm via confirmationNote if extra comparisons were non-filter prose.'
             )
             soft_codes.add('potential_dropped_condition')
@@ -931,6 +1077,84 @@ def check_terminal(
 
     if soft_issues:
         return FeedbackRetry(soft_issues, soft_codes=frozenset(soft_codes))
+    return None
+
+
+def check_terminal(
+    call: TerminalCall,
+    message: str,
+    page: SessionObject | None,
+    session: QueryState,
+    *,
+    origin_question: str | None = None,
+    origin_page: SessionObject | None = None,
+    requested_field_map: tuple[tuple[str, str], ...] = (),
+    bound_target: SessionObject | None = None,
+    inherited_target: bool = False,
+    inherited_record_id: bool = False,
+    from_selection: bool = False,
+    from_incremental: bool = False,
+    base_conditions: tuple[Condition, ...] = (),
+    base_hosts: tuple[Host, ...] = (),
+    step: int = 0,
+    prior_soft_codes: frozenset[str] = frozenset(),
+) -> GuardOutcome:
+    """Run Layers 1-3 deterministic verification on a TerminalCall."""
+    question = origin_question or message
+    grounding_text = question if message in question else (question + '\n' + message)
+    non_excluded_text = strip_excluded_and_examples(grounding_text)
+    current_non_excluded = strip_excluded_and_examples(message)
+
+    # Normalize display & fresh experiment_search before Layer 1-3 checks
+    call = call.model_copy(update={'display': TaskMerger.normalize_display_spec(call.display)})
+    if isinstance(call, ExperimentSearchCall) and not from_incremental:
+        call, requested_field_map, norm_issues = _normalize_fresh_search(call, grounding_text)
+        if norm_issues:
+            return FeedbackRetry(norm_issues)
+
+    # Layer 3 Hard Tier 1: write / external API check (runs early)
+    if is_readonly_or_external(message):
+        return FeedbackRetry({
+            'readonly_or_external': 'Write operations and external APIs are unsupported. Return report_unsupported with reasonCode="readonly".',
+        })
+
+    l1_outcome = _check_layer1_capabilities(call, question, requested_field_map)
+    if l1_outcome is not None:
+        return l1_outcome
+
+    effective_page = page if page is not None else (origin_page if from_incremental else None)
+    resolved_bound, l2_outcome = _check_layer2_grounding(
+        call,
+        message,
+        question,
+        grounding_text,
+        non_excluded_text,
+        current_non_excluded,
+        effective_page,
+        session,
+        bound_target=bound_target,
+        inherited_target=inherited_target,
+        inherited_record_id=inherited_record_id,
+        from_selection=from_selection,
+        from_incremental=from_incremental,
+        base_conditions=base_conditions,
+        base_hosts=base_hosts,
+    )
+    if l2_outcome is not None:
+        return l2_outcome
+
+    l3_outcome = _check_layer3_asymmetric(
+        call,
+        message,
+        question,
+        session,
+        from_selection=from_selection,
+        from_incremental=from_incremental,
+        step=step,
+        prior_soft_codes=prior_soft_codes,
+    )
+    if l3_outcome is not None:
+        return l3_outcome
 
     plan, req_fields = TaskMerger.terminal_to_query_plan(
         call,
@@ -981,13 +1205,10 @@ def converge_issues(
         'page_target_missing',
         'previous_target_missing',
         'scope_reference_mismatch',
+        'target_mismatch',
         'draft_call_required',
     }:
-        fixed_target: TargetKind | None = (
-            'experiment' if isinstance(last_call, RecordMeasurementsCall)
-            else 'part' if isinstance(last_call, PartExperimentsCall)
-            else None
-        )
+        fixed_target: TargetKind | None = 'experiment' if isinstance(last_call, RecordMeasurementsCall) else None
         reason: ClarificationReasonCode = 'record_experiment' if isinstance(last_call, RecordMeasurementsCall) else 'target'
         return ClarifyAction('target', reason, message, missing_target=fixed_target)
     if codes & {'field_truncated', 'range_bound_dropped', 'potential_dropped_condition', 'ungrounded_literal', 'hosts', 'conditions'}:

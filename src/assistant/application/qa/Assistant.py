@@ -22,6 +22,7 @@ from assistant.application.qa.ActionGuard import (
 )
 from assistant.application.qa.AssociationIntent import association_intent
 from assistant.application.qa.Planning import plan
+from assistant.application.qa.PromptBuilder import compact_entity
 from assistant.application.qa.QueryIntent import (
     OVERALL, has_named_target, numbered_mentions, record_operand_texts, typed_reference,
 )
@@ -31,6 +32,7 @@ from assistant.application.qa.Summary import summarize
 from assistant.application.qa.Validation import resolve_reference
 from assistant.application.query.AgentProtocol import (
     ClarificationReasonCode,
+    ExperimentSearchCall,
     GroundedTarget,
     RecordMeasurementsCall,
     TerminalCall,
@@ -87,16 +89,6 @@ _V2_CLARIFICATION_MESSAGES: dict[ClarificationReasonCode, str] = {
 }
 
 
-def _compact_verified_entity(obj: SessionObject) -> SessionObject:
-    compact: SessionObject = {'type': obj['type'], 'id': obj['id']}
-    if obj['type'] == 'sample':
-        if obj.get('experimentId'):
-            compact['experimentId'] = obj['experimentId']
-        if obj.get('sampleId'):
-            compact['sampleId'] = obj['sampleId']
-    return compact
-
-
 def _candidate_digests(session: QueryState) -> tuple[CandidateDigest, ...]:
     if session.pending is None:
         return ()
@@ -115,12 +107,24 @@ def _candidate_digests(session: QueryState) -> tuple[CandidateDigest, ...]:
 
 
 def _verified_entities_from_result(result: dict, obj: SessionObject | None) -> tuple[SessionObject, ...]:
+    source_keys = {
+        (source['entityType'], source['entityId'])
+        for source in result.get('sources', ())
+        if source.get('entityType') and source.get('entityId')
+    }
     items: list[SessionObject] = []
     seen: set[tuple[str, str]] = set()
     if obj is not None:
-        compact = _compact_verified_entity(obj)
-        items.append(compact)
-        seen.add((compact['type'], compact['id']))
+        obj_verified = (obj['type'], obj['id']) in source_keys or (
+            obj['type'] == 'sample'
+            and bool(obj.get('experimentId'))
+            and ('experiment', obj['experimentId']) in source_keys
+        )
+        if obj_verified:
+            compact = compact_entity(obj)
+            if compact is not None:
+                items.append(compact)
+                seen.add((compact['type'], compact['id']))
     for source in result.get('sources', ()):
         etype = source.get('entityType')
         eid = source.get('entityId')
@@ -144,7 +148,7 @@ def _append_v2_turn(
     offered_candidates: tuple[CandidateDigest, ...] = (),
 ) -> None:
     next_turn = (session.recent_turns[-1].turn + 1) if session.recent_turns else 1
-    compact_page = _compact_verified_entity(page) if page is not None else None
+    compact_page = compact_entity(page)
     session.recent_turns.append(TurnDigest(
         turn=next_turn,
         user_message=user_message[:300],
@@ -226,15 +230,20 @@ def _render_v2_clarification(
         missing_target=outcome.missing_target,
         condition_field=outcome.condition_field,
         condition_options=outcome.condition_options,
-        origin_page=_compact_verified_entity(page) if page is not None else None,
+        condition_op=outcome.condition_op,
+        condition_scope=outcome.condition_scope,
+        origin_page=compact_entity(page),
         origin_question=outcome.question[:2000],
         requested_field_map=outcome.requested_field_map,
     )
     code = outcome.reason_code
-    if code == 'condition_options' and outcome.condition_options:
+    if code == 'condition_options':
         header = text(lang, 'condition_combination')
-        labels = '\n'.join(f'{idx}. {literal(val)}' for idx, val in enumerate(outcome.condition_options, 1))
-        summary = f'{header}\n\n{labels}'
+        if outcome.condition_options:
+            labels = '\n'.join(f'{idx}. {literal(val)}' for idx, val in enumerate(outcome.condition_options, 1))
+            summary = f'{header}\n\n{labels}'
+        else:
+            summary = header
         result.update(status='unsupported', summary=summary)
     elif code == 'missing_condition_value':
         field_text = literal(condition_field_label(lang, outcome.condition_field or ''))
@@ -242,6 +251,13 @@ def _render_v2_clarification(
         result.update(status='clarification', summary=summary)
     elif code == 'invalid_search_name_symbols':
         summary = error_text(lang, 'invalid_search_name_symbols')
+        result.update(status='clarification', summary=summary)
+    elif code == 'page_or_previous':
+        if page is not None and session.current is not None and page['id'] != session.current['id']:
+            summary = text(lang, 'target_page_or_previous', page_id=page['id'], previous_id=session.current['id'])
+        else:
+            prompt_key = _target_prompt(outcome.missing_target) if outcome.missing_target else 'target'
+            summary = text(lang, prompt_key)
         result.update(status='clarification', summary=summary)
     elif code == 'target':
         prompt_key = _target_prompt(outcome.missing_target) if outcome.missing_target else 'target'
@@ -283,12 +299,12 @@ def _commit_v2_turn(
         )
         return
 
-    origin_page = _compact_verified_entity(page) if page is not None else None
+    origin_page = compact_entity(page)
     if session.pending is not None and status == 'clarification':
         session.active_task = ActiveTask(
             status='awaiting_candidate',
             base_call=v2_call,
-            bound_target=_compact_verified_entity(obj) if obj is not None else None,
+            bound_target=compact_entity(obj),
             origin_page=origin_page,
             origin_question=question[:2000],
             requested_field_map=v2_req_map,
@@ -321,7 +337,7 @@ def _commit_v2_turn(
         return
 
     bound_call = _bind_call_target(v2_call, obj)
-    compact_obj = _compact_verified_entity(obj) if obj is not None else None
+    compact_obj = compact_entity(obj)
 
     if status == 'clarification':
         missing = (
@@ -330,11 +346,27 @@ def _commit_v2_turn(
             else 'condition' if tool == 'experiment_search'
             else 'target'
         )
+        absent_field: str | None = None
+        if isinstance(bound_call, ExperimentSearchCall) and result.get('summary'):
+            req_lookup = dict(v2_req_map)
+            matched_fields: list[str] = []
+            seen_cf: set[str] = set()
+            for cond in bound_call.conditions:
+                cf = cond.field.casefold()
+                if cf in seen_cf:
+                    continue
+                display_field = req_lookup.get(cf, cond.field)
+                if literal(display_field) in result['summary'] or literal(cond.field) in result['summary']:
+                    seen_cf.add(cf)
+                    matched_fields.append(cond.field)
+            if len(matched_fields) == 1:
+                absent_field = matched_fields[0]
         session.active_task = ActiveTask(
             status='awaiting_slot',
             base_call=bound_call,
             bound_target=compact_obj,
             missing_slots=(missing,),
+            condition_field=absent_field,
             origin_page=origin_page,
             origin_question=question[:2000],
             requested_field_map=v2_req_map,
@@ -628,6 +660,16 @@ class Assistant:
         else:
             selected = await TargetResolution.resolve_selection(body, model, result, session, page)
             if isinstance(selected, TargetResolution.SelectionClarified):
+                if v2_mode:
+                    _append_v2_turn(
+                        session,
+                        body.message,
+                        page,
+                        'clarification',
+                        None,
+                        result.get('summary') or '',
+                        offered_candidates=_candidate_digests(session),
+                    )
                 return result
             if isinstance(selected, TargetResolution.SelectedTarget):
                 from_selection = True
@@ -641,9 +683,9 @@ class Assistant:
                 if v2_mode and v2_call is not None:
                     session.attempting_task = ActiveTask(
                         status='executed',
-                        base_call=v2_call,
-                        bound_target=_compact_verified_entity(selected_obj),
-                        origin_page=_compact_verified_entity(page) if page is not None else None,
+                        base_call=_bind_call_target(v2_call, selected_obj),
+                        bound_target=compact_entity(selected_obj),
+                        origin_page=compact_entity(page),
                         origin_question=question[:2000],
                         requested_field_map=v2_req_map,
                     )
@@ -716,8 +758,8 @@ class Assistant:
                     session.attempting_task = ActiveTask(
                         status='executed',
                         base_call=v2_call,
-                        bound_target=_compact_verified_entity(selected_obj) if selected_obj is not None else None,
-                        origin_page=_compact_verified_entity(page) if page is not None else None,
+                        bound_target=compact_entity(selected_obj),
+                        origin_page=compact_entity(page),
                         origin_question=question[:2000],
                         requested_field_map=v2_req_map,
                     )
@@ -875,6 +917,7 @@ class Assistant:
                     tool=action.tool, v2_call=v2_call, v2_req_map=v2_req_map, obj=obj,
                 )
             return result
+        target_verified = True
         try:
             if action.tool == 'part_experiments':
                 part = await gpcs.detail('part', obj['id'], target_detail=True, expected_name=obj.get('name'))
@@ -963,7 +1006,7 @@ class Assistant:
                 query_id = pending.query_id if body.pageCursor else body.requestId
                 Continuation.save_fields_page(session, result, proposal, options, obj, query_id)
             else:
-                await self._retrieve(
+                target_verified = await self._retrieve(
                     gpcs,
                     model,
                     result,
@@ -989,17 +1032,19 @@ class Assistant:
             if v2_mode:
                 _commit_v2_turn(
                     result, session, user_message=body.message, page=page, question=question,
-                    tool=action.tool, v2_call=v2_call, v2_req_map=v2_req_map, obj=obj, is_paging=is_paging,
+                    tool=action.tool, v2_call=v2_call, v2_req_map=v2_req_map, obj=None, is_paging=is_paging,
                 )
             return result
         TargetResolution.clear_pending(session)
-        session.current, session.page = obj, page
+        if target_verified:
+            session.current, session.page = obj, page
         Continuation.enforce_continuation_limit(session, result, self.config.continuation_state_bytes)
         if v2_mode:
             _ensure_v2_measurement_anchor(result, action.tool)
             _commit_v2_turn(
                 result, session, user_message=body.message, page=page, question=question,
-                tool=action.tool, v2_call=v2_call, v2_req_map=v2_req_map, obj=obj, is_paging=is_paging,
+                tool=action.tool, v2_call=v2_call, v2_req_map=v2_req_map,
+                obj=obj if target_verified else None, is_paging=is_paging,
             )
         elif not body.pageCursor:
             _remember_query(session, result, proposal, question, obj=obj)
@@ -1018,11 +1063,11 @@ class Assistant:
         *,
         candidate=False,
         relationship_kinds: Sequence[str] = ('direct-records', 'context-records'),
-    ):
+    ) -> bool:
         kind = obj['type']
         if intent == 'find' or (intent == 'part_experiments' and kind != 'part') or (intent == 'experiment_method' and kind not in ('experiment', 'sample')):
             result.update(status='clarification', summary=text(result['answerLanguage'], 'query_target'))
-            return
+            return False
         try:
             related = await self._retrieve_evidence(
                 gpcs, model, result, obj, question, intent, relationship_kinds=relationship_kinds,
@@ -1038,7 +1083,7 @@ class Assistant:
                     status='empty',
                     summary=text(result['answerLanguage'], 'object_empty', kind=entity_label(result['answerLanguage'], kind), identity=obj['id']),
                 )
-            return
+            return False
 
         current: SessionObject = {'type': kind, 'id': obj['id']}
         if kind == 'sample':
@@ -1046,6 +1091,7 @@ class Assistant:
         session.current, session.page = current, page
         TargetResolution.clear_pending(session)
         session.related = related
+        return True
 
     async def _retrieve_evidence(
         self,

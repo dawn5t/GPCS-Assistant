@@ -77,7 +77,9 @@ def _v2_summary_client(replies, *, override=scoped_rows):
         body = json.loads(req.content)
         system = body['messages'][0]['content']
         schema_title = json.loads(system.rsplit(' Return only a JSON object matching this schema: ', 1)[1]).get('title')
-        output = remaining.pop(0) if remaining else remaining
+        if not remaining:
+            raise AssertionError('Unexpected extra model call')
+        output = remaining.pop(0)
         events.append({'schema': schema_title, 'messages': len(body['messages'])})
         return httpx.Response(200, json={'choices': [{'message': {'content': json.dumps(output)}, 'finish_reason': 'stop'}]})
 
@@ -204,7 +206,9 @@ def _v2_measurements_client(replies):
         if schema_title == 'Summary':
             output = dict(summary='Verified measurements.', sourceIds=['part:640', 'experiment:27'])
         else:
-            output = remaining.pop(0) if remaining else remaining
+            if not remaining:
+                raise AssertionError('Unexpected extra model call')
+            output = remaining.pop(0)
         model_events.append(dict(schema=schema_title, messages=len(body['messages'])))
         return httpx.Response(200, json={'choices': [{'message': {'content': json.dumps(output)}, 'finish_reason': 'stop'}]})
 

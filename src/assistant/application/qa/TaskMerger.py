@@ -42,6 +42,7 @@ from assistant.application.query.QueryPlan import (
     SearchAction,
     SessionObject,
     Target,
+    TargetKind,
 )
 from assistant.domain.Vocabulary import (
     CHINESE_CONDITION_FIELD_ALIASES,
@@ -150,14 +151,49 @@ _LITERAL_FIELD_LOCK = re.compile(
     r'\s*(?:(?:就是|是|叫|为|\bis\b|[:：])\s*)?$',
     re.I,
 )
+MAX_DISPLAY_COLUMNS = 20
+MAX_HOSTS = 20
+
+_SPECIES_HOST_CF: dict[str, str] = {k.casefold(): v.casefold() for k, v in SPECIES_HOST_ALIASES.items()}
+_FORMAT_EXAMPLE_RE = re.compile(
+    r'[（(]\s*(?:例如|比如|如|示例|举例|格式如|\be\.g\.|\bfor\s+example)[^）)\r\n]{0,80}[）)]',
+    re.I,
+)
+_FIELD_COMPARISON_AFTER = re.compile(
+    r'^\s*(?:>=|<=|!=|==?|[<>≥≤]|＝|等于|大于|小于|高于|低于|不低于|不高于|不超过|包含|为|是|改成|改为|'
+    r'\b(?:is|are|equals?|above|below|under|over|greater|less|at\s+least|at\s+most|between|contains?|to)\b)',
+    re.I,
+)
+_FIELD_CUE_BEFORE = re.compile(
+    r'(?:字段(?:名|名称)?|条件(?:字段)?|\bfield(?:\s+name)?\b|\bcondition\b)\s*(?:为|是|叫|[:：])?\s*$',
+    re.I,
+)
+_NON_FIELD_QUOTE_BEFORE = re.compile(
+    r'(?:宿主(?:标签|名|字面(?:值|名)?)?|菌株|物种|实验|元件|样品|方法|项目|'
+    r'\b(?:host(?:\s+label)?|strain|organism|species|experiment|part|sample|method|project)\b)'
+    r'\s*(?:为|是|叫|等于|named|called|is|=|:)?\s*$',
+    re.I,
+)
 _QUOTED_SPAN = re.compile(r'["“「『`\']([^"”」』`\'\r\n]{1,60})["”」』`\']')
 _PRE_STOPWORDS = frozenset({
     'a', 'an', 'the', 'in', 'on', 'at', 'of', 'for', 'with', 'where', 'when', 'and', 'or', 'by', 'to', 'from',
-    'is', 'are', 'be', 'has', 'have', 'as', 'that', 'which', 'only', 'just', 'both', 'all', 'its', 'their',
-    'record', 'records', 'experiment', 'experiments', 'condition', 'conditions', 'field', 'fields', 'filter',
-    'filters', 'value', 'values', 'same', 'host', 'hosts', 'find', 'list', 'show', 'search', 'query', 'get',
-    'return', 'give', 'set', 'change', 'update', 'remove', 'drop', 'add', 'keep', 'same-record', 'effective',
-    'global', 'overall', 'experiment-level', 'record-level', 'measurement', 'measurements',
+    'is', 'are', 'was', 'were', 'be', 'been', 'being', 'has', 'have', 'had', 'as', 'that', 'which', 'whose',
+    'this', 'these', 'those', 'only', 'just', 'both', 'all', 'any', 'every', 'each', 'some', 'no', 'not',
+    'without', 'its', 'their', 'my', 'our', 'your', 'other', 'another', 'also', 'still', 'if', 'then', 'than',
+    'but', 'so', 'very', 'more', 'most', 'please', 'pls', 'want', 'need', 'see', 'look', 'looking',
+    'record', 'records', 'recorded', 'recording', 'experiment', 'experiments', 'condition', 'conditions',
+    'field', 'fields', 'filter', 'filters', 'filtering', 'filtered', 'value', 'values', 'same', 'host', 'hosts',
+    'find', 'finding', 'found', 'list', 'listing', 'listed', 'show', 'showing', 'shown', 'search', 'searching',
+    'query', 'querying', 'get', 'getting', 'return', 'returning', 'give', 'giving', 'given', 'take', 'taking',
+    'set', 'setting', 'change', 'changing', 'update', 'updating', 'remove', 'removing', 'drop', 'dropping',
+    'add', 'adding', 'keep', 'keeping', 'check', 'checking', 'checked', 'match', 'matching', 'matched',
+    'use', 'using', 'used', 'having', 'require', 'requiring', 'required', 'include', 'including', 'included',
+    'exclude', 'excluding', 'excluded', 'select', 'selecting', 'selected', 'measure', 'measuring', 'measured',
+    'report', 'reporting', 'reported', 'contain', 'containing', 'contains', 'same-record', 'effective',
+    'global', 'overall', 'experiment-level', 'record-level', 'measurement', 'measurements', 'under', 'over',
+    'above', 'below', 'between', 'within', 'during', 'after', 'before', 'since', 'until', 'exact', 'literal',
+    'actual', 'true', 'full', 'complete', 'valid', 'correct', 'right', 'wrong', 'new', 'old', 'first', 'second',
+    'third', 'last', 'next', 'previous', 'current',
 })
 _OP_GROUP = {'gt': 'lower', 'gte': 'lower', 'lt': 'upper', 'lte': 'upper', 'eq': 'exact', 'contains': 'exact'}
 
@@ -182,7 +218,7 @@ class MergeClarify:
     reason_code: ClarificationReasonCode
     origin_question: str
     draft_call: TerminalCall | None = None
-    missing_target: str | None = None
+    missing_target: TargetKind | None = None
     requested_field_map: tuple[tuple[str, str], ...] = ()
 
 
@@ -199,24 +235,28 @@ def normalize_display_column(raw: str) -> str:
     return _COLUMN_ALIASES.get(cleaned.casefold(), cleaned)
 
 
-def normalize_display_spec(spec: DisplaySpec) -> DisplaySpec:
+def _dedupe_columns(raw_columns: list[str]) -> list[str]:
     columns: list[str] = []
     seen: set[str] = set()
-    for raw in spec.columns:
+    for raw in raw_columns:
         col = normalize_display_column(raw)
         key = col.casefold()
         if col and key not in seen:
             seen.add(key)
             columns.append(col)
+    return columns
+
+
+def normalize_display_spec(spec: DisplaySpec) -> DisplaySpec:
     return DisplaySpec(
         format=spec.format,
-        columns=columns,
+        columns=_dedupe_columns(spec.columns),
         includeSources=spec.includeSources,
         sourcePlacement=spec.sourcePlacement,
     )
 
 
-def apply_display_patch(base: DisplaySpec, patch: DisplayPatch | None) -> DisplaySpec:
+def _patch_display(base: DisplaySpec, patch: DisplayPatch | None) -> DisplaySpec | MergeError:
     base_norm = normalize_display_spec(base)
     if patch is None:
         return base_norm.model_copy(deep=True)
@@ -227,27 +267,25 @@ def apply_display_patch(base: DisplaySpec, patch: DisplayPatch | None) -> Displa
         drop = {normalize_display_column(c).casefold() for c in patch.removeColumns if c.strip()}
         columns = [c for c in columns if c.casefold() not in drop]
     if patch.addColumns:
-        existing = {c.casefold() for c in columns}
-        for raw in patch.addColumns:
-            if not raw.strip():
-                continue
-            col = normalize_display_column(raw)
-            if col.casefold() not in existing:
-                existing.add(col.casefold())
-                columns.append(col)
-    deduped: list[str] = []
-    seen: set[str] = set()
-    for col in columns:
-        key = col.casefold()
-        if col and key not in seen:
-            seen.add(key)
-            deduped.append(col)
+        columns.extend(c for c in patch.addColumns if c.strip())
+    deduped = _dedupe_columns(columns)
+    if len(deduped) > MAX_DISPLAY_COLUMNS:
+        return MergeError({
+            'displayPatch': f'Display columns cannot exceed {MAX_DISPLAY_COLUMNS} items.',
+        })
     return DisplaySpec(
         format=patch.format if patch.format is not None else base_norm.format,
         columns=deduped,
         includeSources=patch.includeSources if patch.includeSources is not None else base_norm.includeSources,
         sourcePlacement=patch.sourcePlacement if patch.sourcePlacement is not None else base_norm.sourcePlacement,
     )
+
+
+def apply_display_patch(base: DisplaySpec, patch: DisplayPatch | None) -> DisplaySpec:
+    result = _patch_display(base, patch)
+    if isinstance(result, MergeError):
+        raise ValueError(result.issues['displayPatch'])
+    return result
 
 
 def normalize_unit(unit: str | None) -> str | None:
@@ -287,6 +325,19 @@ def normalize_hosts(hosts: list[Host], origin_text: str) -> list[Host]:
     return normalized
 
 
+def _host_match_keys(raw: str) -> set[str]:
+    stripped = raw.strip()
+    cf = stripped.casefold()
+    keys = {cf}
+    species = _SPECIES_HOST_CF.get(cf)
+    if species:
+        keys.add(species)
+    group = HOST_GROUP_ALIASES.get(cf)
+    if group:
+        keys.add(group.casefold())
+    return keys
+
+
 def _normalize_spaces(text: str) -> str:
     return re.sub(r'\s+', ' ', text).strip()
 
@@ -300,13 +351,19 @@ def detect_truncated_field(raw_field: str, origin_text: str) -> str | None:
     if not needle:
         return None
     needle_cf = needle.casefold()
+    cleaned_origin = _FORMAT_EXAMPLE_RE.sub(' ', origin_text)
 
-    # 1. Quoted custom field span strictly longer than needle
-    for match in _QUOTED_SPAN.finditer(origin_text):
+    # 1. Quoted custom field span strictly longer than needle, verified in a condition-field position
+    for match in _QUOTED_SPAN.finditer(cleaned_origin):
         span = _normalize_spaces(match.group(1))
         if span.casefold() != needle_cf and re.search(r'(?<![A-Za-z0-9_])' + re.escape(needle) + r'(?![A-Za-z0-9_])', span, re.I):
-            # Ignore if the quote looks like a whole condition clause containing comparison operators
-            if not re.search(r'[=<>≥≤≠]', span):
+            if re.search(r'[=<>≥≤≠]', span):
+                continue
+            before = cleaned_origin[:match.start()]
+            after = cleaned_origin[match.end():]
+            if _NON_FIELD_QUOTE_BEFORE.search(before):
+                continue
+            if _FIELD_COMPARISON_AFTER.match(after) or _FIELD_CUE_BEFORE.search(before):
                 return span
 
     # 2. Trailing parenthetical qualifier directly attached to raw_field: e.g. "Medium (rich)"
@@ -314,7 +371,7 @@ def detect_truncated_field(raw_field: str, origin_text: str) -> str | None:
         r'(?<![A-Za-z0-9_])' + re.escape(needle) + r'\s*[\(（][^\)）\r\n]{1,32}[\)）]',
         re.I,
     )
-    paren_hit = paren_pattern.search(origin_text)
+    paren_hit = paren_pattern.search(cleaned_origin)
     if paren_hit:
         span = _normalize_spaces(paren_hit.group(0))
         if span.casefold() != needle_cf:
@@ -326,7 +383,7 @@ def detect_truncated_field(raw_field: str, origin_text: str) -> str | None:
         r'(?=\s*(?:>=|<=|!=|==?|[<>≥≤]|等于|大于|小于|高于|低于|包含|\b(?:equals?|above|below|greater|less|contains?)\b))',
         re.I,
     )
-    colon_hit = colon_pattern.search(origin_text)
+    colon_hit = colon_pattern.search(cleaned_origin)
     if colon_hit and colon_hit.group(1).strip():
         return _normalize_spaces(colon_hit.group(0))
 
@@ -336,9 +393,13 @@ def detect_truncated_field(raw_field: str, origin_text: str) -> str | None:
             r'\b([A-Za-z][A-Za-z0-9\-]{1,24})\s+' + re.escape(needle) + r'\b',
             re.I,
         )
-        for hit in pre_pattern.finditer(origin_text):
+        for hit in pre_pattern.finditer(cleaned_origin):
             mod = hit.group(1)
-            if mod.casefold() not in _PRE_STOPWORDS:
+            if mod.casefold() in _PRE_STOPWORDS:
+                continue
+            before = cleaned_origin[:hit.start()]
+            after = cleaned_origin[hit.end():]
+            if _FIELD_COMPARISON_AFTER.match(after) or _FIELD_CUE_BEFORE.search(before):
                 return _normalize_spaces(hit.group(0))
     return None
 
@@ -485,6 +546,31 @@ def _requested_fields_for(call: TerminalCall, req_map: dict[str, str]) -> tuple[
     return tuple(req_map.get(cond.field.casefold(), cond.field) for cond in call.conditions)
 
 
+def _switch_association_tool(
+    base: PartExperimentsCall | MeasurementsCall,
+    target: GroundedTarget,
+    rels: list,
+    result_tool: str,
+    result_range: str | None,
+    updated_display: DisplaySpec,
+    confirmation_note: str | None,
+) -> TerminalCall:
+    if result_tool == 'part_experiments':
+        return PartExperimentsCall(
+            target=target,
+            relationshipKinds=list(rels),
+            resultRange=result_range or (base.resultRange if isinstance(base, PartExperimentsCall) else 'batch'),
+            display=updated_display,
+            confirmationNote=confirmation_note,
+        )
+    return MeasurementsCall(
+        target=target,
+        relationshipKinds=list(rels),
+        display=updated_display,
+        confirmationNote=confirmation_note,
+    )
+
+
 def merge_fill_pending_slot(
     action: FillPendingSlotAction,
     active_task: ActiveTask | None,
@@ -503,29 +589,19 @@ def merge_fill_pending_slot(
     base_hosts = tuple(base.hosts) if isinstance(base, ExperimentSearchCall) else ()
 
     # Preserve display strictly unless displayPatch is explicitly supplied.
-    updated_display = apply_display_patch(base.display, action.displayPatch)
+    updated_display = _patch_display(base.display, action.displayPatch)
+    if isinstance(updated_display, MergeError):
+        return updated_display
 
     # Switch between part_experiments and measurements when filling result_kind
     if action.resultTool is not None and isinstance(base, (PartExperimentsCall, MeasurementsCall)):
         target = action.target or base.target
         rels = action.relationshipKinds or base.relationshipKinds
-        if action.resultTool == 'part_experiments':
-            base = PartExperimentsCall(
-                target=target,
-                relationshipKinds=list(rels),
-                resultRange=base.resultRange if isinstance(base, PartExperimentsCall) else 'batch',
-                display=updated_display,
-                confirmationNote=action.confirmationNote,
-            )
-        else:
-            base = MeasurementsCall(
-                target=target,
-                relationshipKinds=list(rels),
-                display=updated_display,
-                confirmationNote=action.confirmationNote,
-            )
+        switched = _switch_association_tool(
+            base, target, rels, action.resultTool, None, updated_display, action.confirmationNote,
+        )
         return MergeSuccess(
-            call=base,
+            call=switched,
             origin_question=combined_question,
             origin_page=active_task.origin_page,
             requested_field_map=tuple(req_map.items()),
@@ -551,6 +627,11 @@ def merge_fill_pending_slot(
         if action.relationshipKinds is not None:
             updates['relationshipKinds'] = list(action.relationshipKinds)
     elif isinstance(base, ExperimentSearchCall):
+        if action.hosts is not None:
+            norm_hosts = normalize_hosts(action.hosts, combined_question)
+            if len(norm_hosts) > MAX_HOSTS:
+                return MergeError({'hosts': f'Hosts cannot exceed {MAX_HOSTS} items.'})
+            updates['hosts'] = norm_hosts
         upserts: list[ConditionPatch] = []
         if action.conditionValue is not None:
             chosen_value = action.conditionValue
@@ -566,10 +647,10 @@ def merge_fill_pending_slot(
                 return MergeError({'conditionField': 'Specify which conditionField this supplied value belongs to.'})
             upserts.append(ConditionPatch(
                 field=field_name,
-                op=action.conditionOp or 'eq',
+                op=action.conditionOp if action.conditionOp is not None else active_task.condition_op,
                 value=chosen_value,
                 unit=action.conditionUnit,
-                scope=action.conditionScope or 'record',
+                scope=action.conditionScope if action.conditionScope is not None else active_task.condition_scope,
             ))
             updates['combination'] = 'and'
         elif action.conditionUnit is not None:
@@ -589,6 +670,39 @@ def merge_fill_pending_slot(
             if not filled_any:
                 return MergeError({'conditionUnit': 'No unitless numeric condition matches the supplied conditionUnit.'})
             updates['conditions'] = patched_conditions
+        elif action.conditionField is not None:
+            canonical, requested, truncated = resolve_condition_field(action.conditionField, combined_question, base_lookup)
+            if truncated is not None:
+                return MergeError({
+                    'field_truncated': (
+                        f'Condition field "{action.conditionField}" was truncated from "{truncated}". '
+                        f'Copy the complete literal field name "{truncated}" verbatim.'
+                    ),
+                })
+            target_indices: list[int] = []
+            if active_task.condition_field:
+                cf_old = active_task.condition_field.casefold()
+                target_indices = [i for i, c in enumerate(base.conditions) if c.field.casefold() == cf_old]
+            if not target_indices:
+                distinct_fields = {c.field.casefold() for c in base.conditions}
+                if len(distinct_fields) == 1 and base.conditions:
+                    target_indices = list(range(len(base.conditions)))
+            if not target_indices:
+                return MergeError({
+                    'conditionField': 'Cannot determine which pending condition field to rename; supply the condition value or removeConditions.',
+                })
+            renamed_conditions = list(base.conditions)
+            for idx in target_indices:
+                prev = renamed_conditions[idx]
+                renamed_conditions[idx] = prev.model_copy(update={
+                    'field': canonical,
+                    'op': action.conditionOp if action.conditionOp is not None else prev.op,
+                    'scope': action.conditionScope if action.conditionScope is not None else prev.scope,
+                })
+            active_keys = {c.field.casefold() for c in renamed_conditions}
+            req_map = {k: v for k, v in req_map.items() if k in active_keys}
+            req_map[canonical.casefold()] = requested
+            updates['conditions'] = renamed_conditions
 
         if upserts or action.removeConditions:
             conditions, req_map, issues = _merge_conditions(
@@ -648,7 +762,9 @@ def merge_revise_active_query(
     base_lookup = _base_field_lookup(chosen_task)
     base_conditions = tuple(base.conditions) if isinstance(base, ExperimentSearchCall) else ()
     base_hosts = tuple(base.hosts) if isinstance(base, ExperimentSearchCall) else ()
-    updated_display = apply_display_patch(base.display, action.displayPatch)
+    updated_display = _patch_display(base.display, action.displayPatch)
+    if isinstance(updated_display, MergeError):
+        return updated_display
 
     # Record lookup switching owning experiment without supplying a new recordId -> ask for new record ID.
     if isinstance(base, RecordMeasurementsCall) and action.target is not None and action.recordId is None:
@@ -666,21 +782,9 @@ def merge_revise_active_query(
     if action.resultTool is not None and isinstance(base, (PartExperimentsCall, MeasurementsCall)):
         target = action.target or base.target
         rels = action.relationshipKinds or base.relationshipKinds
-        if action.resultTool == 'part_experiments':
-            merged: TerminalCall = PartExperimentsCall(
-                target=target,
-                relationshipKinds=list(rels),
-                resultRange=action.resultRange or (base.resultRange if isinstance(base, PartExperimentsCall) else 'batch'),
-                display=updated_display,
-                confirmationNote=action.confirmationNote,
-            )
-        else:
-            merged = MeasurementsCall(
-                target=target,
-                relationshipKinds=list(rels),
-                display=updated_display,
-                confirmationNote=action.confirmationNote,
-            )
+        merged = _switch_association_tool(
+            base, target, rels, action.resultTool, action.resultRange, updated_display, action.confirmationNote,
+        )
         return MergeSuccess(
             call=merged,
             origin_question=origin_question,
@@ -729,13 +833,12 @@ def merge_revise_active_query(
         if action.setHosts is not None:
             hosts = normalize_hosts(action.setHosts, message)
         if action.replaceHost is not None:
-            old_cf = action.replaceHost.old.strip().casefold()
-            old_alias = SPECIES_HOST_ALIASES.get(action.replaceHost.old.strip(), '').casefold()
+            old_keys = _host_match_keys(action.replaceHost.old)
             new_norm = normalize_hosts([action.replaceHost.new], message)[0]
             replaced = False
             next_hosts: list[Host] = []
             for h in hosts:
-                if h.value.casefold() in (old_cf, old_alias):
+                if h.value.casefold() in old_keys:
                     next_hosts.append(new_norm)
                     replaced = True
                 else:
@@ -744,11 +847,14 @@ def merge_revise_active_query(
                 next_hosts.append(new_norm)
             hosts = next_hosts
         if action.removeHosts:
-            drop_hosts = {item.strip().casefold() for item in action.removeHosts}
-            drop_hosts |= {SPECIES_HOST_ALIASES[item.strip()].casefold() for item in action.removeHosts if item.strip() in SPECIES_HOST_ALIASES}
+            drop_hosts: set[str] = set()
+            for item in action.removeHosts:
+                drop_hosts |= _host_match_keys(item)
             hosts = [h for h in hosts if h.value.casefold() not in drop_hosts]
         if action.addHosts:
             hosts = normalize_hosts([*hosts, *action.addHosts], message)
+        if len(hosts) > MAX_HOSTS:
+            return MergeError({'hosts': f'Hosts cannot exceed {MAX_HOSTS} items.'})
         updates['hosts'] = hosts
 
         if action.upsertConditions or action.removeConditions:
@@ -809,7 +915,9 @@ def merge_select_candidate(
     if base is None:
         return MergeError({'candidateId': 'Pending choice has no saved base call to resume.'})
     call = base.model_copy(deep=True)
-    updated_display = apply_display_patch(call.display, action.displayPatch)
+    updated_display = _patch_display(call.display, action.displayPatch)
+    if isinstance(updated_display, MergeError):
+        return updated_display
 
     if verified_obj['type'] == 'sample':
         bound_target = GroundedTarget(mode='reference', type='sample', source='session', referenceBasis='explicit_previous')

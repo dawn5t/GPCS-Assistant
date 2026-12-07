@@ -83,6 +83,48 @@ def _action_fingerprint(envelope: AgentEnvelope) -> str:
     return envelope.model_dump_json(exclude_none=True)
 
 
+def _evaluate_merged(
+    merged: TaskMerger.MergeOutcome,
+    message: str,
+    page: SessionObject | None,
+    session: QueryState,
+    *,
+    step: int,
+    prior_soft_codes: frozenset[str],
+) -> tuple[TerminalCall | None, GuardOutcome]:
+    """Translate a TaskMerger outcome into a GuardOutcome via ActionGuard.check_terminal."""
+    if isinstance(merged, TaskMerger.MergeError):
+        return None, FeedbackRetry(merged.issues)
+    if isinstance(merged, TaskMerger.MergeClarify):
+        return None, ClarifyAction(
+            merged.missing_slot,
+            merged.reason_code,
+            merged.origin_question,
+            missing_target=merged.missing_target,
+            draft_call=merged.draft_call,
+            requested_field_map=merged.requested_field_map,
+        )
+    outcome = ActionGuard.check_terminal(
+        merged.call,
+        message,
+        page,
+        session,
+        origin_question=merged.origin_question,
+        origin_page=merged.origin_page,
+        requested_field_map=merged.requested_field_map,
+        bound_target=merged.bound_target,
+        inherited_target=merged.inherited_target,
+        inherited_record_id=merged.inherited_record_id,
+        from_selection=merged.from_selection,
+        from_incremental=True,
+        base_conditions=merged.base_conditions,
+        base_hosts=merged.base_hosts,
+        step=step,
+        prior_soft_codes=prior_soft_codes,
+    )
+    return merged.call, outcome
+
+
 async def run_turn(
     gpcs: GPCS,
     model: Model,
@@ -174,99 +216,25 @@ async def run_turn(
             else:
                 verified_obj = await _verify_selected_candidate(gpcs, session.pending, action.candidateId, verify_access)
                 merged = TaskMerger.merge_select_candidate(action, session.pending, verified_obj, session.active_task, message)
-                if isinstance(merged, TaskMerger.MergeError):
-                    outcome = FeedbackRetry(merged.issues)
-                elif isinstance(merged, TaskMerger.MergeClarify):
-                    outcome = ClarifyAction(
-                        merged.missing_slot,
-                        merged.reason_code,
-                        merged.origin_question,
-                        missing_target=merged.missing_target,
-                        draft_call=merged.draft_call,
-                        requested_field_map=merged.requested_field_map,
-                    )
-                else:
-                    last_call = merged.call
-                    outcome = ActionGuard.check_terminal(
-                        merged.call,
-                        message,
-                        page,
-                        session,
-                        origin_question=merged.origin_question,
-                        origin_page=merged.origin_page,
-                        requested_field_map=merged.requested_field_map,
-                        bound_target=merged.bound_target,
-                        inherited_target=True,
-                        inherited_record_id=merged.inherited_record_id,
-                        from_selection=True,
-                        from_incremental=True,
-                        step=step,
-                        prior_soft_codes=prior_soft_codes,
-                    )
+                merged_call, outcome = _evaluate_merged(
+                    merged, message, page, session, step=step, prior_soft_codes=prior_soft_codes,
+                )
+                if merged_call is not None:
+                    last_call = merged_call
         elif isinstance(action, FillPendingSlotAction):
             merged = TaskMerger.merge_fill_pending_slot(action, session.active_task, message)
-            if isinstance(merged, TaskMerger.MergeError):
-                outcome = FeedbackRetry(merged.issues)
-            elif isinstance(merged, TaskMerger.MergeClarify):
-                outcome = ClarifyAction(
-                    merged.missing_slot,
-                    merged.reason_code,
-                    merged.origin_question,
-                    missing_target=merged.missing_target,
-                    draft_call=merged.draft_call,
-                    requested_field_map=merged.requested_field_map,
-                )
-            else:
-                last_call = merged.call
-                outcome = ActionGuard.check_terminal(
-                    merged.call,
-                    message,
-                    page,
-                    session,
-                    origin_question=merged.origin_question,
-                    origin_page=merged.origin_page,
-                    requested_field_map=merged.requested_field_map,
-                    bound_target=merged.bound_target,
-                    inherited_target=merged.inherited_target,
-                    inherited_record_id=merged.inherited_record_id,
-                    from_incremental=True,
-                    base_conditions=merged.base_conditions,
-                    base_hosts=merged.base_hosts,
-                    step=step,
-                    prior_soft_codes=prior_soft_codes,
-                )
+            merged_call, outcome = _evaluate_merged(
+                merged, message, page, session, step=step, prior_soft_codes=prior_soft_codes,
+            )
+            if merged_call is not None:
+                last_call = merged_call
         elif isinstance(action, ReviseActiveQueryAction):
             merged = TaskMerger.merge_revise_active_query(action, session.active_task, session.last_executed_task, message)
-            if isinstance(merged, TaskMerger.MergeError):
-                outcome = FeedbackRetry(merged.issues)
-            elif isinstance(merged, TaskMerger.MergeClarify):
-                outcome = ClarifyAction(
-                    merged.missing_slot,
-                    merged.reason_code,
-                    merged.origin_question,
-                    missing_target=merged.missing_target,
-                    draft_call=merged.draft_call,
-                    requested_field_map=merged.requested_field_map,
-                )
-            else:
-                last_call = merged.call
-                outcome = ActionGuard.check_terminal(
-                    merged.call,
-                    message,
-                    page,
-                    session,
-                    origin_question=merged.origin_question,
-                    origin_page=merged.origin_page,
-                    requested_field_map=merged.requested_field_map,
-                    bound_target=merged.bound_target,
-                    inherited_target=merged.inherited_target,
-                    inherited_record_id=merged.inherited_record_id,
-                    from_incremental=True,
-                    base_conditions=merged.base_conditions,
-                    base_hosts=merged.base_hosts,
-                    step=step,
-                    prior_soft_codes=prior_soft_codes,
-                )
+            merged_call, outcome = _evaluate_merged(
+                merged, message, page, session, step=step, prior_soft_codes=prior_soft_codes,
+            )
+            if merged_call is not None:
+                last_call = merged_call
         else:
             last_call = action
             outcome = ActionGuard.check_terminal(

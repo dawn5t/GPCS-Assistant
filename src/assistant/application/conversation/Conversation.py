@@ -6,10 +6,19 @@ from collections.abc import Awaitable, Callable
 from typing import Literal
 from assistant.contracts.Contracts import Answer, Notice, Query
 from assistant.infrastructure.History import History
-from assistant.application.query.AgentProtocol import TerminalCall
+from assistant.application.query.AgentProtocol import ConditionOp, ConditionScope, TerminalCall
 from assistant.application.query.QueryPlan import DataIntent
 from assistant.Settings import Settings
-from assistant.application.query.QueryPlan import MissingSlot, PlannedQuery, PlanUnverified, QueryPlan, SessionObject, Target, TargetKind, UnverifiedDraft
+from assistant.application.query.QueryPlan import (
+    MissingSlot,
+    PlannedQuery,
+    PlanUnverified,
+    QueryPlan,
+    SessionObject,
+    Target,
+    TargetKind,
+    UnverifiedDraft,
+)
 from assistant.application.query.Associations import AssociationState
 from assistant.application.query.AssociationSummary import SummaryState
 from assistant.application.query.Pagination import SearchPageState
@@ -78,6 +87,8 @@ class ActiveTask:
     missing_target: TargetKind | None = None
     condition_field: str | None = None
     condition_options: tuple[str, ...] = ()
+    condition_op: ConditionOp | None = None
+    condition_scope: ConditionScope | None = None
     origin_page: SessionObject | None = None
     origin_question: str = ''
     requested_field_map: tuple[tuple[str, str], ...] = ()
