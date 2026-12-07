@@ -203,7 +203,7 @@ _PRE_STOPWORDS = frozenset({
     'indicators', 'slot', 'slots', 'channel', 'channels',
     'find', 'finding', 'found', 'list', 'listing', 'listed', 'show', 'showing', 'shown', 'search', 'searching',
     'query', 'querying', 'get', 'getting', 'return', 'returning', 'give', 'giving', 'given', 'take', 'taking',
-    'set', 'setting', 'change', 'changing', 'update', 'updating', 'remove', 'removing', 'drop', 'dropping',
+    'set', 'change', 'changing', 'update', 'updating', 'remove', 'removing', 'drop', 'dropping',
     'add', 'adding', 'keep', 'keeping', 'check', 'checking', 'checked', 'match', 'matching', 'matched',
     'use', 'using', 'used', 'having', 'require', 'requiring', 'required', 'include', 'including', 'included',
     'exclude', 'excluding', 'excluded', 'select', 'selecting', 'selected', 'measure', 'measuring', 'measured',
@@ -211,7 +211,8 @@ _PRE_STOPWORDS = frozenset({
     'global', 'overall', 'experiment-level', 'record-level', 'measurement', 'measurements', 'under', 'over',
     'above', 'below', 'between', 'within', 'during', 'after', 'before', 'since', 'until', 'exact', 'literal',
     'actual', 'true', 'full', 'complete', 'valid', 'correct', 'right', 'wrong', 'new', 'old', 'first', 'second',
-    'third', 'last', 'next', 'previous', 'current',
+    'third', 'last', 'next', 'previous', 'current', 'target', 'assay', 'total', 'normal', 'typical', 'nominal',
+    'observed', 'expected',
 })
 _OP_GROUP = {'gt': 'lower', 'gte': 'lower', 'lt': 'upper', 'lte': 'upper', 'eq': 'exact', 'contains': 'exact'}
 

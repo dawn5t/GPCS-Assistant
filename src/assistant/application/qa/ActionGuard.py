@@ -130,19 +130,23 @@ _FORMAT_EXAMPLE = re.compile(
 )
 _ZH_CONTEXT_TERM = r'(?:(?:遗传|生物)?背景|上下文|上级项|所属对象|间接)'
 _EN_CONTEXT_TERM = (
-    r'(?:(?:genetic|biological|higher[-\s]+level|owning)\s+)?'
+    r'(?:(?:(?:genetic|biological|higher[-\s]+level|owning)\s+)?'
     r'(?:contexts?|backgrounds?|indirect\w*)|'
-    r'(?:higher[-\s]+level|owning)\s+objects?'
+    r'(?:higher[-\s]+level|owning)\s+objects?)'
 )
 
 _COLUMN_CONTEXT = re.compile(
     r'(?:表头|列名|列标题)\s*(?:写(?:成|为)?|设(?:成|为)?|用|叫|为|是|[:：])?\s*[^，,。；;！？!?\r\n]{1,40}|'
     r'\b(?:column|header|heading)\s+(?:named|called|labeled|labelled|titled)\s+[^,.;!?\r\n]{1,40}|'
     r'(?:不要|去掉|省略|排除)\s*(?:显示|列出)?\s*(?:直接|背景|上下文|上级项|所属对象|关联)[^，,。；;！？!?\r\n]{0,12}(?:列|表头|字段)|'
+    r'(?:直接|背景|上下文|上级项|所属对象|关联)(?:方式|类型|关系|关联)?(?:列|表头)|'
     r"\b(?:omit(?:ting)?|exclud(?:e|es|ing)|hid(?:e|ing)|remov(?:e|es|ing)|drop(?:ping)?|"
     r"(?:do\s+not|don['’]t)\s+(?:show|include|display))\s+(?:the\s+)?"
     r'(?:(?:genetic|biological|higher[-\s]+level|owning)\s+)?'
-    r'(?:backgrounds?|contexts?|objects?|direct|relationship)[^,.;!?\r\n]{0,24}\b(?:column|header|heading|field)s?\b',
+    r'(?:backgrounds?|contexts?|objects?|direct|relationship)[^,.;!?\r\n]{0,24}\b(?:column|header|heading|field)s?\b|'
+    r'\b(?:(?:genetic|biological|higher[-\s]+level|owning)\s+)?'
+    r'(?:backgrounds?|contexts?|objects?|direct|relationship)(?:\s+(?:type|kind|link|association|relation))?\s+'
+    r'(?:column|header|heading)s?\b',
     re.I,
 )
 _ENTITY_WORDS_ZH = r'(?:实验|元件|方法|背景|校准|样品|项目)'
@@ -252,8 +256,8 @@ _DISPLAY_VERBS = re.compile(
 )
 _DOUBLE_NEGATION = re.compile(
     r'(?:不要|别|不用|无需|不能|不可|勿)\s*(?:把|将)[^，,。；;！？!?\r\n]{1,18}(?:排除(?:掉)?|剔除(?:掉)?|忽略|省略|去掉|漏掉)|'
-    r'(?:不要|别|不用|无需|不能|不可|勿)\s*(?:把|将)?\s*(?:排除|剔除|忽略|省略|去掉|漏掉|只|仅)[^，,。；;！？!?\r\n]{0,24}|'
-    r'(?:并非|不是)\s*(?:只|仅)[^，,。；;！？!?\r\n]{0,20}|'
+    r'(?:不要|别|不用|无需|不能|不可|勿|不)\s*(?:把|将)?\s*(?:排除|剔除|忽略|省略|去掉|漏掉)[^，,。；;！？!?\r\n]{0,24}|'
+    r'(?:不要|别|不用|无需|不能|不可|勿|并非|不是)\s*(?:只|仅)[^，,。；;！？!?\r\n]{0,20}|'
     r"\b(?:do\s+not|don['’]t|never|avoid)\s+(?:exclud(?:e|ing)|omit(?:ting)?|drop(?:ping)?|skip(?:ping)?|ignor(?:e|ing)|limit(?:ing)?\s+to)"
     r'[^,.;!?\r\n]{0,48}|'
     r'\bnot\s+(?:only|just)\b[^,.;!?\r\n]{0,36}',
@@ -264,32 +268,33 @@ _UNION_SCOPE = re.compile(
     r'(?:不仅|不止|(?:不要|并非|不是)\s*(?:只|仅))[^。；;！？!?\r\n]{0,24}(?:也|还|都)|'
     r'\bnot\s+(?:only|just)\b[^.!?\r\n]{0,36}\b(?:also|too|as\s+well|but)\b|'
     r'\bboth\s+(?:(?:relationship|association)\s+)?(?:kinds?|types?|scopes?)\b|'
-    r'\binclud(?:e|es|ing)\s+both\b|'
-    r'\bboth\b[^,.!?;]{0,20}\bdirect\w*\b[^,.!?;]{0,30}\band\b|'
-    r'\bboth\b[^,.!?;]{0,36}\band\b[^,.!?;]{0,20}\bdirect\w*\b|'
-    r'\bwhether\b[^,.!?;]{0,20}\bdirect\w*\b[^,.!?;]{0,30}\bor\b|'
-    r'\b(?:direct\w*)\b[^,.!?;]{0,36}\b(?:and|or|plus|as\s+well\s+as)\b[^,.!?;]{0,36}(?:' + _EN_CONTEXT_TERM + r')\b|'
-    r'\b(?:' + _EN_CONTEXT_TERM + r')\b[^,.!?;]{0,36}\b(?:and|or|plus|as\s+well\s+as)\b[^,.!?;]{0,36}direct\w*\b|'
+    r'\b(?<!not\s)includ(?:e|es|ing)\s+both(?:\s+(?:(?:relationship|association)\s+)?'
+    r'(?:kinds?|types?|scopes?|associations?|relationships?|links?|direct\w*|' + _EN_CONTEXT_TERM + r'|of\s+them)\b|(?=\s*(?:[,.;!?)]|$)))|'
+    r'\b(?:direct\w*)\b[^,.!?;]{0,36}\b(?:and|or|plus|as\s+well\s+as)\b[^,.!?;]{0,36}' + _EN_CONTEXT_TERM + r'\b|'
+    r'\b' + _EN_CONTEXT_TERM + r'\b[^,.!?;]{0,36}\b(?:and|or|plus|as\s+well\s+as)\b[^,.!?;]{0,36}direct\w*\b|'
     r'直接[^，,。；;！？!?\r\n]{0,20}(?:和|与|及|还是|以及|或者?|跟|、)[^，,。；;！？!?\r\n]{0,20}' + _ZH_CONTEXT_TERM + r'|'
     + _ZH_CONTEXT_TERM + r'[^，,。；;！？!?\r\n]{0,20}(?:和|与|及|还是|以及|或者?|跟|、)[^，,。；;！？!?\r\n]{0,20}直接|'
-    r'直接[^，,。；;！？!?\r\n]{0,20}(?:和|与|及|以及|或者?|跟|、)[^，,。；;！？!?\r\n]{1,24}(?:都算|都包括|都包含|都要|均算|均包括|均包含|一并)|'
-    r'(?:包括|包含|含)\s*直接[^，,。；;！？!?\r\n]{0,12}在内',
+    r'直接(?:关联|关系|记录|测量)[^，,。；;！？!?\r\n]{0,6}(?:和|与|及|以及|或者?|跟|、)[^，,。；;！？!?\r\n]{1,18}(?:关联|关系)[^，,。；;！？!?\r\n]{0,8}'
+    r'(?:都算|都包括|都包含|都要|均算|均包括|均包含|一并)|'
+    r'(?<!不)(?:包括|包含|含)\s*直接[^，,。；;！？!?\r\n]{0,12}在内',
     re.I,
 )
 _EXCL_CONTEXT = re.compile(
     r'(?:排除|剔除|不要|不包括|不包含|不含|去掉|除去|不计入|不算)\s*(?:仅|只)?\s*(?:经(?:由|过)?|通过)?\s*' + _ZH_CONTEXT_TERM + r'|'
     r'(?:(?:把|将)\s*)?(?:(?:经(?:由|过)?|通过)?\s*' + _ZH_CONTEXT_TERM + r'(?:关联|关系|记录|测量)?(?:的)?(?:实验|记录|测量)?)\s*'
     r'(?:排除(?:掉)?|剔除(?:掉)?|去掉|删掉|移除|不要|不算|不计入)|'
-    r'\b(?:exclude|excluding|omit|omitting|without|no|drop|dropping)\s+(?:(?:the|any|all|those|experiments?|records?|measurements?|rows?|ones?)\s+){0,3}'
+    r'(?:\b(?:exclude|excluding|omit|omitting|without|no|drop|dropping)\b|(?:\band|\bbut|,)\s+not\b(?!\s+(?:only|just)\b))'
+    r'\s+(?:(?:the|any|all|those|experiments?|records?|measurements?|rows?|ones?)\s+){0,3}'
     r'(?:(?:associated|linked|related|made|recorded)\s+)?(?:(?:only|solely)\s+)?(?:(?:via|through)\s+)?(?:(?:a|an|the|its|their)\s+)?'
-    r'(?:' + _EN_CONTEXT_TERM + r')\b',
+    + _EN_CONTEXT_TERM + r'\b',
     re.I,
 )
 _EXCL_DIRECT = re.compile(
     r'(?:排除|剔除|不要|不包括|不包含|不含|去掉|除去|不计入|不算|非)\s*(?:仅|只)?\s*(?:直接|直接关联|直接测量)|'
     r'(?:(?:把|将)\s*)?(?:直接(?:关联|记录|测量|引用|挂(?:载|在))?(?:的)?(?:实验|记录|测量)?|直连(?:的)?(?:实验|记录)?)\s*'
     r'(?:排除(?:掉)?|剔除(?:掉)?|去掉|删掉|移除|不要|不算|不计入)|'
-    r'\b(?:exclude|excluding|omit|omitting|without|no|non-)\s*(?:(?:the|any|all|those|experiments?|records?|measurements?|rows?|ones?)\s+){0,3}'
+    r'(?:\b(?:exclude|excluding|omit|omitting|without|no|non-)|(?:\band|\bbut|,)\s+not\b(?!\s+(?:only|just)\b))'
+    r'\s*(?:(?:the|any|all|those|experiments?|records?|measurements?|rows?|ones?)\s+){0,3}'
     r'(?:(?:associated|linked|related|made|recorded)\s+)?(?:(?:only|solely)\s+)?direct(?:ly)?\b',
     re.I,
 )
@@ -300,8 +305,8 @@ _ONLY_DIRECT = re.compile(
 )
 _ONLY_CONTEXT = re.compile(
     r'(?<!不)(?:仅|只)(?:要|看|查|列出?|保留|含|算|限(?:于|定为))?\s*(?:经(?:由|过)?|通过)?\s*' + _ZH_CONTEXT_TERM + r'|'
-    r'\b(?<!not\s)(?:only|solely)\s+(?:the\s+)?(?:(?:via|through)\s+(?:(?:a|an|the|its|their)\s+)?)?(?:' + _EN_CONTEXT_TERM + r')\b|'
-    r'\b(?:' + _EN_CONTEXT_TERM + r')[-\s]+only\b',
+    r'\b(?<!not\s)(?:only|solely)\s+(?:the\s+)?(?:(?:via|through)\s+(?:(?:a|an|the|its|their)\s+)?)?' + _EN_CONTEXT_TERM + r'\b|'
+    r'\b' + _EN_CONTEXT_TERM + r'[-\s]+only\b',
     re.I,
 )
 _POS_DIRECT = re.compile(
@@ -313,9 +318,8 @@ _POS_DIRECT = re.compile(
 _POS_CONTEXT = re.compile(
     r'(?:经(?:由|过)?|通过)\s*' + _ZH_CONTEXT_TERM + r'|'
     + _ZH_CONTEXT_TERM + r'(?:关联|关系|记录|测量)|'
-    r'\b(?:via|through)\s+(?:(?:a|an|the|its|their)\s+)?(?:' + _EN_CONTEXT_TERM + r')\b|'
-    r'\b(?:' + _EN_CONTEXT_TERM + r')[-\s]+(?:associated|linked|related|records?|measurements?|associations?)\b|'
-    r'\bindirectly\s+(?:associated|linked|related)\b',
+    r'\b(?:via|through)\s+(?:(?:a|an|the|its|their)\s+)?' + _EN_CONTEXT_TERM + r'\b|'
+    r'\b' + _EN_CONTEXT_TERM + r'[-\s]+(?:associated|linked|related|records?|measurements?|associations?)\b',
     re.I,
 )
 _ASSOC_ALL_EXPERIMENT_ROWS = re.compile(
@@ -455,6 +459,18 @@ def is_readonly_or_external(message: str) -> bool:
     return bool(_READONLY_OR_EXTERNAL.search(masked))
 
 
+def _is_union_scope_override(message: str) -> bool:
+    """Return True only when the message unambiguously asks for both association scopes without unilateral restriction."""
+    after_display = _DISPLAY_VERBS.sub(' ', clean_semantic_text(message))
+    cleaned = _DOUBLE_NEGATION.sub(' ', after_display)
+    if _EXCL_CONTEXT.search(cleaned) or _EXCL_DIRECT.search(cleaned):
+        return False
+    after_excl = _EXCL_CONTEXT.sub(' ', _EXCL_DIRECT.sub(' ', cleaned))
+    if _ONLY_DIRECT.search(after_excl) or _ONLY_CONTEXT.search(after_excl):
+        return False
+    return bool(_UNION_SCOPE.search(after_display))
+
+
 def _expected_association_scope(message: str) -> set[str] | Literal['conflict'] | None:
     after_display = _DISPLAY_VERBS.sub(' ', clean_semantic_text(message))
     cleaned = _DOUBLE_NEGATION.sub(' ', after_display)
@@ -470,8 +486,6 @@ def _expected_association_scope(message: str) -> set[str] | Literal['conflict'] 
         return 'conflict'
     if re.search(r'(?:排除|剔除|不要|\b(?:exclude|excluding|omit|without)\b)[^，,。；;.!?\r\n]{0,16}(?:两类|\bboth\b)', cleaned, re.I):
         return 'conflict'
-    if _UNION_SCOPE.search(after_display):
-        return None
     if excl_ctx:
         return {'direct-records'}
     if excl_dir:
@@ -480,6 +494,8 @@ def _expected_association_scope(message: str) -> set[str] | Literal['conflict'] 
         return {'direct-records'}
     if only_ctx:
         return {'context-records'}
+    if _UNION_SCOPE.search(after_display):
+        return None
     pos_dir = bool(_POS_DIRECT.search(after_excl))
     pos_ctx = bool(_POS_CONTEXT.search(after_excl))
     if pos_dir and not pos_ctx:
@@ -998,7 +1014,7 @@ def _check_layer3_asymmetric(
     if (not from_incremental and not from_selection
             and session.active_task is not None and session.active_task.status == 'awaiting_slot'
             and session.active_task.origin_question
-            and not _UNION_SCOPE.search(clean_semantic_text(message))):
+            and not _is_union_scope_override(message)):
         origin_l3 = session.active_task.origin_question
         l3_text = origin_l3 + '\n' + message
 

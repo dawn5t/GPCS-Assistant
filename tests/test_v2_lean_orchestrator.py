@@ -1002,6 +1002,9 @@ def test_b01_custom_english_field_preceding_descriptors_pass_one_shot_while_stan
     assert TaskMerger.detect_truncated_field('Zscore', 'Find experiments where biological indicator Zscore >= 2') is None
     assert TaskMerger.detect_truncated_field('Temperature', 'Find experiments where attribute Temperature >= 30 C') is None
     assert TaskMerger.detect_truncated_field('Medium', 'Find experiments where environment parameter Medium = M9') is None
+    assert TaskMerger.detect_truncated_field('Medium', 'Find experiments where assay medium = LB') is None
+    assert TaskMerger.detect_truncated_field('Temperature', 'Find experiments where target temperature >= 30 C') is None
+    assert TaskMerger.detect_truncated_field('Time', 'Find experiments where total time >= 2 h') is None
 
     # 2. Genuine truncations of known short standard fields & quoted multi-word fields remain caught,
     #    with non-coercive retry feedback asking the model to verify the exact literal field name.
@@ -1058,32 +1061,84 @@ def test_b02_neutral_hierarchy_terms_association_scope_and_duplicate_part_candid
         '查元件 48 的关联实验，直接关联或经上级项关联都算',
         '查元件 48 的关联实验，直接关联和通过所属对象关联都包含',
         '查元件 48 包括直接关联在内的全部关联实验',
+        '查元件 48 的关联实验，不排除经上级项关联',
         '不仅直接关联，经上级项关联也算',
         'List all experiments linked to part 48 (both direct and via higher-level contexts)',
         'List experiments for part 48 (both via higher-level contexts and directly)',
         'List experiments for part 48, including both direct and owning objects',
+        'List experiments for part 48, include both.',
         'List experiments for part 48, omit the higher-level context column',
+        'List experiments for part 48 showing experiment ID, higher-level context column, and source',
         '查元件 48 的关联实验，去掉上级项关联列',
+        '查元件 48 的关联实验，输出实验编号、上级项关系列和来源',
+        '查元件 48 的关联实验，输出实验编号、所属对象关联列和来源',
     ):
         assert _expected_association_scope(union_msg) is None, f'Expected None for {union_msg!r}'
 
-    # 2. Unilateral neutral hierarchy restriction -> context-records
+    # 2. Unilateral neutral hierarchy restriction -> context-records (including negated direct-inclusive & exclude-direct)
     for ctx_msg in (
         '查元件 48 通过所属对象关联的实验',
         '查元件 48 仅经由上级项关联的实验',
         'List experiments linked only via higher-level contexts',
+        '查元件 48 的关联实验，不含直接关联在内',
+        '查元件 48 的关联实验，不包含直接关联在内',
+        '查元件 48 的关联实验，不包括直接关联在内',
+        '查元件 48 经上级项关联和排除直接关联的实验',
+        '查元件 48 经背景关联和不含直接关联的实验',
+        'For part 48, list experiments associated via genetic background and exclude direct ones',
+        'For part 48, list experiments via higher-level objects and omit direct records',
     ):
         assert _expected_association_scope(ctx_msg) == {'context-records'}, f'Expected context-records for {ctx_msg!r}'
 
-    # 3. Exclusions using neutral hierarchy terms -> direct-records; double exclusion -> conflict
+    # 3. Exclusions & unilateral direct restrictions (even with display "both"/"都要" or "and exclude context") -> direct-records
     for dir_msg in (
         '查元件 48 的关联实验，不含经由上级项关联的',
         '查元件 48 的关联实验，把通过所属对象关联的排除掉',
+        '查元件 48 直接关联和排除经上级项关联的实验',
+        '查元件 48 直接关联和不要经背景关联的实验',
+        '查元件 48 的关联实验，只看直接关联的实验和记录都要显示',
+        '仅查元件 48 直接关联的实验编号和名称都要',
         'List experiments for part 48, excluding owning contexts',
         'List experiments for part 48, without higher-level objects',
+        'List experiments for part 48, excluding context records, including both ID and name',
+        'List experiments for part 48, exclude context records, show both direct links and method IDs',
+        'List direct-only experiments for part 48 including both ID and name',
+        'List directly associated experiments for part 48 including both ID and name',
+        'List both direct-only experiments and their methods for part 48',
+        'Find experiments directly associated with part 48 and exclude context-associated ones',
+        'Show part 48 experiments that are direct-only and omit higher-level contexts',
+        'For part 48, show direct records and drop indirect ones',
+        'List only direct experiments and not context-associated ones for part 48',
+        'List directly associated experiments and not context-associated ones for part 48',
+        'Show part 48 experiments linked directly and without genetic background',
     ):
         assert _expected_association_scope(dir_msg) == {'direct-records'}, f'Expected direct-records for {dir_msg!r}'
     assert _expected_association_scope('查元件 48 关联实验，排除直接关联也排除经上级项关联') == 'conflict'
+
+    # 3b. Cross-turn awaiting_slot scope preservation: display "including both ID and name" must NOT drop origin unilateral scope
+    from assistant.application.conversation.Conversation import ActiveTask, QueryState
+    from assistant.application.qa import ActionGuard
+    from assistant.application.query.AgentProtocol import GroundedTarget, PartExperimentsCall
+
+    awaiting_state = QueryState(
+        active_task=ActiveTask(
+            status='awaiting_slot',
+            base_call=None,
+            missing_slots=('result_kind',),
+            origin_question='For part 48, only direct-associated items please',
+        ),
+    )
+    full_call = PartExperimentsCall(
+        target=GroundedTarget(mode='id', type='part', source='user_text', id='48'),
+        relationshipKinds=['direct-records', 'context-records'],
+    )
+    outcome = ActionGuard.check_terminal(
+        full_call,
+        'List experiments for part 48 including both ID and name',
+        None,
+        awaiting_state,
+    )
+    assert isinstance(outcome, ActionGuard.FeedbackRetry) and 'scope_contradiction' in outcome.issues
 
     # 4. End-to-end 1-shot full-scope query AND duplicate-name candidate resolution without scope_contradiction
     def gpcs_dup(req: httpx.Request) -> httpx.Response:
