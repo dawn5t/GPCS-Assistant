@@ -290,3 +290,17 @@ def test_conversations_v2_failure_preserves_awaiting_task_and_isolates_legacy(tm
         assert td.status == 'sources_only'
 
     asyncio.run(run())
+
+
+def test_dynamic_context_chars_setting_and_single_source_protocol_limits():
+    from assistant.application.qa import TaskMerger
+    from assistant.application.query import AgentProtocol
+
+    assert _settings().dynamic_context_chars == 4096
+    assert _settings(dynamic_context_chars=2048).dynamic_context_chars == 2048
+    with pytest.raises(ValidationError):
+        _settings(dynamic_context_chars=128)
+    with pytest.raises(ValidationError):
+        _settings(dynamic_context_chars=100000)
+    assert AgentProtocol.MAX_DISPLAY_COLUMNS == TaskMerger.MAX_DISPLAY_COLUMNS == 20
+    assert AgentProtocol.MAX_HOSTS == TaskMerger.MAX_HOSTS == 20

@@ -841,7 +841,8 @@ def _check_layer2_grounding(
             elif target.mode == 'reference' and effective_page is not None:
                 # Prevent hijacking an explicitly named different entity+ID onto the open pageObject.
                 if (target.source == 'page' or target.referenceBasis == 'explicit_page'
-                        or (target.referenceBasis == 'demonstrative' and session.current is None)):
+                        or (target.referenceBasis == 'demonstrative'
+                            and (session.current is None or session.current['type'] != target.type))):
                     explicit_refs = _explicit_typed_ids(current_non_excluded)
                     page_key = (effective_page['type'], effective_page['id'])
                     other_refs = {ref for ref in explicit_refs if ref != page_key}

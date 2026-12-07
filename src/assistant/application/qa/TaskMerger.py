@@ -5,8 +5,10 @@ Zero dependency on legacy regex modules; all unchanged server-held task fields
 and display projections are inherited by default.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 import re
+from typing import Literal
 
 from assistant.application.conversation.Conversation import ActiveTask, PendingChoice
 from assistant.application.query.AgentProtocol import (
@@ -20,11 +22,14 @@ from assistant.application.query.AgentProtocol import (
     ExperimentSearchCall,
     FillPendingSlotAction,
     GroundedTarget,
+    MAX_DISPLAY_COLUMNS,
+    MAX_HOSTS,
     MeasurementsCall,
     MethodSearchCall,
     ObjectDetailsCall,
     PartExperimentsCall,
     RecordMeasurementsCall,
+    RelationshipKind,
     ReviseActiveQueryAction,
     SelectCandidateAction,
     TerminalCall,
@@ -151,9 +156,6 @@ _LITERAL_FIELD_LOCK = re.compile(
     r'\s*(?:(?:就是|是|叫|为|\bis\b|[:：])\s*)?$',
     re.I,
 )
-MAX_DISPLAY_COLUMNS = 20
-MAX_HOSTS = 20
-
 _SPECIES_HOST_CF: dict[str, str] = {k.casefold(): v.casefold() for k, v in SPECIES_HOST_ALIASES.items()}
 _FORMAT_EXAMPLE_RE = re.compile(
     r'[（(]\s*(?:例如|比如|如|示例|举例|格式如|\be\.g\.|\bfor\s+example)[^）)\r\n]{0,80}[）)]',
@@ -279,13 +281,6 @@ def _patch_display(base: DisplaySpec, patch: DisplayPatch | None) -> DisplaySpec
         includeSources=patch.includeSources if patch.includeSources is not None else base_norm.includeSources,
         sourcePlacement=patch.sourcePlacement if patch.sourcePlacement is not None else base_norm.sourcePlacement,
     )
-
-
-def apply_display_patch(base: DisplaySpec, patch: DisplayPatch | None) -> DisplaySpec:
-    result = _patch_display(base, patch)
-    if isinstance(result, MergeError):
-        raise ValueError(result.issues['displayPatch'])
-    return result
 
 
 def normalize_unit(unit: str | None) -> str | None:
@@ -549,9 +544,9 @@ def _requested_fields_for(call: TerminalCall, req_map: dict[str, str]) -> tuple[
 def _switch_association_tool(
     base: PartExperimentsCall | MeasurementsCall,
     target: GroundedTarget,
-    rels: list,
-    result_tool: str,
-    result_range: str | None,
+    rels: Sequence[RelationshipKind],
+    result_tool: Literal['part_experiments', 'measurements'],
+    result_range: Literal['batch', 'all'] | None,
     updated_display: DisplaySpec,
     confirmation_note: str | None,
 ) -> TerminalCall:

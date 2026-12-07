@@ -17,6 +17,10 @@ from assistant.application.query.QueryPlan import (
 )
 from assistant.domain.Entities import EntityKind, TargetKind
 
+# Protocol-level collection limits shared across AgentProtocol and TaskMerger.
+MAX_DISPLAY_COLUMNS = 20
+MAX_HOSTS = 20
+
 # Terminal and incremental targets forbid source='candidate'; selecting a pending
 # candidate must go through SelectCandidateAction so live upstream checks always run.
 TargetSource = Literal['user_text', 'page', 'session']
@@ -94,7 +98,7 @@ class GroundedTarget(QueryValue):
 
 class DisplaySpec(QueryValue):
     format: Literal['default', 'table', 'brief'] = 'default'
-    columns: list[str] = Field(default_factory=list, max_length=20)
+    columns: list[str] = Field(default_factory=list, max_length=MAX_DISPLAY_COLUMNS)
     includeSources: bool = True
     sourcePlacement: Literal['default', 'afterTable'] = 'default'
 
@@ -117,7 +121,7 @@ class DisplaySpec(QueryValue):
 
 class DisplayPatch(QueryValue):
     format: Literal['default', 'table', 'brief'] | None = None
-    setColumns: list[str] | None = Field(default=None, max_length=20)
+    setColumns: list[str] | None = Field(default=None, max_length=MAX_DISPLAY_COLUMNS)
     addColumns: list[str] = Field(default_factory=list, max_length=10)
     removeColumns: list[str] = Field(default_factory=list, max_length=10)
     includeSources: bool | None = None
@@ -189,7 +193,7 @@ class ObjectDetailsCall(QueryValue):
 
 class ExperimentSearchCall(QueryValue):
     kind: Literal['experiment_search'] = 'experiment_search'
-    hosts: list[Host] = Field(default_factory=list, max_length=20)
+    hosts: list[Host] = Field(default_factory=list, max_length=MAX_HOSTS)
     conditions: list[Condition] = Field(default_factory=list, max_length=MAX_SEARCH_CONDITIONS)
     combination: Literal['and', 'or'] = 'and'
     sameRecord: bool = True
@@ -239,7 +243,7 @@ class FillPendingSlotAction(QueryValue):
     kind: Literal['fill_pending_slot'] = 'fill_pending_slot'
     target: GroundedTarget | None = None
     recordId: str | None = Field(default=None, max_length=128)
-    hosts: list[Host] | None = Field(default=None, max_length=20)
+    hosts: list[Host] | None = Field(default=None, max_length=MAX_HOSTS)
     conditionField: str | None = Field(default=None, max_length=60)
     conditionOp: ConditionOp | None = None
     conditionValue: ScalarValue | None = None
@@ -257,9 +261,9 @@ class ReviseActiveQueryAction(QueryValue):
     basis: Literal['active', 'last_executed'] = 'active'
     target: GroundedTarget | None = None
     recordId: str | None = Field(default=None, max_length=128)
-    setHosts: list[Host] | None = None
-    addHosts: list[Host] = Field(default_factory=list, max_length=20)
-    removeHosts: list[str] = Field(default_factory=list, max_length=20)
+    setHosts: list[Host] | None = Field(default=None, max_length=MAX_HOSTS)
+    addHosts: list[Host] = Field(default_factory=list, max_length=MAX_HOSTS)
+    removeHosts: list[str] = Field(default_factory=list, max_length=MAX_HOSTS)
     replaceHost: HostReplacement | None = None
     upsertConditions: list[ConditionPatch] = Field(default_factory=list, max_length=MAX_SEARCH_CONDITIONS)
     removeConditions: list[ConditionSelector] = Field(default_factory=list, max_length=MAX_SEARCH_CONDITIONS)

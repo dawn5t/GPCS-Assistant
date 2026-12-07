@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from assistant.App import create_app
 from assistant.Settings import Settings
-from assistant.application.qa.PromptBuilder import MAX_DYNAMIC_CONTEXT_CHARS, apply_dynamic_budget
+from assistant.application.qa.PromptBuilder import apply_dynamic_budget
 
 
 def _make_app(gpcs_handler, model_replies, **setting_overrides):
@@ -529,8 +529,9 @@ def test_sample_experiment_method_uses_experiment_id_and_dynamic_budget_prunes_s
         'activeTask': {'status': 'awaiting_slot', 'baseCall': {'kind': 'record_measurements', 'recordId': 'A7|run-2'}, 'originQuestion': 'Q' * 500},
         'lastExecutedTask': {'status': 'executed', 'baseCall': {'kind': 'part_experiments'}},
     }
-    apply_dynamic_budget(dynamic, limit=MAX_DYNAMIC_CONTEXT_CHARS)
-    assert len(json.dumps(dynamic, ensure_ascii=False, separators=(',', ':'))) <= MAX_DYNAMIC_CONTEXT_CHARS
+    limit = Settings(_env_file=None).dynamic_context_chars
+    apply_dynamic_budget(dynamic, limit=limit)
+    assert len(json.dumps(dynamic, ensure_ascii=False, separators=(',', ':'))) <= limit
     assert dynamic['activeTask']['baseCall']['recordId'] == 'A7|run-2'
 
 
@@ -961,3 +962,31 @@ def test_stage3_v2_record_resume_polite_supply_and_negative_rejection():
         assert r2['status'] == 'answer'
         assert r2['display']['columns'] == ['measurementName', 'value', 'unit', 'source']
         assert r2['facts'][0]['recordId'] == 'A7|run-2' and any('/api/experiment/detail/12' in p for p, _ in gpcs_ok)
+
+
+def test_stage3_cross_type_session_demonstrative_hijack_and_dynamic_limit_wiring():
+    from assistant.application.conversation.Conversation import QueryState, TurnDigest
+    from assistant.application.qa import ActionGuard, PromptBuilder
+    from assistant.application.query.AgentProtocol import GroundedTarget, PartExperimentsCall
+
+    # Cross-type session.current (experiment 10) still blocks demonstrative part hijack when user names experiment 23
+    cross_session = QueryState(current={'type': 'experiment', 'id': '10'})
+    hijack = PartExperimentsCall(
+        target=GroundedTarget(mode='reference', type='part', source='user_text', referenceBasis='demonstrative'),
+    )
+    out = ActionGuard.check_terminal(
+        hijack, 'For experiment 23, give its registered method.', {'type': 'part', 'id': '58'}, cross_session,
+    )
+    assert isinstance(out, ActionGuard.FeedbackRetry) and 'target_mismatch' in out.issues
+
+    # PromptBuilder.build_context_payload honors custom dynamic_limit from Settings.dynamic_context_chars
+    big_session = QueryState(
+        current={'type': 'part', 'id': '58'},
+        recent_turns=[
+            TurnDigest(turn=i, user_message='M' * 250, page_object=None, status='answer', tool='part_experiments', summary_hint='S' * 150)
+            for i in range(1, 7)
+        ],
+    )
+    payload = PromptBuilder.build_context_payload('next question', {'type': 'part', 'id': '58'}, big_session, 'zh', dynamic_limit=600)
+    dynamic_part = {k: v for k, v in payload.items() if k in ('currentObject', 'activeTask', 'lastExecutedTask', 'recentTurns', 'currentCandidates')}
+    assert len(json.dumps(dynamic_part, ensure_ascii=False, separators=(',', ':'))) <= 600

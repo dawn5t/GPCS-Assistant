@@ -136,7 +136,13 @@ async def run_turn(
     verify_access: Callable[[], None],
 ) -> GuardOutcome:
     """Run the bounded AgentLoop for one natural-language v2 turn."""
-    context_payload = PromptBuilder.build_context_payload(message, page, session, language)
+    context_payload = PromptBuilder.build_context_payload(
+        message,
+        page,
+        session,
+        language,
+        dynamic_limit=model.config.dynamic_context_chars,
+    )
     messages: list[dict[str, str]] = [
         {'role': 'user', 'content': json.dumps(context_payload, ensure_ascii=False)},
     ]

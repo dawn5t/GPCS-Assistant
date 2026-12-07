@@ -74,6 +74,7 @@ class Settings(BaseSettings):
     # while planning steps remain capped by max_agent_steps (3), reserving the 4th
     # call strictly for optional measurements summarization.
     max_model_calls: int | None = Field(default=None, ge=1, le=4)
+    dynamic_context_chars: int = Field(default=4096, ge=512, le=32768)
     chat_reply_chars: int = Field(default=500, ge=100, le=4000)
     tool_limit: int = Field(default=6, ge=1)
     # Deprecated input compatibility for existing .env files; deterministic

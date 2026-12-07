@@ -12,9 +12,6 @@ from assistant.application.query.QueryPlan import SessionObject
 from assistant.domain.Entities import PUBLIC_OBJECT_FIELDS, public_fields_for
 from assistant.domain.Vocabulary import CHINESE_CONDITION_FIELD_ALIASES, HOST_GROUP_ALIASES, SPECIES_HOST_ALIASES
 
-# Dynamic session context budget, counted separately from static publicFields.
-MAX_DYNAMIC_CONTEXT_CHARS = 4096
-
 SYSTEM_INSTRUCTION = (
     """
 Interpret the user's GPCS read-only research question into one JSON object matching AgentEnvelope (`{"action": ...}`).
@@ -77,9 +74,6 @@ def compact_entity(obj: SessionObject | None) -> SessionObject | None:
     return compact
 
 
-_compact_entity = compact_entity
-
-
 def _project_active_task(task: ActiveTask | None) -> dict | None:
     if task is None:
         return None
@@ -87,7 +81,7 @@ def _project_active_task(task: ActiveTask | None) -> dict | None:
     if task.base_call is not None:
         data['baseCall'] = task.base_call.model_dump(exclude_none=True)
     if task.bound_target is not None:
-        data['boundTarget'] = _compact_entity(task.bound_target)
+        data['boundTarget'] = compact_entity(task.bound_target)
     if task.missing_slots:
         data['missingSlots'] = list(task.missing_slots)
     if task.missing_target is not None:
@@ -97,7 +91,7 @@ def _project_active_task(task: ActiveTask | None) -> dict | None:
     if task.condition_options:
         data['conditionOptions'] = list(task.condition_options)
     if task.origin_page is not None:
-        data['originPage'] = _compact_entity(task.origin_page)
+        data['originPage'] = compact_entity(task.origin_page)
     if task.origin_question:
         data['originQuestion'] = task.origin_question
     return data
@@ -110,13 +104,13 @@ def _project_turn(turn: TurnDigest) -> dict:
         'status': turn.status,
     }
     if turn.page_object is not None:
-        item['pageObject'] = _compact_entity(turn.page_object)
+        item['pageObject'] = compact_entity(turn.page_object)
     if turn.tool is not None:
         item['tool'] = turn.tool
     if turn.summary_hint:
         item['summaryHint'] = turn.summary_hint
     if turn.verified_entities:
-        item['verifiedEntities'] = [_compact_entity(entity) for entity in turn.verified_entities]
+        item['verifiedEntities'] = [compact_entity(entity) for entity in turn.verified_entities]
     if turn.offered_candidates:
         item['offeredCandidates'] = [
             {
@@ -134,7 +128,7 @@ def _json_len(value: dict) -> int:
     return len(json.dumps(value, ensure_ascii=False, separators=(',', ':')))
 
 
-def apply_dynamic_budget(dynamic: dict, limit: int = MAX_DYNAMIC_CONTEXT_CHARS) -> None:
+def apply_dynamic_budget(dynamic: dict, limit: int) -> None:
     """
     Prune dynamic session context under the character budget without truncating
     verified IDs, recordId, hosts, conditions, or active candidates.
@@ -166,11 +160,13 @@ def build_context_payload(
     page: SessionObject | None,
     session: QueryState,
     answer_language: str,
+    *,
+    dynamic_limit: int,
 ) -> dict:
     """Build the bounded Step 1 user payload from live session state."""
     dynamic: dict = {}
     if session.current is not None:
-        dynamic['currentObject'] = _compact_entity(session.current)
+        dynamic['currentObject'] = compact_entity(session.current)
     if session.active_task is not None:
         dynamic['activeTask'] = _project_active_task(session.active_task)
     if session.last_executed_task is not None:
@@ -190,11 +186,11 @@ def build_context_payload(
             candidates.append(entry)
         dynamic['currentCandidates'] = candidates
 
-    apply_dynamic_budget(dynamic)
+    apply_dynamic_budget(dynamic, limit=dynamic_limit)
 
     payload: dict = {
         'message': message,
-        'pageObject': _compact_entity(page),
+        'pageObject': compact_entity(page),
         'answerLanguage': answer_language,
         'publicFields': {kind: list(public_fields_for(kind)) for kind in PUBLIC_OBJECT_FIELDS},
     }

@@ -117,7 +117,7 @@ python -m venv .venv
 | VISIBLE_TEXT_CHARS | 可见字段每段默认 10000 字符，允许 100–30000；返回当前段值及位置，按钮沿原目标续查，也支持明确段号 |
 | METHOD_TEXT_CHARS | 方法检索中单条命中步骤的正文展示上限，默认 10000 字符，允许 100–30000；超长提示按方法编号分段查询步骤原文 |
 
-其余具名限额见 `src/assistant/Settings.py`：输入上限 2000 字、内存缓存最近 6 轮结果、每浏览器 5 个活动会话、服务总计 100 个活动会话、30 分钟闲置、每会话 100 轮；每轮 20 次 GPCS 请求；`legacy` 模式每轮最多 2 次模型调用，`v2` 模式规划最多 3 步、整轮默认最多 4 次模型调用（第 4 次仅可用于 `measurements` 可选摘要）。服务 GPCS 并发上限 3。单请求 15 秒、模型 60 秒、全轮 120 秒，绝对截止控制覆盖响应读取与模型处理；下游预留最多 0.25 秒用于整理已获取证据，短预算下预留不超过其一半；上游响应上限 5 MiB，模型证据上限 24000 字符。
+其余具名限额见 `src/assistant/Settings.py`：输入上限 2000 字、内存缓存最近 6 轮结果、每浏览器 5 个活动会话、服务总计 100 个活动会话、30 分钟闲置、每会话 100 轮；每轮 20 次 GPCS 请求；`legacy` 模式每轮最多 2 次模型调用，`v2` 模式规划最多 3 步、整轮默认最多 4 次模型调用（第 4 次仅可用于 `measurements` 可选摘要）。服务 GPCS 并发上限 3。单请求 15 秒、模型 60 秒、全轮 120 秒，绝对截止控制覆盖响应读取与模型处理；下游预留最多 0.25 秒用于整理已获取证据，短预算下预留不超过其一半；上游响应上限 5 MiB，模型证据上限 24000 字符，`v2` 动态会话上下文默认上限 4096 字符（可通过 `GPCS_ASSISTANT_DYNAMIC_CONTEXT_CHARS` 调整，范围 512–32768）。
 
 RAM 容量满时返回明确错误；闲置活动会话回收；分页未读完标记 partial；模型超时、无效结构或引用越界保留来源并降级。模型采用 temperature=0 并接收服务端已核实的直接/经背景关联说明；这些措施不保证自由文本科学结论正确，真实摘要仍需人工核对。无稳定记录 ID 的行不产生数值事实。0、null、原单位、全局及行条件保持上游含义。旧关系接口与详情没有跨请求事务快照，重读后仍不一致则报告部分覆盖；原生搜索游标绑定 generation，数据变化返回 409，须从第一页重查。
 
@@ -233,4 +233,4 @@ npm.cmd run dev -- --host 127.0.0.1 --port 5181 --strictPort
 
 联调代理需转发 `DELETE /assistant/conversations/{id}`，保留请求的 Cookie 和 scopeKey，并转发响应状态码及响应头。在网页中创建并删除一个隔离测试会话，确认删除在页面刷新和助手重启后仍生效。
 
-查询编排在服务启动时读取 `GPCS_ASSISTANT_QUERY_ORCHESTRATOR_MODE`，可选 `legacy`（默认）或 `v2`。`v2` 规划循环最多使用 `GPCS_ASSISTANT_MAX_AGENT_STEPS` 步（1–3，默认 3）。`GPCS_ASSISTANT_MAX_MODEL_CALLS` 可设为 1–4；`v2` 留空时默认 4（规划仍不超过 `GPCS_ASSISTANT_MAX_AGENT_STEPS`，第 4 次仅用于 `measurements` 已核实结果的可选摘要），`legacy` 沿用 `GPCS_ASSISTANT_MODEL_CALLS`（默认 2）。整轮共享调用数与原截止时间。对照使用独立进程和历史库。回退时先结束在途请求，切换为 legacy 并重启；新建活动会话，按当前权限读取原历史。
+查询编排在服务启动时读取 `GPCS_ASSISTANT_QUERY_ORCHESTRATOR_MODE`，可选 `legacy`（默认）或 `v2`。`v2` 规划循环最多使用 `GPCS_ASSISTANT_MAX_AGENT_STEPS` 步（1–3，默认 3），动态会话上下文受 `GPCS_ASSISTANT_DYNAMIC_CONTEXT_CHARS` 约束（512–32768，默认 4096）。`GPCS_ASSISTANT_MAX_MODEL_CALLS` 可设为 1–4；`v2` 留空时默认 4（规划仍不超过 `GPCS_ASSISTANT_MAX_AGENT_STEPS`，第 4 次仅用于 `measurements` 已核实结果的可选摘要），`legacy` 沿用 `GPCS_ASSISTANT_MODEL_CALLS`（默认 2）。整轮共享调用数与原截止时间。对照使用独立进程和历史库。回退时先结束在途请求，切换为 legacy 并重启；新建活动会话，按当前权限读取原历史。
