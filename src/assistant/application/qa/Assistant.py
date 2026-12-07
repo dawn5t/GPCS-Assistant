@@ -13,7 +13,7 @@ from assistant.application.qa.Planning import plan
 from assistant.application.qa.QueryIntent import (
     OVERALL, has_named_target, numbered_mentions, record_operand_texts, typed_reference,
 )
-from assistant.application.qa.RecordProjection import RECORD_COLUMNS
+from assistant.application.qa.RecordProjection import RECORD_DISPLAY_COLUMNS
 from assistant.application.qa.RecordResume import retain_record_correction
 from assistant.application.qa.Summary import summarize
 from assistant.application.qa.Validation import resolve_reference
@@ -37,7 +37,7 @@ from assistant.infrastructure.ModelClient import Model
 SUPPORTED_COLUMNS = {
     'part_experiments': {'experimentId', 'name', 'relationshipKinds', 'methodId', 'source'},
     'experiment_search': set(Continuation.EXPERIMENT_SEARCH_COLUMNS),
-    'record_measurements': RECORD_COLUMNS,
+    'record_measurements': RECORD_DISPLAY_COLUMNS,
 }
 
 DIALOGUE = {

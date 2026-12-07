@@ -363,12 +363,16 @@ def _verify_target(
     if scope and len(mentions) == len(excluded_object_mentions(mentions)):
         mentions = []
     ids = requested_object_ids(mentions, target.type)
+    confirms_ref = False
     if ids:
-        return None, None, RetryFeedback(
-            {'target': 'Use the explicit typed object ID in the request rather than a page or previous reference.'},
-            unlock=frozenset({'target'}),
-        )
-    if has_named_target(wording):
+        bound = resolve_reference(target, page, previous) if target.reference in ('page', 'previous') else None
+        confirms_ref = bool(bound is not None and scope == target.reference and ids == {bound['id']})
+        if not confirms_ref:
+            return None, None, RetryFeedback(
+                {'target': 'Use the explicit typed object ID in the request rather than a page or previous reference.'},
+                unlock=frozenset({'target'}),
+            )
+    if has_named_target(wording) and not confirms_ref:
         return None, None, RetryFeedback(
             {'target': 'The request explicitly names an object; use mode=name with its literal name.'},
             unlock=frozenset({'target'}),

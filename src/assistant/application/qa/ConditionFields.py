@@ -92,13 +92,16 @@ _OMITTED_FILTER = re.compile(
 )
 _NEGATED = re.compile(rf'不(?:{_EQUALITY_COPULA}|等于|含)|排除|除外|\b(?:not|except|exclude)\b|[!≠]=?', re.I)
 _VALUE_TO_BE_GIVEN = re.compile(
-    r'下一(?:条|轮)|(?:稍后|之后|回头)(?:再)?\s*(?:给|补|告诉|提供)|(?:还没|尚未|未)\s*(?:给|提供|指定|确定)|'
+    r'下一(?:条|轮)|(?:稍后|之后|回头)(?:再)?\s*(?:给|补(?:充|上)?|告诉|提供)|'
+    r'等我(?:确认|定好|想好)?(?:再)?(?:补(?:充|上)?|给|提供|告诉|确认|定好)|'
+    r'(?:还没|尚未|暂未|未)\s*(?:有)?(?:给|提供|指定|确定|定(?:好)?|决定|想好|敲定)|'
     r'(?:仍|还)(?:要|需要|得).{0,14}(?:给出|提供|说明|告诉)|'
     r'(?:我)?(?:将|会)(?:再|随后)?\s*(?:补(?:充|上)?|给出|提供|指定)|'
-    r'待定|待补|缺少|问我|\b(?:later|missing|not\s+(?:provided|specified|given|set)|ask\s+me|'
-    r"(?:will|(?:i|we)['’]ll)\s+(?:also\s+)?(?:give|provide|specify|supply|send)|not\s+yet\s+specified|"
-    r"(?:have|has)(?:\s+not|n['’]t)\s+(?:given|provided|specified|supplied)\b[^.!?;\r\n]{0,90}\byet|"
-    r'still\s+(?:have|need)\s+to\s+(?:say|specify|give|provide|tell\s+you))\b', re.I,
+    r'待定|待补|缺少|问我|\b(?:later|missing|not\s+(?:yet\s+)?(?:provided|specified|given|set|decided|chosen|settled|finalized|confirmed)|ask\s+me|'
+    r"(?:will|(?:i|we)['’]ll)\s+(?:also\s+)?(?:give|provide|specify|supply|send|decide|confirm)|"
+    r'wait\s+(?:until\s+(?:I|we)|for\s+(?:me|us)\s+to)\s+(?:supply|provide|give|confirm|decide|add|send)|'
+    r"(?:have|has)(?:\s+not|n['’]t)\s+(?:given|provided|specified|supplied|decided|chosen|settled|finalized|confirmed)\b[^.!?;\r\n]{0,90}\byet|"
+    r'still\s+(?:have|need)\s+to\s+(?:say|specify|give|provide|tell\s+you|decide|confirm))\b', re.I,
 )
 _GENERIC_DEFERRED_VALUE = re.compile(
     r'\b(?:the|that|this|its)\s+(?:value|entry)\b|^\s*(?:这个|那个|该)?值|'
@@ -978,10 +981,16 @@ def normalize_condition_fields(plan: QueryPlan, matches: list[ConditionMention |
     return requested_fields
 
 
-_NAMED_DEFERRED_FIELD = re.compile(
-    r'(?:(?:按|以|根据)\s*["“「『‘\']?([A-Za-z][A-Za-z0-9_.:-]{1,59})["”」』’\']?\s*条件字段|'
-    r'\b(?:by|on|for)\s+(?:the\s+)?["“「『‘\']?([A-Za-z][A-Za-z0-9_.:-]{1,59})["”」』’\']?\s+condition\s+field\b|'
-    r'["“「『‘\']?([A-Za-z][A-Za-z0-9_.:-]{1,59})["”」』’\']?\s+condition\s+field\b)',
+_DEFERRED_FIELD_IDENT = r'[A-Za-z][A-Za-z0-9_.:-]{0,59}(?:\([A-Za-z0-9_./%+-]{1,20}\))?'
+_PREFIX_DEFERRED_FIELD = re.compile(
+    rf'(?:(?:记录级|实验级|全局|整体)?(?:环境)?条件字段)\s*(?:[:：]\s*)?(?<![A-Za-z0-9_])({_DEFERRED_FIELD_IDENT})(?![A-Za-z0-9_(])|'
+    rf'\b(?:(?:record|experiment)[-\s]+level\s+)?condition\s+field\s+(?<![A-Za-z0-9_])({_DEFERRED_FIELD_IDENT})(?![A-Za-z0-9_(])',
+    re.I,
+)
+_POSTPOSED_DEFERRED_FIELD = re.compile(
+    rf'(?:按|以|根据)\s*(?<![A-Za-z0-9_])({_DEFERRED_FIELD_IDENT})(?![A-Za-z0-9_(])\s*条件字段|'
+    rf'\b(?:by|on|for)\s+(?:the\s+)?(?<![A-Za-z0-9_])({_DEFERRED_FIELD_IDENT})(?![A-Za-z0-9_(])\s+condition\s+field\b|'
+    rf'(?<![A-Za-z0-9_])({_DEFERRED_FIELD_IDENT})(?![A-Za-z0-9_(])\s+condition\s+field\b',
     re.I,
 )
 _DEFERRED_STOPWORDS = frozenset({
@@ -989,6 +998,9 @@ _DEFERRED_STOPWORDS = frozenset({
     'value', 'entry', 'string', 'label', 'filter', 'constraint', 'same', 'missing', 'my', 'our',
     'custom', 'other', 'another', 'host', 'first', 'second', 'third', 'required', 'requested',
     'next', 'new', 'specific', 'certain', 'one', 'any', 'some', 'experiment', 'part', 'method',
+    'record-level', 'experiment-level', 'global', 'overall', 'effective', 'environmental',
+    'and', 'or', 'by', 'on', 'for', 'with', 'in', 'of', 'using', 'target',
+    'experimentid', 'methodid', 'recordid', 'doi', 'pmid',
 })
 _DEFERRED_CLARIFY_CUE = re.compile(
     _VALUE_TO_BE_GIVEN.pattern
@@ -1011,12 +1023,18 @@ _KNOWN_FIELD_TOKENS = re.compile(
 _ZH_CONDITION_CONTEXT = re.compile(r'(?:按|以|根据|筛选|过滤|限定|条件|字段|设为|取值|值)')
 _EN_TIME_CONDITION_CONTEXT = re.compile(r'\b(?:filter\w*|condition|field|range|above|below|over|under)\b', re.I)
 _CASUAL_TIME_BEFORE = re.compile(r'(?:一点|一些|点|\b(?:next|some|this|last|first|second|more|every|any|a)\s+)$', re.I)
-_DEFERRED_FIELD_QUOTES = re.compile(r'["“「『‘\']([A-Za-z][A-Za-z0-9_.:-]{1,59})["”」』’\']')
+_DEFERRED_FIELD_QUOTES = re.compile(rf'["“「『‘\']({_DEFERRED_FIELD_IDENT})["”」』’\']')
+_COORDINATED_DEFERRED_FIELD = re.compile(
+    rf'\s*(?:[、和及与]|以及|\band\b)\s*(?<![A-Za-z0-9_])({_DEFERRED_FIELD_IDENT})(?![A-Za-z0-9_(])',
+    re.I,
+)
+_DEFERRED_DISPLAY_PREFIX = re.compile(r'(?:输出|展示|显示|返回|保留|包含|表头|列名)\s*(?:的\s*)?$', re.I)
 
 
 def deferred_condition_field(wording: str) -> str | None:
     """Return a single positively-mentioned condition field name when its value is deferred."""
-    if not _DEFERRED_CLARIFY_CUE.search(wording):
+    masked_for_cue = QUOTED_NAME.sub(' ', wording)
+    if not _DEFERRED_CLARIFY_CUE.search(masked_for_cue):
         return None
     unquoted = _DEFERRED_FIELD_QUOTES.sub(lambda m: m[1], wording)
     plain = QUOTED_NAME.sub(' ', unquoted)
@@ -1035,11 +1053,34 @@ def deferred_condition_field(wording: str) -> str | None:
         )
 
     found: list[str] = []
-    for match in _NAMED_DEFERRED_FIELD.finditer(plain):
+    prefix_spans: list[tuple[int, int]] = []
+    for match in _PREFIX_DEFERRED_FIELD.finditer(plain):
         cand = next((g for g in match.groups() if g), '')
-        if not cand or cand.casefold() in _DEFERRED_STOPWORDS:
+        if not cand or len(cand) > 60 or cand.casefold() in _DEFERRED_STOPWORDS:
             continue
-        if _is_negated(match.start()):
+        if _is_negated(match.start()) or _DEFERRED_DISPLAY_PREFIX.search(plain[:match.start()]):
+            prefix_spans.append(match.span())
+            continue
+        if display_operand(plain[:match.start()], plain[match.end():]):
+            prefix_spans.append(match.span())
+            continue
+        prefix_spans.append(match.span())
+        found.append(_canon_field(cand))
+        tail_pos = match.end()
+        while coord := _COORDINATED_DEFERRED_FIELD.match(plain, tail_pos):
+            extra = coord[1]
+            tail_pos = coord.end()
+            if len(extra) <= 60 and extra.casefold() not in _DEFERRED_STOPWORDS:
+                found.append(_canon_field(extra))
+    for match in _POSTPOSED_DEFERRED_FIELD.finditer(plain):
+        if any(s < match.end() and match.start() < e for s, e in prefix_spans):
+            continue
+        cand = next((g for g in match.groups() if g), '')
+        if not cand or len(cand) > 60 or cand.casefold() in _DEFERRED_STOPWORDS:
+            continue
+        if _is_negated(match.start()) or _DEFERRED_DISPLAY_PREFIX.search(plain[:match.start()]):
+            continue
+        if display_operand(plain[:match.start()], plain[match.end():]):
             continue
         found.append(_canon_field(cand))
     for match in _KNOWN_FIELD_TOKENS.finditer(plain):

@@ -510,7 +510,14 @@ def experiment_id_mentions(wording: str, *, allow_bare: bool = False,
             continue
         c_start, c_text = loc
         rel_start, rel_end = match.start() - c_start, match.end() - c_start
-        pol = _local_polarity(c_text, rel_start, rel_end)
+        if rel_end <= len(c_text):
+            pol = _local_polarity(c_text, rel_start, rel_end)
+        else:
+            # Appositive spans may cross a comma; evaluate prefix in start clause and suffix in end clause.
+            end_loc = clause_for(match.end())
+            suffix = end_loc[1][match.end() - end_loc[0]:] if end_loc else ''
+            combined = c_text[:rel_start] + 'X' + suffix
+            pol = _local_polarity(combined, rel_start, rel_start + 1)
         if pol == 'display':
             continue
         if ref.type != 'experiment':
@@ -727,7 +734,8 @@ def check_record_new(proposal: V2Proposal, message: str, page: SessionObject | N
     ref_hint = typed_reference(wording_no_title)
 
     if positives and not has_uncertain:
-        if len(positives) == 1:
+        bound = resolve_reference(target, page, previous) if target.reference in ('page', 'previous') else None
+        if not (bound is not None and scope == target.reference and positives == {bound['id']}):
             return RetryFeedback(
                 {'target': 'The request specifies an explicit experiment ID. Bind target mode="id" instead of a reference.'},
                 unlock=frozenset({'target'}),

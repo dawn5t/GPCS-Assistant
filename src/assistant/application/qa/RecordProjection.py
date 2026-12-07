@@ -7,22 +7,33 @@ from assistant.application.qa.QueryIntent import QUOTED_NAME, display_operand, w
 
 
 _ALIASES: dict[str, tuple[str, ...]] = {
-    'recordId': ('record id', 'record identifier', 'record number', '记录号', '记录编号', '记录 ID'),
+    'recordId': ('record id', 'record identifier', 'record number', '完整记录号', '记录号', '记录编号', '记录 ID'),
     'measurementName': ('measurement names', 'measurement name', 'name of the measurement', 'saved measurement', 'measured quantity',
-                        'measurement', '测量名称', '测量名', '测量项', '测量'),
+                        'metric name', 'measurement', '指标名称', '指标名', '测量名称', '测量名', '测量项', '测量'),
     'value': ('values', 'original value', 'saved value', 'stored value', 'unrounded value', 'reading', '测量值', '原始值', '原值', '原数', '读数', '数值', '值'),
-    'unit': ('units', 'measurement unit', 'original unit', 'recorded unit', '测量单位', '单位'),
+    'unit': ('units', 'measurement unit', 'original unit', 'raw unit', 'recorded unit', '原始单位', '原单位', '测量单位', '单位'),
     'source': ('sources', 'source link', 'source links', 'a source link', 'the source link', 'link', '来源链接', '数据来源', '来源',
                '记录出处', '出处', '链接'),
 }
+_EXPERIMENT_COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
+    'experimentId': ('experiment id', 'experiment number', 'owning experiment', 'parent experiment',
+                     '所属实验编号', '所属实验', '实验编号', '实验号'),
+    'name': ('experiment name', 'experiment title', '所属实验名称', '实验名称', '实验名'),
+}
 RECORD_COLUMNS = frozenset(_ALIASES)
+RECORD_DISPLAY_COLUMNS = RECORD_COLUMNS | frozenset(_EXPERIMENT_COLUMN_ALIASES)
 _CANONICAL = {alias.casefold(): name for name, aliases in _ALIASES.items() for alias in (name, *aliases)}
+_DISPLAY_CANONICAL = {
+    **_CANONICAL,
+    **{alias.casefold(): name for name, aliases in _EXPERIMENT_COLUMN_ALIASES.items() for alias in (name, *aliases)},
+}
 _SEARCH_RECORD_COLUMNS = frozenset(('recordid', 'recordids', 'record ids', 'record identifiers', 'record numbers', *_ALIASES['recordId']))
 _PROJECTION_START = re.compile(
-    r'\b(?:only\s+)?(?:give|show|list|include|return|report|display|provide|attach|read|retrieve)\s+(?:(?:me|just|only|the|its)\s+)*|'
+    r'\b(?:only\s+)?(?:give|show|list|include|return|report|display|provide|attach|read|retrieve|add)\s+(?:(?:me|just|only|the|its)\s+)*|'
     r'(?P<after_choice>(?:再|确认后(?:再)?)把\s*(?:那|这|该)(?:条|行)(?:记录(?:的)?)?\s*)|'
-    r'(?:请\s*)?(?:(?:只|仅)?(?:列出|列|给出|给我|发给?我|显示|提供|输出|附(?:上)?|(?:我想)?核对)|(?:只|仅)给)\s*', re.I,
+    r'(?:请\s*)?(?:(?:只|仅)?(?:列出|列|给出|给我|发给?我|显示|提供|输出|包括|附(?:上)?|(?:我想)?核对)|(?:只|仅)给|(?:再|并)?(?:加上|增加|添上|补上|补充))\s*', re.I,
 )
+_ADD_PROJECTION = re.compile(r'^(?:请\s*)?(?:(?:再|并)?(?:加上|增加|添上|补上|补充)|\badd\b)', re.I)
 _PROJECTION_PREFACE = re.compile(
     r'^\s*(?:(?:现在(?:可以)?|顺便|同时|并且)\s*|(?:(?:can|could|would)\s+you|now|please|also)\s+)+', re.I,
 )
@@ -51,7 +62,7 @@ _OMIT_FIELD_PROJECTION = re.compile(
     r"no\s+(?:values?|readings?|units?|sources?|measurements?))\b)",
     re.I,
 )
-_SEPARATOR = re.compile(r'\s*(?:[,，、]\s*(?:and\b\s*)?|\band\b|和|以及|及)\s*', re.I)
+_SEPARATOR = re.compile(r'\s*(?:[,，、]\s*(?:(?:and\b|以及|和|及)\s*)?|\band\b|和|以及|及)\s*', re.I)
 _ONLY_PROJECTION = re.compile(
     r'只|仅|限(?:于|定为)|\b(?:only|just|solely|limit(?:ed)?\s+(?:the\s+)?(?:output|columns?|fields?|table)\s+to)\b',
     re.I,
@@ -173,7 +184,7 @@ def record_projection(plan: QueryPlan, wording: str, *, previous: Presentation |
     if plan.action.tool != 'record_measurements':
         return
     existing = {column.strip().casefold(): column for column in plan.presentation.columns if column.strip()}
-    labels = existing | _CANONICAL
+    labels = existing | _DISPLAY_CANONICAL
     label_patterns = [re.escape(label) if label != '测量' else r'测量(?=\s*(?:[,，、和及]|以及|给我|列给我|$))'
                       for label in sorted(labels, key=len, reverse=True)]
     known_column = re.compile('(?:' + '|'.join(label_patterns) + r')(?![A-Za-z0-9_-])', re.I)
@@ -183,7 +194,7 @@ def record_projection(plan: QueryPlan, wording: str, *, previous: Presentation |
         re.I,
     )
     request = QUOTED_NAME.sub(lambda quote: ' ' * len(quote[0]), without_format_examples(wording))
-    requests: list[tuple[list[str], bool]] = []
+    requests: list[tuple[list[str], bool, bool]] = []
     clauses = [clause for clause in _CLAUSE_END.split(request) if clause.strip()]
     append_source = bool(clauses and _SOURCE_SUPPLEMENT.fullmatch(clauses[-1]))
     after_record = (re.compile(r'(?:测量)?记录(?:号|编号)?\s*' + re.escape(plan.action.recordId) + r'\s*的\s*')
@@ -202,8 +213,8 @@ def record_projection(plan: QueryPlan, wording: str, *, previous: Presentation |
                 explicit.append(labels.get(match[0].casefold(), match[0]))
                 separator = _SEPARATOR.match(clause, match.end())
                 match = column.match(clause, separator.end()) if separator else None
-            if explicit and any(item in RECORD_COLUMNS or item.casefold() in existing for item in explicit):
-                requests.append((explicit, bool(_ONLY_PROJECTION.search(lead[0]))))
+            if explicit and any(item in RECORD_DISPLAY_COLUMNS or item.casefold() in existing for item in explicit):
+                requests.append((explicit, bool(_ONLY_PROJECTION.search(lead[0])), bool(_ADD_PROJECTION.match(lead[0]))))
     columns = previous.columns if previous is not None else plan.presentation.columns
     proposed = list(dict.fromkeys(labels.get(item.strip().casefold(), item) for item in columns))
     negated_column = any(
@@ -212,11 +223,13 @@ def record_projection(plan: QueryPlan, wording: str, *, previous: Presentation |
     )
     # Multiple directives may include a revision. Only fill from one clear list.
     if len(requests) == 1:
-        explicit, exclusive = requests[0]
+        explicit, exclusive, additive = requests[0]
         keep_columns = (previous is not None and not exclusive
                         and any(keeps_record_presentation(clause) and re.search(r'列|字段|\b(?:columns|fields)\b', clause, re.I)
                                 for clause in re.split(r'[,，]|' + _CLAUSE_END.pattern, request)))
-        if not keep_columns and (previous is not None or set(proposed) <= set(explicit)):
+        if additive and previous is not None and not exclusive:
+            proposed.extend(item for item in explicit if item not in proposed)
+        elif not keep_columns and (previous is not None or set(proposed) <= set(explicit)):
             proposed = list(dict.fromkeys(explicit))
         elif not negated_column:
             proposed.extend(item for item in explicit if item not in proposed)
@@ -224,7 +237,7 @@ def record_projection(plan: QueryPlan, wording: str, *, previous: Presentation |
         proposed.append('source')
     restricted_columns = (
         negated_column
-        or any(exclusive for _, exclusive in requests)
+        or any(exclusive for _, exclusive, _ in requests)
         or any(
             _COLUMN_LIMIT.search(clause)
             or (
@@ -237,7 +250,7 @@ def record_projection(plan: QueryPlan, wording: str, *, previous: Presentation |
             for clause in clauses
         )
     )
-    if (previous is None and proposed and set(proposed) <= RECORD_COLUMNS and plan.action.recordId
+    if (previous is None and proposed and set(proposed) <= RECORD_DISPLAY_COLUMNS and plan.action.recordId
             and not restricted_columns):
         raw_clauses = [clause for clause in _CLAUSE_END.split(without_format_examples(wording)) if clause.strip()]
         for clause in raw_clauses:

@@ -354,9 +354,14 @@ def _target_issue(proposal: V2Proposal, wording: str, page: SessionObject | None
         if len(usable) != 1 or target.match == 'contains' and not _NAME_FRAGMENT.search(wording):
             return 'Use the complete literal part name for an exact directory lookup or ask which part.'
     else:
-        if ids or not _DEICTIC.search(wording):
-            return 'A page or previous reference requires an explicit reference in the request.'
         source = explicit_context_scope(wording)
+        bound = page if target.reference == 'page' else previous if target.reference == 'previous' else None
+        confirms_ref = bool(
+            ids and bound is not None and bound['type'] == 'part'
+            and source == target.reference and ids == {bound['id']}
+        )
+        if (ids and not confirms_ref) or not _DEICTIC.search(wording):
+            return 'A page or previous reference requires an explicit reference in the request.'
         if page and previous and page['type'] == previous['type'] and page['id'] != previous['id'] and not source:
             return 'The page and previous objects differ. Ask which part to use.'
         if source and target.reference not in ('demonstrative', source):
@@ -622,7 +627,7 @@ def check_scope_and_grain(proposal: V2Proposal, message: str, *,
 def check(proposal: V2Proposal, message: str, page: SessionObject | None,
           previous: SessionObject | None, *, selected: bool = False) -> dict[str, str]:
     action = proposal.action
-    wording = without_format_examples(message)
+    wording = strip_inline_examples(message)
     issues = {}
     target_error = None if selected else _target_issue(proposal, wording, page, previous)
     if target_error:

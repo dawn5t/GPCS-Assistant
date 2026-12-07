@@ -59,7 +59,7 @@ answerLanguage is resolved by the server; preserve it. Separate presentation pre
 - conversation: only for greetings, thanks, help, or pausing a lookup (reason="greeting"|"thanks"|"help"|"query_paused").
 
 6. Presentation & unavailable columns:
-- Canonical columns — part_experiments / experiment_search: experimentId,name,relationshipKinds,matchingRecords,matchingConditions,methodId,source; record_measurements: recordId,measurementName,value,unit,source; measurements: experimentId,name,relationshipKinds,recordId,measurementName,value,unit,source. Include ONLY the columns explicitly requested by the user in order; do not add unrequested columns.
+- Canonical columns — part_experiments / experiment_search: experimentId,name,relationshipKinds,matchingRecords,matchingConditions,methodId,source; record_measurements: experimentId,name,recordId,measurementName,value,unit,source; measurements: experimentId,name,relationshipKinds,recordId,measurementName,value,unit,source. Include ONLY the columns explicitly requested by the user in order; do not add unrequested columns.
 - Keep EVERY requested column in presentation.columns, including unavailable columns such as DOI; the renderer reports unavailable columns, so never put them in unresolvedRequirements. Use resultRange="all" when the whole set is requested. Keep presentation.sourcePlacement="default" unless the user explicitly asks to place sources below, after, or outside the table (then set sourcePlacement="afterTable").
 
 7. Target, precision & dual-baseline invariants:

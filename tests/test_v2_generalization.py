@@ -1448,4 +1448,623 @@ def test_lowercase_named_condition_field_canonicalizes_without_duplication():
     assert 'Medium' in ans['summary']
 
 
+# --- Parenthetical & appositive labelled entity ID anchoring ---
 
+
+@pytest.mark.parametrize('question,locale,kinds,expected_rel', [
+    ('请列出元件 Alpha-1（编号 412）全部关联的实验，包括直接关联和通过上下文关联。', 'zh', ['direct-records', 'context-records'], 'all'),
+    ('请列出元件 "Alpha-1"（编号：412）关联的实验。', 'zh', ['direct-records', 'context-records'], 'all'),
+    ('List all experiments associated with part Beta-9 (ID 412).', 'en', ['direct-records', 'context-records'], 'all'),
+    ('List experiments directly associated with part P9(demoA*B):m10 (ID 412).', 'en', ['direct-records'], 'direct'),
+    ('List all experiments associated with part Beta-9, ID: 412.', 'en', ['direct-records', 'context-records'], 'all'),
+    ('请列出元件 Alpha-1，编号 412 的直接关联实验。', 'zh', ['direct-records'], 'direct'),
+])
+def test_parenthetical_and_appositive_part_ids_bind_without_retry(question, locale, kinds, expected_rel):
+    proposal = {
+        'action': {
+            'tool': 'part_experiments',
+            'target': {'mode': 'id', 'type': 'part', 'id': '412'},
+            'relationshipKinds': kinds,
+            'resultRange': 'all',
+        },
+        'presentation': {'format': 'table', 'columns': ['experimentId', 'name']},
+    }
+    handler, gpcs_calls = _part_assoc_upstream(part_id='412')
+    client, calls = _v2_client({question: proposal}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(client, f'paren-part-{expected_rel}', question, locale=locale)
+    assert ans['status'] == 'answer'
+    assert len(calls) == 1
+    assert any(path == '/api/part/412/experiments' and ('relation', expected_rel) in params for path, params in gpcs_calls)
+
+
+def test_parenthetical_part_id_preserves_target_across_limit_clarification_followup():
+    q1 = (
+        'In a single lookup, find all experiments directly associated with part Gamma-3 (ID 412) '
+        'and dump every measurement row from those experiments, including unrelated rows.'
+    )
+    q2 = 'Understood—just return the list of experiments directly associated with part Gamma-3 (ID 412) instead.'
+    p1 = {
+        'action': {
+            'tool': 'clarification',
+            'missingSlot': 'relationship',
+            'reason': 'association_context_measurements',
+        },
+    }
+    p2 = {
+        'action': {
+            'tool': 'part_experiments',
+            'target': {'mode': 'id', 'type': 'part', 'id': '412'},
+            'relationshipKinds': ['direct-records'],
+            'resultRange': 'all',
+        },
+        'continuation': 'clarification',
+    }
+    handler, gpcs_calls = _part_assoc_upstream(part_id='412')
+    client, calls = _v2_client({q1: p1, q2: p2}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans1 = _ask(client, 'paren-lim-1', q1, locale='en')
+        ans2 = _ask(client, 'paren-lim-2', q2, prior=ans1, locale='en')
+    assert ans1['status'] == 'clarification'
+    assert ans2['status'] == 'answer'
+    assert len(calls) == 2
+    assert any(path == '/api/part/412/experiments' and ('relation', 'direct') in params for path, params in gpcs_calls)
+
+
+@pytest.mark.parametrize('question,locale', [
+    ('List all experiments associated with part Beta-9 (e.g. ID 412).', 'en'),
+    ('请列出元件 Alpha-1（例如 编号 412）关联的实验。', 'zh'),
+    ('请查元件 Alpha-1 的记录（编号 412）。', 'zh'),
+    ('列出元件 Alpha-1 关联的实验（编号 412）。', 'zh'),
+    ('不要查元件 Alpha-1，编号 412 的实验请列出。', 'zh'),
+])
+def test_non_binding_parenthetical_or_other_entity_ids_do_not_bind_part(question, locale):
+    proposal = {
+        'action': {
+            'tool': 'part_experiments',
+            'target': {'mode': 'id', 'type': 'part', 'id': '412'},
+            'relationshipKinds': ['direct-records', 'context-records'],
+            'resultRange': 'all',
+        },
+    }
+    handler, gpcs_calls = _part_assoc_upstream(part_id='412')
+    client, _ = _v2_client({question: proposal}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        response = client.post('/assistant/query', json={
+            'requestId': 'paren-neg', 'scopeKey': 'fixture', 'locale': locale, 'message': question,
+        })
+    assert response.status_code == 500
+    assert response.json()['code'] == 'plan_unverified'
+    assert not any(path == '/api/part/412/experiments' for path, _ in gpcs_calls)
+
+
+def test_excluded_parenthetical_part_id_selects_only_positive_part():
+    question = '不要查元件 Alpha-1（编号 412），改查元件 Alpha-2（编号 413）直接关联的实验。'
+    proposal = {
+        'action': {
+            'tool': 'part_experiments',
+            'target': {'mode': 'id', 'type': 'part', 'id': '413'},
+            'relationshipKinds': ['direct-records'],
+            'resultRange': 'all',
+        },
+    }
+    handler, gpcs_calls = _part_assoc_upstream(part_id='413')
+    client, calls = _v2_client({question: proposal}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(client, 'paren-excl-ok', question, locale='zh')
+    assert ans['status'] == 'answer'
+    assert len(calls) == 1
+    assert any(path == '/api/part/413/experiments' for path, _ in gpcs_calls)
+
+
+@pytest.mark.parametrize('target_payload', [
+    {'mode': 'id', 'type': 'experiment', 'id': '610'},
+    {'mode': 'reference', 'type': 'experiment', 'reference': 'page'},
+])
+def test_confirming_parenthetical_experiment_id_on_same_page_executes_for_id_or_page_reference(target_payload):
+    question = '请查当前页面打开的实验（编号 610）中记录 R1_1 的测量信息。'
+    proposal = {
+        'action': {
+            'tool': 'record_measurements',
+            'target': target_payload,
+            'recordId': 'R1_1',
+        },
+        'presentation': {'format': 'table', 'columns': ['experimentId', 'recordId', 'measurementName', 'value', 'unit']},
+    }
+
+    def upstream(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        if request.url.path == '/api/experiment/detail/610':
+            return httpx.Response(200, json={
+                'ID': 610, 'name': 'Demo Exp 610',
+                'records': [{'ID': 'R1_1', 'name': 'GFP', 'value': 12.5, 'unit': 'au'}],
+            })
+        raise AssertionError(f'Unexpected GPCS request: {request.url.path}')
+
+    client, calls = _v2_client({question: proposal}, upstream)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(
+            client, 'paren-page-confirm', question, locale='zh',
+            pageObject={'type': 'experiment', 'id': '610'},
+        )
+    assert ans['status'] == 'answer'
+    assert len(calls) == 1
+    assert ans['display']['unavailableColumns'] == []
+    assert [s['sourceId'] for s in ans['sources']] == ['experiment:610']
+
+
+def test_conflicting_parenthetical_experiment_id_still_rejects_wrong_page_reference():
+    question = '忽略当前页面，请查实验 Demo（编号 611）中记录 R1_1 的测量信息。'
+    wrong_ref = {
+        'action': {
+            'tool': 'record_measurements',
+            'target': {'mode': 'reference', 'type': 'experiment', 'reference': 'page'},
+            'recordId': 'R1_1',
+        },
+    }
+
+    def upstream(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        raise AssertionError(f'Unexpected GPCS request: {request.url.path}')
+
+    client, _ = _v2_client({question: wrong_ref}, upstream)
+    with client:
+        client.get('/assistant/capabilities')
+        response = client.post('/assistant/query', json={
+            'requestId': 'paren-page-conflict', 'scopeKey': 'fixture', 'locale': 'zh',
+            'message': question, 'pageObject': {'type': 'experiment', 'id': '610'},
+        })
+    assert response.status_code == 500
+    assert response.json()['code'] == 'plan_unverified'
+
+
+# --- Record measurements supported owning-experiment display columns ---
+
+
+@pytest.mark.parametrize('question,columns,expected_unavailable', [
+    ('请查实验 610 中记录 R1_1 的所属实验、记录号、指标名称、数值和原始单位。', ['experimentId', 'recordId', 'measurementName', 'value', 'unit'], []),
+    ('请查实验 610 中记录 R1_1 的实验名称、指标名称、数值和原始单位。', ['name', 'measurementName', 'value', 'unit'], []),
+    ('请查实验 610 中记录 R1_1 的所属实验、DOI 和数值。', ['experimentId', 'DOI', 'value'], ['DOI']),
+])
+def test_record_measurements_supports_experiment_id_and_name_columns(question, columns, expected_unavailable):
+    proposal = {
+        'action': {
+            'tool': 'record_measurements',
+            'target': {'mode': 'id', 'type': 'experiment', 'id': '610'},
+            'recordId': 'R1_1',
+        },
+        'presentation': {'format': 'table', 'columns': columns},
+    }
+
+    def upstream(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        if request.url.path == '/api/experiment/detail/610':
+            return httpx.Response(200, json={
+                'ID': 610, 'name': 'Demo Exp 610',
+                'records': [{'ID': 'R1_1', 'name': 'Signal', 'value': 88, 'unit': ''}],
+            })
+        raise AssertionError(f'Unexpected GPCS request: {request.url.path}')
+
+    client, _ = _v2_client({question: proposal}, upstream)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(client, 'rec-exp-cols', question, locale='zh')
+    assert ans['status'] == 'answer'
+    assert ans['display']['columns'] == columns
+    assert ans['display']['unavailableColumns'] == expected_unavailable
+    assert ans['facts'][0]['experimentId'] == '610'
+    assert [s['sourceId'] for s in ans['sources']] == ['experiment:610']
+
+
+# --- Deferred condition value phrasing and prefix condition-field extraction ---
+
+
+def test_zh_deferred_condition_value_not_decided_yet_clarifies_and_resumes():
+    q1 = '我想按精确宿主 Saccharomyces cerevisiae 和记录级条件字段 Catalyst 来筛选实验，不过 Catalyst 的目标取值我暂时还没定好，等我补充后再执行。'
+    q2 = '确定好了，记录级条件字段 Catalyst 的取值设为 Copper，现在开始查吧。'
+    p1 = {
+        'action': {
+            'tool': 'experiment_search',
+            'hosts': [{'value': 'Saccharomyces cerevisiae', 'match': 'exact'}],
+            'conditions': [],
+            'combination': 'and',
+            'sameRecord': True,
+            'resultKind': 'experiments',
+            'resultRange': 'batch',
+        },
+        'unresolvedRequirements': ['Catalyst 的目标取值还没定好'],
+    }
+    p2 = {
+        'action': {
+            'tool': 'experiment_search',
+            'hosts': [{'value': 'Saccharomyces cerevisiae', 'match': 'exact'}],
+            'conditions': [{'field': 'Catalyst', 'op': 'eq', 'value': 'Copper', 'scope': 'record'}],
+            'combination': 'and',
+            'sameRecord': True,
+            'resultKind': 'experiments',
+            'resultRange': 'batch',
+        },
+        'continuation': 'clarification',
+    }
+    handler, queries = _search_upstream(items=[{
+        'experimentId': 701, 'name': 'Exp-701', 'recordIds': ['A1'], 'contextIds': [12],
+        'conditions': [{'name': 'Catalyst', 'value': 'Copper', 'unit': '', 'scope': 'record', 'recordId': 'A1'}],
+        'methodId': None, 'methodName': None, 'methodState': 'unregistered', 'methodSourceState': 'null',
+    }])
+    client, _ = _v2_client({q1: p1, q2: p2}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans1 = _ask(client, 'defer-zh-1', q1, locale='zh')
+        assert ans1['status'] == 'clarification'
+        assert 'Catalyst' in ans1['summary']
+        assert queries == []
+        ans2 = _ask(client, 'defer-zh-2', q2, prior=ans1, locale='zh')
+    assert ans2['status'] == 'answer'
+    assert len(queries) == 1
+    assert queries[0]['hosts'] == ['Saccharomyces cerevisiae']
+    assert queries[0]['conditions'] == [{'field': 'Catalyst', 'op': 'eq', 'value': 'Copper', 'unit': None, 'scope': 'record'}]
+
+
+@pytest.mark.parametrize('question,locale,expected_field', [
+    ('我想按精确宿主 Saccharomyces cerevisiae 和记录级条件字段 Catalyst 来筛选实验，不过 Catalyst 的目标取值我暂时还没定好，等我补充后再执行。', 'zh', 'Catalyst'),
+    ("Filter by exact host E. coli and record-level condition field Catalyst, though I haven't decided on the target value yet—wait for me to supply it.", 'en', 'Catalyst'),
+])
+def test_dialogue_clarification_promotes_prefix_named_deferred_condition_field(question, locale, expected_field):
+    proposal = {
+        'action': {'tool': 'clarification', 'missingSlot': 'condition', 'reason': 'condition_value_deferred'},
+    }
+    handler, queries = _search_upstream()
+    client, _ = _v2_client({question: proposal}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(client, f'defer-dlg-{locale}', question, locale=locale)
+    assert ans['status'] == 'clarification'
+    assert 'condition_value_deferred' not in ans['summary']
+    assert expected_field in ans['summary']
+    assert queries == []
+
+
+def test_negated_prefix_condition_field_is_not_promoted_as_deferred():
+    question = '不要按记录级条件字段 Catalyst 筛选，具体条件我暂时还没定好。'
+    proposal = {
+        'action': {'tool': 'clarification', 'missingSlot': 'condition', 'reason': 'condition_value_deferred'},
+    }
+    handler, _ = _search_upstream()
+    client, _ = _v2_client({question: proposal}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(client, 'defer-neg-prefix', question, locale='zh')
+    assert ans['status'] == 'clarification'
+    assert 'Catalyst' not in ans['summary']
+    assert 'condition_value_deferred' not in ans['summary']
+
+
+@pytest.mark.parametrize('question,locale', [
+    ('List part Beta-9 with column header (ID 412).', 'en'),
+    ('请查元件 Alpha-1 把表头写为（编号 412）的实验。', 'zh'),
+    ('请查元件 Alpha-1 不是（编号 412）的关联实验。', 'zh'),
+    ('请查元件 Alpha-1 用的宿主（编号 412）。', 'zh'),
+    ('请查元件 "Alpha-1" 和 "Beta-2"（编号 412）关联的实验。', 'zh'),
+    ('Use part Beta-9 (ID 412) as column header.', 'en'),
+])
+def test_parenthetical_gap_guards_block_headers_negations_and_unrelated_nouns(question, locale):
+    proposal = {
+        'action': {
+            'tool': 'part_experiments',
+            'target': {'mode': 'id', 'type': 'part', 'id': '412'},
+            'relationshipKinds': ['direct-records', 'context-records'],
+            'resultRange': 'all',
+        },
+    }
+    handler, gpcs_calls = _part_assoc_upstream(part_id='412')
+    client, _ = _v2_client({question: proposal}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        response = client.post('/assistant/query', json={
+            'requestId': 'paren-gap-neg', 'scopeKey': 'fixture', 'locale': locale, 'message': question,
+        })
+    assert response.status_code == 500
+    assert response.json()['code'] == 'plan_unverified'
+    assert not any(path == '/api/part/412/experiments' for path, _ in gpcs_calls)
+
+
+def test_inline_example_parenthetical_id_is_stripped_in_part_check():
+    question = '例如 元件 Alpha-1（编号 412），实际查元件 Alpha-2（编号 413）直接关联的实验。'
+    proposal = {
+        'action': {
+            'tool': 'part_experiments',
+            'target': {'mode': 'id', 'type': 'part', 'id': '413'},
+            'relationshipKinds': ['direct-records'],
+            'resultRange': 'all',
+        },
+    }
+    handler, gpcs_calls = _part_assoc_upstream(part_id='413')
+    client, calls = _v2_client({question: proposal}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(client, 'paren-inline-ex', question, locale='zh')
+    assert ans['status'] == 'answer'
+    assert len(calls) == 1
+    assert any(path == '/api/part/413/experiments' for path, _ in gpcs_calls)
+
+
+@pytest.mark.parametrize('question,locale', [
+    ('不要按当前页面上的实验，请查记录 R1_1 的测量值。', 'zh'),
+    ('忽略当前打开的实验页面，请查记录 R1_1 的测量值。', 'zh'),
+    ('Ignore the experiment open on the current page, and check record R1_1.', 'en'),
+])
+def test_ignored_page_reference_does_not_silently_execute_on_page_experiment(question, locale):
+    proposal = {
+        'action': {
+            'tool': 'record_measurements',
+            'target': {'mode': 'reference', 'type': 'experiment', 'reference': 'demonstrative'},
+            'recordId': 'R1_1',
+        },
+    }
+
+    def upstream(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        raise AssertionError(f'Unexpected GPCS request: {request.url.path}')
+
+    client, _ = _v2_client({question: proposal}, upstream)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(
+            client, f'neg-page-{locale}', question, locale=locale,
+            pageObject={'type': 'experiment', 'id': '610'},
+        )
+    assert ans['status'] == 'clarification'
+
+
+def test_appositive_postposed_negation_binds_only_positive_experiment():
+    question = '实验 Demo，编号 610 不是正确的实验，请查实验 611 的记录 R1_1。'
+    proposal = {
+        'action': {
+            'tool': 'record_measurements',
+            'target': {'mode': 'id', 'type': 'experiment', 'id': '611'},
+            'recordId': 'R1_1',
+        },
+    }
+
+    def upstream(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        if request.url.path == '/api/experiment/detail/611':
+            return httpx.Response(200, json={
+                'ID': 611, 'name': 'Exp 611',
+                'records': [{'ID': 'R1_1', 'name': 'Signal', 'value': 5, 'unit': 'au'}],
+            })
+        raise AssertionError(f'Unexpected GPCS request: {request.url.path}')
+
+    client, _ = _v2_client({question: proposal}, upstream)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(client, 'appos-post-neg', question, locale='zh')
+    assert ans['status'] == 'answer'
+    assert [s['sourceId'] for s in ans['sources']] == ['experiment:611']
+
+
+def test_multiple_explicit_experiment_ids_never_silently_use_page_reference():
+    question = '请查当前页面打开的实验（编号 610）和实验 611 中记录 R1_1。'
+    proposal = {
+        'action': {
+            'tool': 'record_measurements',
+            'target': {'mode': 'reference', 'type': 'experiment', 'reference': 'page'},
+            'recordId': 'R1_1',
+        },
+    }
+
+    def upstream(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        raise AssertionError(f'Unexpected GPCS request: {request.url.path}')
+
+    client, _ = _v2_client({question: proposal}, upstream)
+    with client:
+        client.get('/assistant/capabilities')
+        response = client.post('/assistant/query', json={
+            'requestId': 'multi-exp-page', 'scopeKey': 'fixture', 'locale': 'zh',
+            'message': question, 'pageObject': {'type': 'experiment', 'id': '610'},
+        })
+    assert response.status_code == 500
+    assert response.json()['code'] == 'plan_unverified'
+
+
+def test_named_and_confirming_parenthetical_part_id_allows_page_reference_on_object_details():
+    question = '请查当前页面打开的元件 Alpha-1（编号 412）的详情。'
+    proposal = {
+        'action': {
+            'tool': 'object_details',
+            'target': {'mode': 'reference', 'type': 'part', 'reference': 'page'},
+        },
+    }
+
+    def upstream(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        if request.url.path == '/api/part/detail/412':
+            return httpx.Response(200, json={'ID': 412, 'name': 'Alpha-1', 'functionality': 'promoter'})
+        raise AssertionError(f'Unexpected GPCS request: {request.url.path}')
+
+    client, calls = _v2_client({question: proposal}, upstream)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(
+            client, 'named-page-confirm', question, locale='zh',
+            pageObject={'type': 'part', 'id': '412'},
+        )
+    assert ans['status'] == 'answer'
+    assert len(calls) == 1
+    assert [s['sourceId'] for s in ans['sources']] == ['part:412']
+
+
+def test_record_measurements_keeps_experiment_id_after_record_columns_and_in_revisions():
+    q1 = '请查实验 610 中记录 R1_1，给出记录号、测量名称、数值、单位和实验编号。'
+    q2 = '改成只列实验编号、记录号和数值。'
+    q3 = '加上实验名称。'
+    p1 = {
+        'action': {'tool': 'record_measurements', 'target': {'mode': 'id', 'type': 'experiment', 'id': '610'}, 'recordId': 'R1_1'},
+        'presentation': {'format': 'table', 'columns': ['recordId', 'measurementName', 'value', 'unit', 'experimentId']},
+    }
+    p2 = {
+        'action': {'tool': 'record_measurements', 'target': {'mode': 'reference', 'type': 'experiment', 'reference': 'previous'}, 'recordId': 'R1_1'},
+        'continuation': 'revision',
+        'presentation': {'format': 'table', 'columns': ['experimentId', 'recordId', 'value']},
+    }
+    p3 = {
+        'action': {'tool': 'record_measurements', 'target': {'mode': 'reference', 'type': 'experiment', 'reference': 'previous'}, 'recordId': 'R1_1'},
+        'continuation': 'revision',
+        'presentation': {'format': 'table', 'columns': ['experimentId', 'recordId', 'value', 'name']},
+    }
+
+    def upstream(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        if request.url.path == '/api/experiment/detail/610':
+            return httpx.Response(200, json={
+                'ID': 610, 'name': 'Demo Exp 610',
+                'records': [{'ID': 'R1_1', 'name': 'Signal', 'value': 88, 'unit': ''}],
+            })
+        raise AssertionError(f'Unexpected GPCS request: {request.url.path}')
+
+    client, _ = _v2_client({q1: p1, q2: p2, q3: p3}, upstream)
+    with client:
+        client.get('/assistant/capabilities')
+        ans1 = _ask(client, 'rec-col-1', q1, locale='zh')
+        ans2 = _ask(client, 'rec-col-2', q2, prior=ans1, locale='zh')
+        ans3 = _ask(client, 'rec-col-3', q3, prior=ans2, locale='zh')
+    assert ans1['display']['columns'] == ['recordId', 'measurementName', 'value', 'unit', 'experimentId']
+    assert ans1['display']['unavailableColumns'] == []
+    assert ans2['display']['columns'] == ['experimentId', 'recordId', 'value']
+    assert ans2['display']['unavailableColumns'] == []
+    assert ans3['display']['columns'] == ['experimentId', 'recordId', 'value', 'name']
+    assert ans3['display']['unavailableColumns'] == []
+
+
+@pytest.mark.parametrize('question,locale,expected_field', [
+    ("Filter by record-level condition field Catalyst, I haven't decided on the target value yet.", 'en', 'Catalyst'),
+    ("Filter by exact host E. coli and condition field Catalyst, though I haven't decided on the value yet.", 'en', 'Catalyst'),
+    ('按记录级条件字段 Addition:pC-HSL(uM) 筛选实验，取值我暂时还没定好，等我补充。', 'zh', 'Addition:pC-HSL(uM)'),
+    ('按记录级条件字段 "Addition:pC-HSL(uM)" 筛选实验，取值我暂时还没定好，等我补充。', 'zh', 'Addition:pC-HSL(uM)'),
+])
+def test_deferred_condition_field_handles_en_modifiers_and_parenthesized_custom_fields(question, locale, expected_field):
+    proposal = {
+        'action': {'tool': 'clarification', 'missingSlot': 'condition', 'reason': 'condition_value_deferred'},
+    }
+    handler, _ = _search_upstream()
+    client, _ = _v2_client({question: proposal}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(client, f'defer-en-paren-{locale}', question, locale=locale)
+    assert ans['status'] == 'clarification'
+    assert expected_field in ans['summary']
+    assert 'record-level' not in ans['summary']
+
+
+@pytest.mark.parametrize('question,unresolved,forbidden', [
+    ('按宿主大肠杆菌筛选实验，输出字段 experimentId，不过另一个筛选条件我还没定好，等我补充。', ['筛选条件还没定好'], 'experimentId'),
+    ('宿主大肠杆菌，不要按记录级条件字段 Catalyst 筛选，其他条件还没定好。', ['其他条件还没定好'], 'Catalyst'),
+    ('按记录级条件字段 Catalyst 和 Metal 筛选实验，但两个取值都还没定好。', ['Catalyst 和 Metal 的值还没定好'], 'Catalyst'),
+])
+def test_deferred_search_guards_block_output_columns_negated_and_multi_fields(question, unresolved, forbidden):
+    proposal = {
+        'action': {'tool': 'clarification', 'missingSlot': 'condition', 'reason': 'condition_value_deferred'},
+    }
+    handler, _ = _search_upstream()
+    client, _ = _v2_client({question: proposal}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(client, 'defer-neg-dlg', question, locale='zh')
+    assert ans['status'] == 'clarification'
+    assert forbidden not in ans['summary']
+    assert 'condition_value_deferred' not in ans['summary']
+
+    search_prop = {
+        'action': {
+            'tool': 'experiment_search',
+            'hosts': [{'value': 'Escherichia coli', 'match': 'exact'}],
+            'conditions': [],
+            'combination': 'and',
+            'sameRecord': True,
+            'resultKind': 'experiments',
+            'resultRange': 'batch',
+        },
+        'unresolvedRequirements': unresolved,
+    }
+    client2, _ = _v2_client({question: [search_prop, proposal]}, handler)
+    with client2:
+        client2.get('/assistant/capabilities')
+        ans2 = _ask(client2, 'defer-neg-search', question, locale='zh')
+    assert ans2['status'] == 'clarification'
+    assert forbidden not in ans2['summary']
+
+
+@pytest.mark.parametrize('question,locale,expected_cond', [
+    ('List experiments without registered methods where Temperature >= 30 C.', 'en', {'field': 'Temperature', 'op': 'gte', 'value': 30, 'unit': 'C', 'scope': 'record'}),
+    ('Filter by host E. coli and Temperature(C) >= 30 C.', 'en', {'field': 'Temperature', 'op': 'gte', 'value': 30, 'unit': 'C', 'scope': 'record'}),
+    ('不用附方法直接按记录级条件字段 Solvent 等于 DMSO 筛选实验。', 'zh', {'field': 'Solvent', 'op': 'eq', 'value': 'DMSO', 'unit': None, 'scope': 'record'}),
+])
+def test_unrelated_earlier_negation_and_unit_suffixed_canonical_fields_still_execute(question, locale, expected_cond):
+    hosts = [{'value': 'E. coli', 'match': 'exact'}] if 'E. coli' in question else []
+    proposal = {
+        'action': {
+            'tool': 'experiment_search',
+            'hosts': hosts,
+            'conditions': [expected_cond],
+            'combination': 'and',
+            'sameRecord': True,
+            'resultKind': 'experiments',
+            'resultRange': 'batch',
+        },
+    }
+    handler, queries = _search_upstream(items=[{
+        'experimentId': 702, 'name': 'Exp-702', 'recordIds': ['A1'], 'contextIds': [12],
+        'conditions': [{'name': expected_cond['field'], 'value': expected_cond['value'], 'unit': expected_cond['unit'] or '', 'scope': 'record', 'recordId': 'A1'}],
+        'methodId': None, 'methodName': None, 'methodState': 'unregistered', 'methodSourceState': 'null',
+    }])
+    client, _ = _v2_client({question: proposal}, handler)
+    with client:
+        client.get('/assistant/capabilities')
+        ans = _ask(client, f'search-nonneg-{locale}', question, locale=locale)
+    assert ans['status'] == 'answer'
+    assert len(queries) == 1
+
+
+def test_instead_of_current_experiment_does_not_execute_on_ignored_page():
+    q1 = 'Check the registered method for this experiment.'
+    q2 = 'Check experiment 611 instead of the current experiment.'
+    p1 = {
+        'action': {'tool': 'clarification', 'missingSlot': 'target', 'missingTarget': 'experiment'},
+    }
+    p2 = {
+        'action': {'tool': 'experiment_method', 'target': {'mode': 'id', 'type': 'experiment', 'id': '611'}},
+        'continuation': 'clarification',
+    }
+
+    def upstream(request):
+        if request.url.path == '/api/part/view':
+            return httpx.Response(200, json={'items': []})
+        if request.url.path == '/api/experiment/detail/611':
+            return httpx.Response(200, json={'ID': 611, 'name': 'Exp 611', 'methodID': 21, 'records': []})
+        if request.url.path == '/api/method/detail/21':
+            return httpx.Response(200, json={'ID': 21, 'name': 'Method 21', 'date': '2026-01-01', 'author': 'Tester', 'references': [], 'operations': []})
+        raise AssertionError(f'Unexpected GPCS request: {request.url.path}')
+
+    client, _ = _v2_client({q1: p1, q2: p2}, upstream)
+    with client:
+        client.get('/assistant/capabilities')
+        ans1 = _ask(client, 'instead-1', q1, locale='en')
+        ans2 = _ask(client, 'instead-2', q2, prior=ans1, locale='en', pageObject={'type': 'experiment', 'id': '610'})
+    assert ans1['status'] == 'clarification'
+    assert ans2['status'] == 'answer'
+    assert any(s['sourceId'] == 'experiment:611' for s in ans2['sources'])
+    assert not any(s['sourceId'] == 'experiment:610' for s in ans2['sources'])

@@ -152,11 +152,15 @@ _CANNOT_SUPPLY = re.compile(
     re.I,
 )
 _DEFERRED_VALUE = re.compile(
-    r'(?:下一轮|稍后|之后|待会|等下)(?:再)?(?:告诉|提供|给出|发|补|输入|填写)|(?:还没|尚未)(?:有)?(?:提供|给出|输入|填写|填|写)|'
-    r'\b(?:will\s+(?:send|tell|supply|provide|enter|give|add)|still\s+need\s+to\s+(?:tell|supply|provide|enter)|'
-    r'(?:have\s+not|haven[\'’]t)\s+(?:supplied|provided|entered|typed|given|added|filled\s+in|specified)|'
-    r'not\s+(?:yet\s+)?(?:supplied|provided|entered|given|specified)|'
-    r'not\s+(?:supplied|provided|entered|given|specified)\s+yet|'
+    r'(?:下一轮|稍后|之后|待会|等下|回头)(?:再)?(?:告诉|提供|给出|发|补(?:充|上)?|输入|填写)|'
+    r'等我(?:确认|定好|想好)?(?:再)?(?:补(?:充|上)?|提供|给出|告诉|发|确认|定好)|'
+    r'(?:还没|尚未|暂未)(?:有)?(?:提供|给出|输入|填写|填|写|定(?:好)?|确定|决定|想好|敲定|指定)|'
+    r'\b(?:will\s+(?:send|tell|supply|provide|enter|give|add|confirm|decide)|'
+    r'still\s+need\s+to\s+(?:tell|supply|provide|enter|decide|confirm)|'
+    r'(?:have\s+not|haven[\'’]t)\s+(?:supplied|provided|entered|typed|given|added|filled\s+in|specified|decided|chosen|settled|finalized|confirmed)|'
+    r'not\s+(?:yet\s+)?(?:supplied|provided|entered|given|specified|decided|chosen|settled|finalized|confirmed)|'
+    r'not\s+(?:supplied|provided|entered|given|specified|decided|chosen|settled|finalized|confirmed)\s+yet|'
+    r'wait\s+(?:until\s+(?:I|we)|for\s+(?:me|us)\s+to)\s+(?:supply|provide|give|confirm|decide|add|send)|'
     r'supply\s+that\s+entry\s+next)\b',
     re.I,
 )
@@ -306,6 +310,21 @@ def _canonical_field(field: str, wording: str) -> tuple[str, str]:
     return stripped, stripped
 
 
+_LOCAL_FIELD_NEGATION = re.compile(
+    r"(?:(?:不要|不用|不必|无需|别|不按|忽略|去掉|排除)(?:\s*(?:再)?(?:按|以|根据|用|筛选|过滤))?|"
+    r"\b(?:not|never|without|exclud(?:e|es|ing)|(?:do|does|did)\s+not|(?:don|doesn|didn)['’]t)"
+    r"(?:\s+(?:filter(?:ing)?|restrict(?:ing)?|search(?:ing)?))?(?:\s+(?:by|on|for|with))?(?:\s+the)?)"
+    r"(?:\s*(?:(?:记录级|实验级|全局|整体)?(?:环境)?条件(?:字段)?(?:\s*[:：])?|"
+    r"(?:(?:record|experiment)[-\s]+level\s+)?condition(?:\s+field)?))?$",
+    re.I,
+)
+_DEFERRED_DISPLAY_PREFIX = re.compile(r'(?:输出|展示|显示|返回|保留|包含|表头|列名)\s*(?:的\s*)?$', re.I)
+
+
+def _field_clause_negated(before: str) -> bool:
+    return bool(_LOCAL_FIELD_NEGATION.search(before.rstrip()))
+
+
 def _field_appears_positively(canon_field: str, wording: str) -> bool:
     """Verify the condition field or its alias occurs as a filter (quoted or unquoted, not header/negated)."""
     names = [canon_field, *_FIELD_TO_ALIASES.get(canon_field.casefold(), ())]
@@ -320,7 +339,7 @@ def _field_appears_positively(canon_field: str, wording: str) -> bool:
             before = clause[:quote.start()]
             if display_operand(before, clause[quote.end():]):
                 continue
-            if re.search(r'(?:不要|不用|无需|不按|忽略|去掉|排除)\s*(?:筛选|按)?\s*$', before):
+            if _field_clause_negated(before):
                 continue
             return True
     plain = QUOTED_NAME.sub(' ', wording)
@@ -329,14 +348,15 @@ def _field_appears_positively(canon_field: str, wording: str) -> bool:
             continue
         for name in names:
             if name.isascii():
-                pat = re.compile(r'(?<![A-Za-z0-9_])' + re.escape(name) + r'(?![A-Za-z0-9_])', re.I)
+                right = r'(?![A-Za-z0-9_])' if canon_field.casefold() in _CANONICAL_KNOWN_FIELDS else r'(?![A-Za-z0-9_(])'
+                pat = re.compile(r'(?<![A-Za-z0-9_])' + re.escape(name) + right, re.I)
             else:
                 pat = re.compile(re.escape(name))
             for match in pat.finditer(clause):
                 before = clause[:match.start()]
                 if display_operand(before, clause[match.end():]):
                     continue
-                if re.search(r'(?:不要|不用|无需|不按|忽略|去掉|排除)\s*(?:筛选|按)?\s*$', before):
+                if _field_clause_negated(before):
                     continue
                 return True
     return False
@@ -351,7 +371,47 @@ _LITERAL_HOST_CUE = re.compile(
 _DEFERRED_FIELD_STOPWORDS = frozenset({
     'the', 'a', 'an', 'this', 'that', 'same', 'exact', 'literal', 'missing', 'required',
     'custom', 'pending', 'condition', 'record', 'level', 'string', 'entry', 'input', 'one',
+    'target', 'field', 'value', 'host', 'other', 'another',
+    'record-level', 'experiment-level', 'global', 'overall', 'effective', 'environmental',
+    'and', 'or', 'by', 'on', 'for', 'with', 'in', 'of', 'using',
+    'experimentid', 'methodid', 'recordid', 'doi', 'pmid',
 })
+_DEFERRED_FIELD_IDENT = r'[A-Za-z][A-Za-z0-9_.:-]{0,59}(?:\([A-Za-z0-9_./%+-]{1,20}\))?'
+_DEFERRED_FIELD_QUOTES = re.compile(rf'["“「『‘\']({_DEFERRED_FIELD_IDENT})["”」』’\']')
+_COORDINATED_DEFERRED_FIELD = re.compile(
+    rf'\s*(?:[、和及与]|以及|\band\b)\s*(?<![A-Za-z0-9_])({_DEFERRED_FIELD_IDENT})(?![A-Za-z0-9_(])',
+    re.I,
+)
+_LEADING_COORDINATED_FIELD = re.compile(
+    rf'(?<![A-Za-z0-9_])({_DEFERRED_FIELD_IDENT})(?![A-Za-z0-9_(])\s*(?:[、和及与]|以及|\band\b)\s*$',
+    re.I,
+)
+_PREFIX_DEFERRED_FIELD_IN_WORDING = re.compile(
+    rf'(?:(?:记录级|实验级|全局|整体)?(?:环境)?条件字段)\s*(?:[:：]\s*)?(?<![A-Za-z0-9_])({_DEFERRED_FIELD_IDENT})(?![A-Za-z0-9_(])|'
+    rf'\b(?:(?:record|experiment)[-\s]+level\s+)?condition\s+field\s+(?<![A-Za-z0-9_])({_DEFERRED_FIELD_IDENT})(?![A-Za-z0-9_(])',
+    re.I,
+)
+_POSTPOSED_DEFERRED_FIELD_IN_WORDING = re.compile(
+    rf'(?:按|以|根据)\s*(?<![A-Za-z0-9_])({_DEFERRED_FIELD_IDENT})(?![A-Za-z0-9_(])\s*条件字段|'
+    rf'\b(?:by|on|for)\s+(?:the\s+)?(?<![A-Za-z0-9_])({_DEFERRED_FIELD_IDENT})(?![A-Za-z0-9_(])\s+condition\s+field\b|'
+    rf'(?<![A-Za-z0-9_])({_DEFERRED_FIELD_IDENT})(?![A-Za-z0-9_(])\s+condition\s+field\b',
+    re.I,
+)
+_DEFERRED_ITEM_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        rf'(?<![A-Za-z0-9_])({_DEFERRED_FIELD_IDENT})(?![A-Za-z0-9_(])\s*(?:的\s*(?:目标)?(?:取)?值|(?:目标)?(?:取)?值|条件|筛选|未|还没|尚未)',
+        re.I,
+    ),
+    re.compile(
+        rf'(?<![A-Za-z0-9_])({_DEFERRED_FIELD_IDENT})(?![A-Za-z0-9_(])\s+(?:(?:target\s+)?(?:value|entry|constraint|filter)|not\s+(?:yet\s+)?(?:provided|decided|specified|given|supplied|chosen|confirmed|set))',
+        re.I,
+    ),
+    re.compile(
+        rf'(?:\bfor\s+(?:the\s+)?|(?:条件字段|条件)\s*)(?<![A-Za-z0-9_])({_DEFERRED_FIELD_IDENT})(?![A-Za-z0-9_(])',
+        re.I,
+    ),
+    re.compile(rf'^\s*({_DEFERRED_FIELD_IDENT})\s*$', re.I),
+)
 
 
 def _normalize_host_list(hosts: list[Host], wording: str) -> tuple[list[Host], str | None]:
@@ -903,21 +963,79 @@ def _extract_deferred_field(proposal: V2Proposal, wording: str) -> str | None:
             if _field_appears_positively(canon, wording):
                 return canon
     if _DEFERRED_VALUE.search(plain):
+        found: list[str] = []
         for item in proposal.unresolvedRequirements:
+            item_unquoted = _DEFERRED_FIELD_QUOTES.sub(lambda m: m[1], item)
             for alias, canon in _EXTRA_FIELD_ALIASES.items():
-                if (alias in item or re.search(r'\b' + re.escape(canon) + r'\b', item, re.I)) and _field_appears_positively(canon, wording):
-                    return canon
-            for pat in (
-                r'\b([A-Za-z][A-Za-z0-9_.-]{1,59})\b\s+(?:value|constraint|filter|not\s+(?:yet\s+)?provided)',
-                r'\bfor\s+(?:the\s+)?([A-Za-z][A-Za-z0-9_.-]{1,59})\b',
-            ):
-                for m in re.finditer(pat, item, re.I):
+                if (alias in item or re.search(r'(?<![A-Za-z0-9_])' + re.escape(canon) + r'(?![A-Za-z0-9_(])', item_unquoted, re.I)) and _field_appears_positively(canon, wording):
+                    found.append(canon)
+            for pat in _DEFERRED_ITEM_PATTERNS:
+                for m in pat.finditer(item_unquoted):
                     cand = m[1]
-                    if cand.casefold() in _DEFERRED_FIELD_STOPWORDS:
+                    if len(cand) > 60 or cand.casefold() in _DEFERRED_FIELD_STOPWORDS:
                         continue
                     canon, _ = _canonical_field(cand, wording)
                     if _field_appears_positively(canon, wording):
-                        return canon
+                        found.append(canon)
+                    lead_pos = m.start(1)
+                    while lead := _LEADING_COORDINATED_FIELD.search(item_unquoted[:lead_pos]):
+                        extra = lead[1]
+                        lead_pos = lead.start(1)
+                        if len(extra) <= 60 and extra.casefold() not in _DEFERRED_FIELD_STOPWORDS:
+                            extra_canon, _ = _canonical_field(extra, wording)
+                            if _field_appears_positively(extra_canon, wording):
+                                found.append(extra_canon)
+        unique_from_items = list(dict.fromkeys(found))
+        if len(unique_from_items) == 1:
+            return unique_from_items[0]
+        if len(unique_from_items) > 1:
+            return None
+        if proposal.unresolvedRequirements:
+            bound = {c.field.casefold() for c in action.conditions}
+            unquoted_wording = _DEFERRED_FIELD_QUOTES.sub(lambda m: m[1], wording)
+            scan_text = QUOTED_NAME.sub(' ', unquoted_wording)
+            candidates: list[str] = []
+            prefix_spans: list[tuple[int, int]] = []
+            for m in _PREFIX_DEFERRED_FIELD_IN_WORDING.finditer(scan_text):
+                cand = next((g for g in m.groups() if g), '')
+                prefix_spans.append(m.span())
+                if not cand or len(cand) > 60 or cand.casefold() in _DEFERRED_FIELD_STOPWORDS:
+                    continue
+                if _DEFERRED_DISPLAY_PREFIX.search(scan_text[:m.start()]) or display_operand(scan_text[:m.start()], scan_text[m.end():]):
+                    continue
+                canon, _ = _canonical_field(cand, wording)
+                if canon.casefold() not in bound and _field_appears_positively(canon, wording):
+                    candidates.append(canon)
+                tail_pos = m.end()
+                while coord := _COORDINATED_DEFERRED_FIELD.match(scan_text, tail_pos):
+                    extra = coord[1]
+                    tail_pos = coord.end()
+                    if len(extra) <= 60 and extra.casefold() not in _DEFERRED_FIELD_STOPWORDS:
+                        extra_canon, _ = _canonical_field(extra, wording)
+                        if extra_canon.casefold() not in bound and _field_appears_positively(extra_canon, wording):
+                            candidates.append(extra_canon)
+            for m in _POSTPOSED_DEFERRED_FIELD_IN_WORDING.finditer(scan_text):
+                if any(s < m.end() and m.start() < e for s, e in prefix_spans):
+                    continue
+                cand = next((g for g in m.groups() if g), '')
+                if not cand or len(cand) > 60 or cand.casefold() in _DEFERRED_FIELD_STOPWORDS:
+                    continue
+                if _DEFERRED_DISPLAY_PREFIX.search(scan_text[:m.start()]) or display_operand(scan_text[:m.start()], scan_text[m.end():]):
+                    continue
+                canon, _ = _canonical_field(cand, wording)
+                if canon.casefold() not in bound and _field_appears_positively(canon, wording):
+                    candidates.append(canon)
+                tail_pos = m.end()
+                while coord := _COORDINATED_DEFERRED_FIELD.match(scan_text, tail_pos):
+                    extra = coord[1]
+                    tail_pos = coord.end()
+                    if len(extra) <= 60 and extra.casefold() not in _DEFERRED_FIELD_STOPWORDS:
+                        extra_canon, _ = _canonical_field(extra, wording)
+                        if extra_canon.casefold() not in bound and _field_appears_positively(extra_canon, wording):
+                            candidates.append(extra_canon)
+            unique = list(dict.fromkeys(candidates))
+            if len(unique) == 1:
+                return unique[0]
     return None
 
 

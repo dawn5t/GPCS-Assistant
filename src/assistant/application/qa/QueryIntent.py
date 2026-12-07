@@ -82,6 +82,55 @@ REVERSE_ID = re.compile(
 NUMBERED_ENTITY = re.compile(
     rf'(?<![0-9A-Za-z_.+\-/{_ZH_NUMBER_CHARS}])(?P<id>{_ID_TOKEN})\s*号\s*(?:的\s*)?(?P<kind>{ENTITY})', re.I,
 )
+_SENTENCE_END = re.compile(r'[。；;！？!?\n]|\.(?=\s|$)')
+_SPAN_MATCH = re.compile(r'[\s\S]+')
+_PAREN_LABELLED_ID = re.compile(
+    rf'[（(]\s*(?P<label>(?:(?:编号|号|ID|\bnumber\b|\bno\.){_NUMBER_LABEL_SUFFIX})|#\s*)'
+    rf'(?P<id>{_ID_TOKEN}){ID_END}\s*[）)]', re.I,
+)
+_APPOSITIVE_LABELLED_ID = re.compile(
+    rf'(?:[，,]\s*|\s+[-–—]\s+)(?P<label>(?:(?:编号|ID|\bnumber\b|\bno\.){_NUMBER_LABEL_SUFFIX})|#\s*)'
+    rf'(?P<id>{_ID_TOKEN}){ID_END}', re.I,
+)
+_ANCHOR_OWNER = re.compile(
+    rf'(?P<kind>{ENTITY})|(?P<non_entity>样本|记录|\bsample\b|\brecord\b)', re.I,
+)
+_FOLLOWING_ENTITY_OWNER = re.compile(
+    rf'\s*(?:(?:号?的|号(?:\s*{_CHINESE_DEMONSTRATIVE})?|{_CHINESE_DEMONSTRATIVE})\s*|of\s+|for\s+)?(?:{ENTITY})',
+    re.I,
+)
+_QUALIFIED_GAP_FORBIDDEN = re.compile(
+    r'[，,。；;！？!?\n]|(?:关联|相关|测量|登记|忽略|不要|不用|不是|并非|排除|改查|换查|页面|表头|列名|字段|条件|'
+    r'宿主|质粒|菌株|载体|文献|论文|用的|对应的|或(?:者)?|和|与|及|以及|把|将|并)|'
+    r'\b(?:associated|related|measured|registered|ignore|exclude|skip|drop|instead|from|where|which|that|page|'
+    r'not|never|or|and|with|using|for|of|by|as|host|strain|plasmid|vector|paper|literature|citation|column|header|field|condition)\b',
+    re.I,
+)
+_PAGE_OWNER_GAP = re.compile(
+    r'^(?:(?:(?:currently|now)\s+)?(?:open|opened|shown|displayed|viewed)\s+)?on\s+(?:this|the\s+current)\s+page$|'
+    r'^(?:在)?当前页(?:面)?(?:中|上|里)?(?:(?:正在)?(?:打开|显示|查看|浏览))?的?$',
+    re.I,
+)
+_ENTITY_NAME_GAP = re.compile(
+    r'^(?:(?:(?:的\s*)?(?:名称|名字)(?:\s*(?:为|是|叫))?|(?:的\s*)?(?:为|是|叫))\s*'
+    r'|(?:named|called|titled|with\s+name|name|title)\s+)?'
+    r'(?:(?:[^\s，,。；;！？!?（）()=<>!≠]|\([^\n()]{1,24}\)){1,48})?$',
+    re.I,
+)
+_CONTRAST_RESET = re.compile(
+    r'(?:但是?|不过|而是|改为|改查|只查|\b(?:but|however)\b|\binstead\b(?!\s+of\b)|\brather\b(?!\s+than\b))',
+    re.I,
+)
+_EXCLUDED_REF_PREFIX = re.compile(
+    r"(?:忽略|不要|不用|不必|无需|别|不按|不是|排除|跳过|"
+    r"\b(?:instead\s+of|rather\s+than|ignore|ignoring|skip|skipping|exclude|excluding|not|never|(?:do|does|did)\s+not|(?:don|doesn|didn)['’]t)\b)",
+    re.I,
+)
+_ENGLISH_PAGE_REF = re.compile(
+    rf'(?:{ENTITY})\s+(?:(?:(?:currently|now)\s+)?(?:open|opened|shown|displayed|viewed)\s+)?on\s+(?:this|the\s+current)\s+page\b|'
+    r'^\s*(?:please\s+)?(?:use|check|read|look\s+up)\s+(?:the\s+)?current\s+page\b',
+    re.I,
+)
 
 _RECORD_NOUN = r'(?:测量)?记录|\b(?:measurement\s+)?(?:record|row)\b'
 _RECORD_PARENT_LINK = (
@@ -144,7 +193,7 @@ _TYPED_REFERENCES = (
         rf'(?:刚才|上一轮|上次)(?:查(?:询)?(?:过)?)?(?:问(?:过)?)?(?:的)?(?:[这那][个项])?\s*(?P<kind>{ENTITY})|'
         rf'\b(?:the\s+)?(?:previous|previously\s+queried|prior|earlier)\s+(?P<english>{ENTITY})', re.I)),
     ('page', re.compile(
-        rf'(?:当前(?:页(?:面)?)?|本页)(?:的)?(?:[这那][个项])?\s*(?P<kind>{ENTITY})|'
+        rf'(?:当前(?:页(?:面)?)?|本页)(?:中|上|里)?(?:(?:正在)?(?:打开|显示|查看|浏览))?(?:的)?(?:[这那][个项])?\s*(?P<kind>{ENTITY})|'
         rf'\b(?:the\s+)?current\s+(?P<english>{ENTITY})', re.I)),
     ('demonstrative', re.compile(
         rf'(?:这(?:个|项)|那(?:个|项)|该)\s*(?P<kind>{ENTITY})|'
@@ -289,6 +338,62 @@ def _cited_spans(text: str, evidence: tuple[str, ...]) -> list[tuple[int, int]]:
     return [span.span() for quote in evidence if quote for span in re.finditer(re.escape(quote), text)]
 
 
+def _qualified_labelled_mentions(text: str, claimed_spans: list[tuple[int, int]]) -> list[tuple[ObjectRef, re.Match[str]]]:
+    """Attach parenthetical or appositive labelled IDs to their rightmost owning entity noun."""
+    results: list[tuple[ObjectRef, re.Match[str]]] = []
+    used_spans = list(claimed_spans)
+
+    def _overlaps(start: int, end: int) -> bool:
+        return any(s < end and start < e for s, e in used_spans)
+
+    for is_appositive, anchor_pattern in ((False, _PAREN_LABELLED_ID), (True, _APPOSITIVE_LABELLED_ID)):
+        clause_break = _SENTENCE_END if is_appositive else _TARGET_CLAUSE_END
+        for anchor in anchor_pattern.finditer(text):
+            id_start, id_end = anchor.span('id')
+            if _overlaps(id_start, id_end):
+                continue
+            if (_QUANTITY_PREFIX.search(text[:id_start])
+                    or _QUANTITY_SUFFIX.match(text, id_end)):
+                continue
+            if is_appositive and _FOLLOWING_ENTITY_OWNER.match(text, anchor.end()):
+                continue
+            clause_start = 0
+            for sep in clause_break.finditer(text, 0, anchor.start()):
+                clause_start = sep.end()
+            owners = list(_ANCHOR_OWNER.finditer(text, clause_start, anchor.start()))
+            if not owners:
+                continue
+            owner = owners[-1]
+            if owner['non_entity'] is not None or _overlaps(owner.start(), owner.end()):
+                continue
+            gap = text[owner.end():anchor.start()]
+            if len(gap) > 64:
+                continue
+            stripped = gap.strip()
+            if is_appositive:
+                if not _ENTITY_NAME_GAP.fullmatch(stripped) or _QUALIFIED_GAP_FORBIDDEN.search(stripped) or _DISPLAY_TARGET.search(stripped):
+                    continue
+            else:
+                if not _PAGE_OWNER_GAP.fullmatch(stripped):
+                    if not _ENTITY_NAME_GAP.fullmatch(stripped) or _QUALIFIED_GAP_FORBIDDEN.search(stripped) or _DISPLAY_TARGET.search(stripped):
+                        continue
+            prefix = _TARGET_CLAUSE_END.split(text[:owner.start()])[-1]
+            tail = text[anchor.end():]
+            if display_operand(prefix, tail) or _NAME_OPERAND.search(prefix):
+                continue
+            identity = _identifier_digits(anchor['id'], labelled=True)
+            if identity is None:
+                continue
+            if not identity or len(identity) > 20:
+                raise QueryError('number_invalid')
+            span_match = _SPAN_MATCH.match(text, owner.start(), anchor.end())
+            assert span_match is not None
+            kind = entity_kind(owner['kind'])
+            used_spans.append((owner.start(), anchor.end()))
+            results.append((ObjectRef(type=kind, id=identity), span_match))
+    return results
+
+
 def numbered_mentions(question: str, *, target_evidence: tuple[str, ...] = (),
                       reference_kind: TargetKind | None = None,
                       literal_operands: bool = False,
@@ -299,6 +404,7 @@ def numbered_mentions(question: str, *, target_evidence: tuple[str, ...] = (),
     cited_kinds: set[EntityKind] = set()
     mentions: list[tuple[ObjectRef, re.Match[str]]] = []
     without_known_tail: list[tuple[ObjectRef, re.Match[str]]] = []
+    claimed_spans: list[tuple[int, int]] = []
     for pattern in (REVERSE_ID, NUMBERED_ENTITY, FORWARD_ID):
         for match in pattern.finditer(text):
             if pattern is not FORWARD_ID and NON_ENTITY_NUMBER.search(text[:match.start()]):
@@ -341,12 +447,14 @@ def numbered_mentions(question: str, *, target_evidence: tuple[str, ...] = (),
                 continue
             if selected_operand and (kind == request_kind or any(start <= match.start() and match.end() <= end for start, end in cited_spans)):
                 cited_kinds.add(kind)
+            claimed_spans.append(match.span())
             target_mentions = mentions if known_mention else without_known_tail
             target_mentions.append((ObjectRef(type=kind, id=identity), match))
     # A quote can establish a typed operand without classifying its next verb.
     # Keep unquoted alternatives of that type visible to conflict detection.
     mentions.extend((ref, span) for ref, span in without_known_tail
                     if ref.type in cited_kinds or ref.type == reference_kind or ref.type == request_kind)
+    mentions.extend(_qualified_labelled_mentions(text, claimed_spans))
     return mentions
 
 
@@ -376,7 +484,7 @@ _TARGET_NAME_PREFIX = re.compile(
 _COORDINATED_TARGET = re.compile(r'\s*(?:[、和及,，]|或(?:者)?|and|or)\s*', re.I)
 _UNQUOTED_ALTERNATIVE = re.compile(r'\s*(?:[、和及]|或(?:者)?|\b(?:and|or)\b)\s*[^\s，,。；;！？!?]', re.I)
 _DISPLAY_TARGET = re.compile(
-    r'表头|列名|\b(?:header|caption|column\s+(?:name|label|heading|title)|table\s+(?:heading|title))\b', re.I,
+    r'表头|列名|\b(?:header|caption|column\s+(?:name|label|heading|header|title)|table\s+(?:heading|title))\b', re.I,
 )
 _DISPLAY_ID_PREFIX = re.compile(
     rf'{_DISPLAY_TARGET.pattern}\s*(?:(?:为|是|写(?:成|作|为)?|叫|[:=])|'
@@ -684,13 +792,23 @@ def record_reference_matches(question: str, identity: str, experiment_id: str | 
     return not parents or parents == {experiment_id}
 
 
+def _is_negated_reference(text: str, pos: int) -> bool:
+    """Return True when the local clause prefix before pos explicitly excludes/ignores the reference."""
+    prefix = _TARGET_CLAUSE_END.split(text[:pos])[-1]
+    segment = prefix
+    for reset in _CONTRAST_RESET.finditer(prefix):
+        segment = prefix[reset.end():]
+    return bool(_EXCLUDED_REF_PREFIX.search(segment))
+
+
 def typed_reference(question: str) -> Target | None:
     """Recognize the explicit scope of common typed demonstratives."""
     question = without_format_examples(question)
     text = QUOTED_NAME.sub(lambda quote: ' ' * len(quote[0]), question)
     for reference, pattern in _TYPED_REFERENCES:
-        match = pattern.search(text)
-        if match:
+        for match in pattern.finditer(text):
+            if _is_negated_reference(text, match.start()):
+                continue
             return Target(mode='reference', type=entity_kind(match['kind'] or match['english']), reference=reference)
     return None
 
@@ -720,7 +838,7 @@ def pauses_lookup(question: str) -> bool:
 
 def explicit_context_scope(question: str) -> str | None:
     question = without_format_examples(question)
-    question = QUOTED_NAME.sub(lambda match: ' ' * len(match[0]), without_format_examples(question))
+    question = QUOTED_NAME.sub(lambda match: ' ' * len(match[0]), question)
     target = typed_reference(question)
     if target and target.reference in ('page', 'previous'):
         return target.reference
@@ -729,8 +847,7 @@ def explicit_context_scope(question: str) -> str | None:
     short = short_context_scope(first_clause)
     if short:
         return short
-    if re.search(rf'(?:当前页(?:面)?|本页)(?:中|上)?的\s*(?:{ENTITY})|'
-                 rf'(?:{ENTITY})\s+on\s+(?:this|the\s+current)\s+page\b|'
-                 r'^\s*(?:please\s+)?(?:use|check|read|look\s+up)\s+(?:the\s+)?current\s+page\b', first_clause, re.I):
-        return 'page'
+    for match in _ENGLISH_PAGE_REF.finditer(question):
+        if not _is_negated_reference(question, match.start()):
+            return 'page'
     return None
