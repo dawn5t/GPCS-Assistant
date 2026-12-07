@@ -66,9 +66,13 @@ class Settings(BaseSettings):
     conversation_turns: int = Field(default=100, ge=1)
 
     gpcs_concurrency: int = Field(default=3, ge=1)
+    # Legacy orchestrator per-turn model call limit; v2 uses effective_model_calls().
     model_calls: int = Field(default=2, ge=1, le=2)
     query_orchestrator_mode: Literal['legacy', 'v2'] = 'legacy'
     max_agent_steps: int = Field(default=3, ge=1, le=3)
+    # Optional explicit cap for v2 turns; defaults to 4 via effective_model_calls()
+    # while planning steps remain capped by max_agent_steps (3), reserving the 4th
+    # call strictly for optional measurements summarization.
     max_model_calls: int | None = Field(default=None, ge=1, le=4)
     chat_reply_chars: int = Field(default=500, ge=100, le=4000)
     tool_limit: int = Field(default=6, ge=1)
@@ -155,3 +159,13 @@ class Settings(BaseSettings):
         self.model_url = self.model_url or HttpUrl(base)
         self.model_name = self.model_name or model
         return self
+
+    def effective_model_calls(self) -> int:
+        """
+        Return the total per-turn model call cap for the active orchestrator mode.
+        Legacy keeps model_calls (default 2); v2 defaults to 4 when max_model_calls
+        is unset so optional measurements summaries are not starved after retries.
+        """
+        if self.query_orchestrator_mode == 'v2':
+            return self.max_model_calls if self.max_model_calls is not None else 4
+        return self.model_calls

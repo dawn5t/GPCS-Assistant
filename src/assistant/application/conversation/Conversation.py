@@ -1,11 +1,12 @@
 """Single-process bounded sessions and idempotent in-flight tasks."""
 import asyncio
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from collections.abc import Awaitable, Callable
 from typing import Literal
 from assistant.contracts.Contracts import Answer, Notice, Query
 from assistant.infrastructure.History import History
+from assistant.application.query.AgentProtocol import TerminalCall
 from assistant.application.query.QueryPlan import DataIntent
 from assistant.Settings import Settings
 from assistant.application.query.QueryPlan import MissingSlot, PlannedQuery, PlanUnverified, QueryPlan, SessionObject, Target, TargetKind, UnverifiedDraft
@@ -26,6 +27,7 @@ class PendingChoice:
     plan: QueryPlan | None = None
     scopes: dict[str, Literal['page', 'previous']] = field(default_factory=dict)
     method_directory: bool = False
+    terminal_call: TerminalCall | None = None
 
 @dataclass
 class PendingQuery:
@@ -59,6 +61,46 @@ class AssociationTurn:
     tool: Literal['part_experiments', 'measurements']
 
 
+TurnStatus = Literal['answer', 'empty', 'partial', 'sources_only', 'clarification', 'unsupported', 'failed']
+
+
+@dataclass(frozen=True)
+class CandidateDigest:
+    candidate_id: str
+    entity_type: TargetKind
+    entity_id: str
+    name: str
+    experiment_id: str | None = None
+    sample_id: str | None = None
+    reference_scope: Literal['page', 'previous'] | None = None
+
+
+@dataclass(frozen=True)
+class ActiveTask:
+    status: Literal['awaiting_slot', 'awaiting_candidate', 'executed', 'failed']
+    base_call: TerminalCall | None
+    bound_target: SessionObject | None = None
+    missing_slots: tuple[MissingSlot, ...] = ()
+    missing_target: TargetKind | None = None
+    condition_field: str | None = None
+    condition_options: tuple[str, ...] = ()
+    origin_page: SessionObject | None = None
+    origin_question: str = ''
+    requested_field_map: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class TurnDigest:
+    turn: int
+    user_message: str
+    page_object: SessionObject | None
+    status: TurnStatus
+    tool: str | None
+    summary_hint: str
+    verified_entities: tuple[SessionObject, ...] = ()
+    offered_candidates: tuple[CandidateDigest, ...] = ()
+
+
 @dataclass
 class QueryState:
     pending: PendingChoice | None = None
@@ -73,6 +115,10 @@ class QueryState:
     failed_draft: UnverifiedDraft | None = None
     attempting_plan: PlannedQuery | None = None
     association_turns: list[AssociationTurn] = field(default_factory=list)
+    active_task: ActiveTask | None = None
+    last_executed_task: ActiveTask | None = None
+    recent_turns: list[TurnDigest] = field(default_factory=list)
+    attempting_task: ActiveTask | None = None
 
 
 @dataclass
@@ -194,6 +240,7 @@ class Conversations:
                     raise Failure(409, 'conversation_expired', 'Conversation session was revoked.')
                 self.verify_authorization(epoch)
                 proposed.attempting_plan = None
+                proposed.attempting_task = None
                 if proposed.failed_request is None:
                     proposed.failed_draft = None
                 s.query = proposed
@@ -213,6 +260,21 @@ class Conversations:
                         s.query.failed_request = body
                         s.query.failed_plan = proposed.attempting_plan
                         s.query.failed_draft = exc.draft if isinstance(exc, PlanUnverified) else None
+                        if self.config.query_orchestrator_mode == 'v2':
+                            if proposed.attempting_task is not None:
+                                s.query.active_task = replace(proposed.attempting_task, status='failed')
+                            elif (s.query.active_task is None
+                                  or s.query.active_task.status not in ('awaiting_slot', 'awaiting_candidate')):
+                                origin_page: SessionObject | None = (
+                                    {'type': body.pageObject.type, 'id': body.pageObject.id}
+                                    if body.pageObject is not None else None
+                                )
+                                s.query.active_task = ActiveTask(
+                                    status='failed',
+                                    base_call=None,
+                                    origin_page=origin_page,
+                                    origin_question=body.message[:2000],
+                                )
                         exc.retry_conversation = cid
                 elif (exc.code in ('source_changed', 'search_changed') and body.pageCursor
                       and s.query.pending_page and body.pageCursor == s.query.pending_page.token):

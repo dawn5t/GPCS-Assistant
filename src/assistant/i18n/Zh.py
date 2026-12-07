@@ -111,6 +111,7 @@ MESSAGES: dict[str, str] = {
     'association_context_measurements': '可以按你指定的关联范围列实验清单，按实验编号查看该实验的全部测量，或只查直接关联或经背景关联记录。你想查哪一种？',
     'legacy_context_association': '当前服务无法核实排除直接关联后的实验集合。可以查询直接关联实验、两类关联实验或经背景关联的测量记录。',
     'missing_condition_value': '请提供{field}的值。',
+    'missing_record': '请提供要查询的记录编号。',
     'missing_record_in_new_experiment': '要查新实验里的哪条记录？请提供记录编号。',
     'missing_condition_to_remove': '你想去掉哪条条件？请指出字段或上、下限。',
     'condition_field_ambiguous': '这个值对应哪个条件字段？',

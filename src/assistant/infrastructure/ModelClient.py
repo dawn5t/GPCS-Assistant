@@ -1,6 +1,7 @@
 """Bounded structured requests to one configured model origin."""
-import json
 import asyncio
+from collections.abc import Sequence
+import json
 import logging
 from time import perf_counter
 
@@ -8,6 +9,12 @@ import httpx
 from pydantic import ValidationError
 
 logger = logging.getLogger('uvicorn.error')
+
+# Cap raw response text retained for same-turn Schema ValidationError feedback;
+# never logged and strictly bounded to protect follow-up prompt budgets.
+MAX_RAW_TEXT_CHARS = 2000
+_ALLOWED_TURN_ROLES = frozenset(('user', 'assistant'))
+
 
 class Model:
     def __init__(self,config,transport=None,deadline=None,*,request_id=None,call_limit=None):
@@ -17,20 +24,55 @@ class Model:
         self.deadline=deadline or perf_counter()+config.turn_timeout_seconds
         self.request_id = request_id
         self.last_failure = None
+        self.last_raw_text: str | None = None
         self.validation_errors: list[str] = []
 
     async def structured(self, instruction, payload, schema, *, max_output_tokens: int | None = None, timeout_seconds: float | None = None):
+        return await self.structured_messages(
+            instruction,
+            [{'role': 'user', 'content': json.dumps(payload, ensure_ascii=False)}],
+            schema,
+            max_output_tokens=max_output_tokens,
+            timeout_seconds=timeout_seconds,
+        )
+
+    async def structured_messages(
+        self,
+        instruction: str,
+        messages: Sequence[dict[str, str]],
+        schema,
+        *,
+        max_output_tokens: int | None = None,
+        timeout_seconds: float | None = None,
+    ):
+        """
+        Send a bounded multi-turn structured JSON request without mutating caller messages.
+
+        Caller messages may use only 'user' or 'assistant' roles with nonempty strings.
+        """
         self.last_failure = None
-        self.validation_errors: list[str] = []
+        self.last_raw_text = None
+        self.validation_errors = []
+        if not messages:
+            raise ValueError('structured_messages requires at least one turn message.')
+        copied_turns: list[dict[str, str]] = []
+        for item in messages:
+            role = item.get('role') if isinstance(item, dict) else None
+            content = item.get('content') if isinstance(item, dict) else None
+            if role not in _ALLOWED_TURN_ROLES or not isinstance(content, str) or not content:
+                raise ValueError('Each message must have role in (user, assistant) and nonempty string content.')
+            copied_turns.append({'role': role, 'content': content})
         if not self.config.model_url or not self.config.model_name or self.calls>=self.call_limit:
             return None
         self.calls+=1
         started = perf_counter()
         status, failure, response_model = None, None, None
         input_tokens, output_tokens = None, None
-        messages=[{'role':'system','content':instruction+' Return only a JSON object matching this schema: '+json.dumps(schema.model_json_schema())},
-                  {'role':'user','content':json.dumps(payload,ensure_ascii=False)}]
-        body={'model':self.config.model_name,'messages':messages,'stream':False}
+        wire_messages=[
+            {'role':'system','content':instruction+' Return only a JSON object matching this schema: '+json.dumps(schema.model_json_schema())},
+            *copied_turns,
+        ]
+        body={'model':self.config.model_name,'messages':wire_messages,'stream':False}
         if self.config.model_protocol=='openai':
             path='/chat/completions'; body['response_format']={'type':'json_object'}; body['temperature']=0
         else:
@@ -83,6 +125,10 @@ class Model:
                     failure = 'incomplete_output'
                     return None
                 text = data['message']['content']
+            if not isinstance(text, str):
+                failure = 'TypeError'
+                return None
+            self.last_raw_text = text[:MAX_RAW_TEXT_CHARS]
             return schema.model_validate_json(text)
         except ValidationError as exc:
             failure = 'ValidationError'

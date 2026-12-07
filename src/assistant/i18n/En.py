@@ -111,6 +111,7 @@ MESSAGES: dict[str, str] = {
     'association_context_measurements': 'I can list experiments with the specified association, show all measurements of one experiment by ID, or show only the records matching the association. Which would you like?',
     'legacy_context_association': 'The current service cannot verify the experiment set after excluding direct associations. You can query direct associations, both kinds of associated experiments, or measurement records associated through genetic context.',
     'missing_condition_value': 'What value should I use for {field}?',
+    'missing_record': 'Please provide the record ID to look up.',
     'missing_record_in_new_experiment': 'Which record ID should I read in the new experiment?',
     'missing_condition_to_remove': 'Which condition should I remove? Specify the field or the upper or lower bound.',
     'condition_field_ambiguous': 'Which field does this value belong to?',
