@@ -1354,3 +1354,254 @@ def test_b03_reference_scope_conflict_natural_language_selection_and_name_drift_
             message='选编号 48 那个',
         ))
         assert r2.status_code == 409 and r2.json()['code'] == 'candidate_changed'
+
+
+def test_b04_default_all_range_multipage_search_revision_and_explicit_batch_paging():
+    from assistant.application.conversation.Conversation import ActiveTask, QueryState
+    from assistant.application.qa import ActionGuard, PromptBuilder
+    from assistant.application.qa.ActionGuard import _expected_result_range
+    from assistant.application.query.AgentProtocol import (
+        ExperimentSearchCall,
+        GroundedTarget,
+        MethodSearchCall,
+        PartExperimentsCall,
+    )
+    from assistant.application.query.QueryPlan import Condition, SearchAction
+
+    # 1. Protocol defaults: v2 defaults to 'all' while legacy QueryPlan.SearchAction stays 'batch'
+    assert ExperimentSearchCall().resultRange == 'all'
+    assert PartExperimentsCall(target=GroundedTarget(mode='id', type='part', source='user_text', id='48')).resultRange == 'all'
+    assert MethodSearchCall(term='PCR').resultRange == 'all'
+    assert SearchAction(tool='experiment_search').resultRange == 'batch'
+    assert 'default resultRange="all"' in PromptBuilder.SYSTEM_INSTRUCTION
+
+    # 2. Range-cue detection & symmetric guard (ordinary, all, batch-only, negated pagination, mixed)
+    for neutral_msg in (
+        '查宿主标签为 SynthHost、培养基为 YPD 的实验，按编号、名称、来源列成表',
+        'Find experiments with host SynthHost and Medium = YPD.',
+        '不要分页，查宿主标签为 SynthHost 的实验',
+        '不需要分页，列出培养基为 YPD 的实验',
+        '不要只看第一页，查宿主标签为 SynthHost 的实验',
+        'Do not paginate, list experiments with Medium = YPD.',
+        'Not just the first page, show experiments with Medium = YPD.',
+        'Without pagination, find experiments with Medium = YPD.',
+    ):
+        assert _expected_result_range(ActionGuard.clean_semantic_text(neutral_msg)) is None, neutral_msg
+
+    for all_msg in (
+        '查全部培养基是 YPD 的实验',
+        '列出所有匹配结果',
+        '不要分页，列出全部培养基是 YPD 的实验',
+        'List all matching results with Medium = YPD.',
+        'Return the complete list of experiments.',
+    ):
+        assert _expected_result_range(ActionGuard.clean_semantic_text(all_msg)) == 'all', all_msg
+
+    for batch_msg in (
+        '先看第一批培养基是 YPD 的实验',
+        '查宿主为 SynthHost 的实验，只看第一页',
+        '查所有培养基是 YPD 的实验，先只看第一批',
+        '查宿主为 SynthHost 的实验，第一页就行',
+        '分页看培养基是 YPD 的实验',
+        'Show only the first page of experiments with Medium = YPD.',
+        'Find all experiments with Medium = YPD, first batch only.',
+        'List experiments with Medium = YPD one page at a time.',
+    ):
+        assert _expected_result_range(ActionGuard.clean_semantic_text(batch_msg)) == 'batch', batch_msg
+
+    # Cross-turn awaiting_slot: explicit Turn 2 range overrides Turn 1 range; omitted Turn 2 range preserves Turn 1
+    awaiting_batch = QueryState(active_task=ActiveTask(
+        status='awaiting_slot',
+        base_call=ExperimentSearchCall(conditions=[Condition(field='Temperature', op='gt', value=30)]),
+        missing_slots=('unit',),
+        origin_question='查温度大于 30 的实验，先只看第一页',
+    ))
+    all_search = ExperimentSearchCall(conditions=[Condition(field='Temperature', op='gt', value=30, unit='C')])
+    o_keep_batch = ActionGuard.check_terminal(
+        all_search, '摄氏度', None, awaiting_batch,
+        origin_question='查温度大于 30 的实验，先只看第一页\n摄氏度', from_incremental=True,
+    )
+    assert isinstance(o_keep_batch, ActionGuard.FeedbackRetry) and 'range_mismatch' in o_keep_batch.issues
+    o_override_all = ActionGuard.check_terminal(
+        all_search, '摄氏度，把全部结果都列出来', None, awaiting_batch,
+        origin_question='查温度大于 30 的实验，先只看第一页\n摄氏度，把全部结果都列出来', from_incremental=True,
+    )
+    assert isinstance(o_override_all, ActionGuard.ExecuteTerminal)
+
+    def _make_search_items(start_id: int, count: int, conds: list[dict]) -> list[dict]:
+        return [
+            {
+                'experimentId': start_id + i,
+                'name': f'SynthExp-{start_id + i}',
+                'methodId': None,
+                'contextIds': [],
+                'recordIds': [f'R{start_id + i}'],
+                'conditions': [
+                    {'name': c['field'], 'value': str(c['value']), 'unit': c.get('unit') or '', 'scope': 'record', 'recordId': f'R{start_id + i}'}
+                    for c in conds
+                ],
+            }
+            for i in range(count)
+        ]
+
+    # 3. Single-turn ordinary search crossing 20-item boundary -> 2 pages auto-aggregated, status='answer'
+    def gpcs_multipage_25(req: httpx.Request) -> httpx.Response:
+        if req.url.path == '/api/experiment/search':
+            conds = [json.loads(v) for k, v in req.url.params.multi_items() if k == 'condition']
+            cursor = req.url.params.get('cursor')
+            if len(conds) >= 2:
+                return httpx.Response(200, json={
+                    'generation': 'g-narrow',
+                    'total': 3,
+                    'hasMore': False,
+                    'nextCursor': None,
+                    'items': _make_search_items(101, 3, conds),
+                })
+            if cursor is None:
+                return httpx.Response(200, json={
+                    'generation': 'g-wide',
+                    'total': 25,
+                    'hasMore': True,
+                    'nextCursor': 'cur-p2',
+                    'items': _make_search_items(101, 20, conds),
+                })
+            assert cursor == 'cur-p2'
+            return httpx.Response(200, json={
+                'generation': 'g-wide',
+                'total': 25,
+                'hasMore': False,
+                'nextCursor': None,
+                'items': _make_search_items(121, 5, conds),
+            })
+        return _base_gpcs(req)
+
+    # 3a. Single-turn search (no "全部/all" wording, model omits resultRange) -> aggregates both pages
+    single_reply = {'action': {
+        'kind': 'experiment_search',
+        'hosts': [{'value': 'SynthHost', 'match': 'exact'}],
+        'conditions': [{'field': 'Medium', 'op': 'eq', 'value': 'YPD', 'scope': 'record'}],
+        'display': {'columns': ['experimentId', 'name', 'source']},
+    }}
+    c1, _, m1 = _make_app(gpcs_multipage_25, [single_reply])
+    with c1:
+        c1.get('/assistant/capabilities')
+        r1 = c1.post('/assistant/query', json=dict(
+            requestId='b04-single', scopeKey='fixture', locale='zh',
+            message='查宿主标签为 SynthHost、记录级条件 Medium = YPD 的实验，按编号、名称、来源列成表。',
+        )).json()
+        assert r1['status'] == 'answer' and len(m1) == 1
+        assert r1['experimentSearch']['coverage']['complete'] is True
+        assert r1['experimentSearch']['coverage']['total'] == 25
+        assert r1['experimentSearch']['coverage']['seenCount'] == 25
+        assert len(r1['experimentSearch']['items']) == 25
+        assert len({s['entityId'] for s in r1['sources'] if s['entityType'] == 'experiment'}) == 25
+
+    # 3b. 2-turn relaxation revision (Turn 1 <= 20 items -> Turn 2 removes 1 condition -> 25 items across 2 pages)
+    t1_narrow = {'action': {
+        'kind': 'experiment_search',
+        'hosts': [{'value': 'SynthHost', 'match': 'exact'}],
+        'conditions': [
+            {'field': 'Medium', 'op': 'eq', 'value': 'YPD', 'scope': 'record'},
+            {'field': 'Temperature', 'op': 'gte', 'value': 30, 'unit': 'C', 'scope': 'record'},
+        ],
+        'display': {'columns': ['experimentId', 'name', 'source']},
+    }}
+    t2_relax = {'action': {
+        'kind': 'revise_active_query',
+        'basis': 'active',
+        'removeConditions': [{'field': 'Temperature'}],
+    }}
+    c2, _, m2 = _make_app(gpcs_multipage_25, [t1_narrow, t2_relax])
+    with c2:
+        c2.get('/assistant/capabilities')
+        r1 = c2.post('/assistant/query', json=dict(
+            requestId='b04-rev-1', scopeKey='fixture', locale='zh',
+            message='查宿主标签为 SynthHost、Medium = YPD 且温度 >= 30 C 的实验，列编号、名称、来源。',
+        )).json()
+        assert r1['status'] == 'answer' and len(r1['experimentSearch']['items']) == 3
+        r2 = c2.post('/assistant/query', json=dict(
+            requestId='b04-rev-2', scopeKey='fixture', locale='zh',
+            conversationId=r1['conversationId'],
+            message='去掉温度条件，其它保持不变。',
+        )).json()
+        assert r2['status'] == 'answer' and len(m2) == 2
+        assert r2['experimentSearch']['coverage']['complete'] is True
+        assert r2['experimentSearch']['coverage']['total'] == 25
+        assert len(r2['experimentSearch']['items']) == 25
+        assert r2['display']['columns'] == ['experimentId', 'name', 'source']
+        assert len({s['entityId'] for s in r2['sources'] if s['entityType'] == 'experiment'}) == 25
+
+    # 3c. Explicit first-page request: Guard challenges accidental default 'all' -> retry with 'batch' -> partial + 0-model pageCursor
+    batch_retry_reply = {'action': {
+        'kind': 'experiment_search',
+        'hosts': [{'value': 'SynthHost', 'match': 'exact'}],
+        'conditions': [{'field': 'Medium', 'op': 'eq', 'value': 'YPD', 'scope': 'record'}],
+        'resultRange': 'batch',
+    }}
+    c3, _, m3 = _make_app(gpcs_multipage_25, [single_reply, batch_retry_reply])
+    with c3:
+        c3.get('/assistant/capabilities')
+        r1 = c3.post('/assistant/query', json=dict(
+            requestId='b04-batch-1', scopeKey='fixture', locale='zh',
+            message='查宿主标签为 SynthHost、Medium = YPD 的实验，先只看第一页。',
+        )).json()
+        assert r1['status'] == 'partial' and len(m3) == 2
+        assert r1['experimentSearch']['coverage']['seenCount'] == 20
+        assert r1['experimentSearch']['coverage']['hasMore'] is True
+        cursor = r1['experimentSearch']['coverage']['nextCursor']
+        assert cursor
+        r2 = c3.post('/assistant/query', json=dict(
+            requestId='b04-batch-2', scopeKey='fixture', locale='zh',
+            conversationId=r1['conversationId'],
+            message='下一页',
+            pageCursor=cursor,
+        )).json()
+        assert r2['status'] == 'answer' and len(m3) == 2
+        assert r2['experimentSearch']['coverage']['complete'] is True
+        assert r2['experimentSearch']['coverage']['seenCount'] == 25
+        assert len(r2['experimentSearch']['items']) == 5
+
+    # 3d. Over-budget safety: 4 pages (65 items) with http_limit=4 safely returns partial + nextCursor, 0-model pageCursor finishes
+    def gpcs_multipage_65(req: httpx.Request) -> httpx.Response:
+        if req.url.path == '/api/experiment/search':
+            conds = [json.loads(v) for k, v in req.url.params.multi_items() if k == 'condition']
+            cursor = req.url.params.get('cursor')
+            pages = {
+                None: (101, 20, 'p2'),
+                'p2': (121, 20, 'p3'),
+                'p3': (141, 20, 'p4'),
+                'p4': (161, 5, None),
+            }
+            start_id, count, nxt = pages[cursor]
+            return httpx.Response(200, json={
+                'generation': 'g-65',
+                'total': 65,
+                'hasMore': nxt is not None,
+                'nextCursor': nxt,
+                'items': _make_search_items(start_id, count, conds),
+            })
+        return _base_gpcs(req)
+
+    c4, _, m4 = _make_app(gpcs_multipage_65, [single_reply], http_limit=5)
+    with c4:
+        c4.get('/assistant/capabilities')
+        r1 = c4.post('/assistant/query', json=dict(
+            requestId='b04-budget-1', scopeKey='fixture', locale='zh',
+            message='查宿主标签为 SynthHost、Medium = YPD 的实验。',
+        )).json()
+        assert r1['status'] == 'partial' and len(m4) == 1
+        assert r1['experimentSearch']['coverage']['seenCount'] == 40
+        assert r1['experimentSearch']['coverage']['total'] == 65
+        assert r1['experimentSearch']['coverage']['hasMore'] is True
+        cursor = r1['experimentSearch']['coverage']['nextCursor']
+        assert cursor
+        r2 = c4.post('/assistant/query', json=dict(
+            requestId='b04-budget-2', scopeKey='fixture', locale='zh',
+            conversationId=r1['conversationId'],
+            message='继续下一页',
+            pageCursor=cursor,
+        )).json()
+        assert r2['status'] == 'answer' and len(m4) == 1
+        assert r2['experimentSearch']['coverage']['complete'] is True
+        assert r2['experimentSearch']['coverage']['seenCount'] == 65
+        assert len(r2['experimentSearch']['items']) == 25

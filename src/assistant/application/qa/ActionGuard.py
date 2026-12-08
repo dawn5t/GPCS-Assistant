@@ -353,9 +353,28 @@ _HOST_COMP_PREFIX = re.compile(
     re.I,
 )
 _ALL_RANGE_CUE = re.compile(
-    r'(?:全部|所有|完整)(?:的)?(?:关联|匹配|命中)?(?:实验|方法|清单|列表)|'
-    r'\b(?:all|every)\s+(?:(?:linked|associated|matching|matched)\s+)?(?:experiments?|methods?|titles?)\b|'
-    r'\bcomplete\s+(?:list|set)\b',
+    r'(?:全部|所有|完整)[^，,。；;！？!?\r\n]{0,36}(?:实验|方法|清单|列表|结果|条目|匹配项)|'
+    r'\b(?:all|every)\s+(?:(?:linked|associated|matching|matched)\s+)?(?:experiments?|methods?|titles?|results?|matches?|items?)\b|'
+    r'\bcomplete\s+(?:list|set|results?)\b',
+    re.I,
+)
+_NO_PAGINATION = re.compile(
+    r'(?:不要|不需要|别|不用|无需|不能|不可|勿|不)\s*(?:只|仅)?\s*(?:看|给|列|列出|返回|展示|显示|按|分)?\s*'
+    r'(?:分页|分批|按页|(?:第一|第\s*1|首|一)(?:批|页))|'
+    r"\b(?:do\s+not|don['’]t|never|avoid|without|no)\s+(?:(?:use|apply)\s+)?"
+    r'(?:paginat(?:e|ed|ing|ion)|'
+    r'(?:(?:show|list|return|display|limit(?:\s+it)?\s+to)\s+)?'
+    r'(?:only\s+|just\s+)?(?:the\s+)?(?:first|initial|one|single)\s+(?:page|batch))\b|'
+    r'\bnot\s+(?:only|just)\s+(?:the\s+)?(?:first|initial|one|single)\s+(?:page|batch)\b',
+    re.I,
+)
+_BATCH_RANGE_CUE = re.compile(
+    r'(?:先|只|仅)(?:看|给|列|列出|返回|展示|显示)?\s*(?:第一|第\s*1|首|一)(?:批|页)|'
+    r'(?:第一|第\s*1|首)(?:批|页)(?:就行|即可|就好|足矣)|'
+    r'(?<!不)(?:按页|分页|分批)(?:看|浏览|显示|返回|展示|查看|列出)|'
+    r'\b(?:only\s+(?:the\s+)?|just\s+(?:the\s+)?)?(?:first|initial)\s+(?:page|batch)\b|'
+    r'\b(?:first|initial|one|single)\s+(?:page|batch)\s+only\b|'
+    r'\b(?:paginat(?:e|ed)|by\s+page|page\s+by\s+page|one\s+(?:page|batch)\s+at\s+a\s+time)\b',
     re.I,
 )
 _FULLWIDTH_TRANS = str.maketrans('０１２３４５６７８９', '0123456789')
@@ -502,6 +521,16 @@ def _expected_association_scope(message: str) -> set[str] | Literal['conflict'] 
         return {'direct-records'}
     if pos_ctx and not pos_dir:
         return {'context-records'}
+    return None
+
+
+def _expected_result_range(semantic_text: str) -> Literal['batch', 'all'] | None:
+    """Return an explicit requested range when the text unambiguously asks for batch-only or full results."""
+    without_neg_page = _NO_PAGINATION.sub(' ', semantic_text)
+    if _BATCH_RANGE_CUE.search(without_neg_page):
+        return 'batch'
+    if _ALL_RANGE_CUE.search(semantic_text):
+        return 'all'
     return None
 
 
@@ -1099,11 +1128,27 @@ def _check_layer3_asymmetric(
             soft_codes.add('potential_dropped_condition')
 
     if isinstance(call, (PartExperimentsCall, ExperimentSearchCall, MethodSearchCall)):
-        if (call.resultRange == 'batch' and _ALL_RANGE_CUE.search(semantic_l3)
+        msg_range = _expected_result_range(semantic_msg)
+        if msg_range is not None:
+            expected_range: Literal['batch', 'all'] | None = msg_range
+        elif (from_incremental and session.active_task is not None
+              and session.active_task.status == 'awaiting_slot'
+              and session.active_task.origin_question):
+            expected_range = _expected_result_range(clean_semantic_text(session.active_task.origin_question))
+        else:
+            expected_range = _expected_result_range(semantic_l3)
+        if (expected_range is not None and call.resultRange != expected_range
                 and not (has_confirm and 'range_mismatch' in prior_soft_codes)):
-            soft_issues['range_mismatch'] = (
-                'The request asks for the complete/all list, but resultRange="batch". Set resultRange="all" or confirm via confirmationNote.'
-            )
+            if expected_range == 'all':
+                soft_issues['range_mismatch'] = (
+                    'The request asks for the complete/all list, but resultRange="batch". '
+                    'Set resultRange="all" or confirm via confirmationNote.'
+                )
+            else:
+                soft_issues['range_mismatch'] = (
+                    'The request explicitly asks for only the first page/batch, but resultRange="all". '
+                    'Set resultRange="batch" or confirm via confirmationNote.'
+                )
             soft_codes.add('range_mismatch')
 
     if soft_issues:

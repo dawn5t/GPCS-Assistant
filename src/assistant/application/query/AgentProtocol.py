@@ -150,7 +150,7 @@ class PartExperimentsCall(QueryValue):
     kind: Literal['part_experiments'] = 'part_experiments'
     target: GroundedTarget
     relationshipKinds: list[RelationshipKind] = Field(default_factory=lambda: ['direct-records', 'context-records'])
-    resultRange: Literal['batch', 'all'] = 'batch'
+    resultRange: Literal['batch', 'all'] = 'all'
     display: DisplaySpec = Field(default_factory=DisplaySpec)
     confirmationNote: str | None = Field(default=None, max_length=200)
 
@@ -198,7 +198,7 @@ class ExperimentSearchCall(QueryValue):
     combination: Literal['and', 'or'] = 'and'
     sameRecord: bool = True
     resultKind: Literal['experiments', 'records'] = 'experiments'
-    resultRange: Literal['batch', 'all'] = 'batch'
+    resultRange: Literal['batch', 'all'] = 'all'
     includeMethods: bool = False
     display: DisplaySpec = Field(default_factory=DisplaySpec)
     confirmationNote: str | None = Field(default=None, max_length=200)
@@ -209,7 +209,7 @@ class MethodSearchCall(QueryValue):
     term: str = Field(min_length=1, max_length=200)
     searchIn: Literal['title', 'body'] = 'title'
     match: Literal['exact', 'contains'] = 'contains'
-    resultRange: Literal['batch', 'all'] = 'batch'
+    resultRange: Literal['batch', 'all'] = 'all'
     page: int = Field(default=1, ge=1)
     display: DisplaySpec = Field(default_factory=DisplaySpec)
     confirmationNote: str | None = Field(default=None, max_length=200)
@@ -252,6 +252,7 @@ class FillPendingSlotAction(QueryValue):
     removeConditions: list[ConditionSelector] = Field(default_factory=list, max_length=MAX_SEARCH_CONDITIONS)
     relationshipKinds: list[RelationshipKind] | None = None
     resultTool: Literal['part_experiments', 'measurements'] | None = None
+    resultRange: Literal['batch', 'all'] | None = None
     displayPatch: DisplayPatch | None = None
     confirmationNote: str | None = Field(default=None, max_length=200)
 

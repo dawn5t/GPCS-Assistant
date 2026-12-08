@@ -580,7 +580,7 @@ def _switch_association_tool(
         return PartExperimentsCall(
             target=target,
             relationshipKinds=list(rels),
-            resultRange=result_range or (base.resultRange if isinstance(base, PartExperimentsCall) else 'batch'),
+            resultRange=result_range or (base.resultRange if isinstance(base, PartExperimentsCall) else 'all'),
             display=updated_display,
             confirmationNote=confirmation_note,
         )
@@ -619,7 +619,7 @@ def merge_fill_pending_slot(
         target = action.target or base.target
         rels = action.relationshipKinds or base.relationshipKinds
         switched = _switch_association_tool(
-            base, target, rels, action.resultTool, None, updated_display, action.confirmationNote,
+            base, target, rels, action.resultTool, action.resultRange, updated_display, action.confirmationNote,
         )
         return MergeSuccess(
             call=switched,
@@ -647,7 +647,11 @@ def merge_fill_pending_slot(
     elif isinstance(base, (PartExperimentsCall, MeasurementsCall)):
         if action.relationshipKinds is not None:
             updates['relationshipKinds'] = list(action.relationshipKinds)
+        if isinstance(base, PartExperimentsCall) and action.resultRange is not None:
+            updates['resultRange'] = action.resultRange
     elif isinstance(base, ExperimentSearchCall):
+        if action.resultRange is not None:
+            updates['resultRange'] = action.resultRange
         if action.hosts is not None:
             norm_hosts = normalize_hosts(action.hosts, combined_question)
             if len(norm_hosts) > MAX_HOSTS:
@@ -736,6 +740,8 @@ def merge_fill_pending_slot(
             if len(conditions) > MAX_SEARCH_CONDITIONS:
                 return MergeClarify('condition', 'conditions_limit', combined_question)
             updates['conditions'] = conditions
+    elif isinstance(base, MethodSearchCall) and action.resultRange is not None:
+        updates['resultRange'] = action.resultRange
 
     merged = base.model_copy(update=updates)
     return MergeSuccess(
