@@ -248,7 +248,11 @@ async def resolve_name(
             return NameResolution()
         matches.sort(key=lambda item: (item.name.strip().casefold() != key, item.kind != 'part', int(item.id)))
         objects = [_catalog_object(item) for item in matches[:candidate_limit]]
-        if intent == 'record_measurements':
+        is_record_measurements = (
+            intent == 'record_measurements'
+            or (proposal is not None and isinstance(proposal.action, ObjectAction) and proposal.action.tool == 'record_measurements')
+        )
+        if is_record_measurements:
             # Verify only candidate identities before asking the user to choose.
             try:
                 summaries = await gpcs.experiment_summaries([candidate['id'] for candidate in objects])
@@ -267,7 +271,7 @@ async def resolve_name(
             result,
             session,
             question,
-            'overview' if intent == 'find' else intent,
+            'record_measurements' if is_record_measurements else ('overview' if intent == 'find' else intent),
             objects,
             method_directory=kind == 'method',
             plan=proposal,

@@ -119,6 +119,7 @@ GuardOutcome = (
 )
 
 _RECORD_ONLY_COLUMNS = frozenset(('recordId', 'measurementName', 'value', 'unit'))
+_MEASUREMENT_PROJECTION_COLUMNS = frozenset(('measurementName', 'value', 'unit'))
 _RESERVED_CATALOG_CHARS = re.compile(r'[,=<>@#\x00-\x1f\x7f-\x9f]')
 _INTERNAL_CODE_RE = re.compile(r'^[a-z0-9_]+(?:\.[a-zA-Z0-9_\[\]]+)+$|^[a-z]+_[a-z0-9_]+$')
 
@@ -130,10 +131,11 @@ _FORMAT_EXAMPLE = re.compile(
 )
 _ZH_CONTEXT_TERM = r'(?:(?:遗传|生物)?背景|上下文|上级项|所属对象|间接)'
 _EN_CONTEXT_TERM = (
-    r'(?:(?:(?:genetic|biological|higher[-\s]+level|owning)\s+)?'
+    r'(?:(?:(?:genetic|biological|higher[-\s]+level|owning)\s+){0,2}'
     r'(?:contexts?|backgrounds?|indirect\w*)|'
-    r'(?:higher[-\s]+level|owning)\s+objects?)'
+    r'(?:(?:higher[-\s]+level|owning)\s+){1,2}(?:objects?|entities|items?))'
 )
+_EN_EXCL_VERB = r'(?:exclude|excluding|omit|omitting|without|no|drop|dropping|remove|removing)'
 
 _COLUMN_CONTEXT = re.compile(
     r'(?:表头|列名|列标题)\s*(?:写(?:成|为)?|设(?:成|为)?|用|叫|为|是|[:：])?\s*[^，,。；;！？!?\r\n]{1,40}|'
@@ -142,10 +144,10 @@ _COLUMN_CONTEXT = re.compile(
     r'(?:直接|背景|上下文|上级项|所属对象|关联)(?:方式|类型|关系|关联)?(?:列|表头)|'
     r"\b(?:omit(?:ting)?|exclud(?:e|es|ing)|hid(?:e|ing)|remov(?:e|es|ing)|drop(?:ping)?|"
     r"(?:do\s+not|don['’]t)\s+(?:show|include|display))\s+(?:the\s+)?"
-    r'(?:(?:genetic|biological|higher[-\s]+level|owning)\s+)?'
-    r'(?:backgrounds?|contexts?|objects?|direct|relationship)[^,.;!?\r\n]{0,24}\b(?:column|header|heading|field)s?\b|'
-    r'\b(?:(?:genetic|biological|higher[-\s]+level|owning)\s+)?'
-    r'(?:backgrounds?|contexts?|objects?|direct|relationship)(?:\s+(?:type|kind|link|association|relation))?\s+'
+    r'(?:(?:genetic|biological|higher[-\s]+level|owning)\s+){0,2}'
+    r'(?:backgrounds?|contexts?|objects?|entities|items?|direct|relationship)[^,.;!?\r\n]{0,24}\b(?:column|header|heading|field)s?\b|'
+    r'\b(?:(?:genetic|biological|higher[-\s]+level|owning)\s+){0,2}'
+    r'(?:backgrounds?|contexts?|objects?|entities|items?|direct|relationship)(?:\s+(?:type|kind|link|association|relation))?\s+'
     r'(?:column|header|heading)s?\b',
     re.I,
 )
@@ -258,9 +260,9 @@ _DOUBLE_NEGATION = re.compile(
     r'(?:不要|别|不用|无需|不能|不可|勿)\s*(?:把|将)[^，,。；;！？!?\r\n]{1,18}(?:排除(?:掉)?|剔除(?:掉)?|忽略|省略|去掉|漏掉)|'
     r'(?:不要|别|不用|无需|不能|不可|勿|不)\s*(?:把|将)?\s*(?:排除|剔除|忽略|省略|去掉|漏掉)[^，,。；;！？!?\r\n]{0,24}|'
     r'(?:不要|别|不用|无需|不能|不可|勿|并非|不是)\s*(?:只|仅)[^，,。；;！？!?\r\n]{0,20}|'
-    r"\b(?:do\s+not|don['’]t|never|avoid)\s+(?:exclud(?:e|ing)|omit(?:ting)?|drop(?:ping)?|skip(?:ping)?|ignor(?:e|ing)|limit(?:ing)?\s+to)"
+    r"\b(?:do\s+not|don['’]t|never|avoid)\s+(?:exclud(?:e|ing)|omit(?:ting)?|drop(?:ping)?|remov(?:e|ing)|skip(?:ping)?|ignor(?:e|ing)|limit(?:ing)?\s+to)"
     r'[^,.;!?\r\n]{0,48}|'
-    r'\bnot\s+(?:only|just)\b[^,.;!?\r\n]{0,36}',
+    r'\bnot\s+(?:only|just|solely|exclusively)\b[^,.;!?\r\n]{0,36}',
     re.I,
 )
 _UNION_SCOPE = re.compile(
@@ -283,9 +285,9 @@ _EXCL_CONTEXT = re.compile(
     r'(?:排除|剔除|不要|不包括|不包含|不含|去掉|除去|不计入|不算)\s*(?:仅|只)?\s*(?:经(?:由|过)?|通过)?\s*' + _ZH_CONTEXT_TERM + r'|'
     r'(?:(?:把|将)\s*)?(?:(?:经(?:由|过)?|通过)?\s*' + _ZH_CONTEXT_TERM + r'(?:关联|关系|记录|测量)?(?:的)?(?:实验|记录|测量)?)\s*'
     r'(?:排除(?:掉)?|剔除(?:掉)?|去掉|删掉|移除|不要|不算|不计入)|'
-    r'(?:\b(?:exclude|excluding|omit|omitting|without|no|drop|dropping)\b|(?:\band|\bbut|,)\s+not\b(?!\s+(?:only|just)\b))'
+    r'(?:\b' + _EN_EXCL_VERB + r'\b|(?:\band|\bbut|,)\s+not\b(?!\s+(?:only|just|solely|exclusively)\b))'
     r'\s+(?:(?:the|any|all|those|experiments?|records?|measurements?|rows?|ones?)\s+){0,3}'
-    r'(?:(?:associated|linked|related|made|recorded)\s+)?(?:(?:only|solely)\s+)?(?:(?:via|through)\s+)?(?:(?:a|an|the|its|their)\s+)?'
+    r'(?:(?:associated|linked|related|made|recorded)\s+)?(?:(?:only|solely|exclusively)\s+)?(?:(?:via|through)\s+)?(?:(?:a|an|the|its|their)\s+)?'
     + _EN_CONTEXT_TERM + r'\b',
     re.I,
 )
@@ -293,20 +295,21 @@ _EXCL_DIRECT = re.compile(
     r'(?:排除|剔除|不要|不包括|不包含|不含|去掉|除去|不计入|不算|非)\s*(?:仅|只)?\s*(?:直接|直接关联|直接测量)|'
     r'(?:(?:把|将)\s*)?(?:直接(?:关联|记录|测量|引用|挂(?:载|在))?(?:的)?(?:实验|记录|测量)?|直连(?:的)?(?:实验|记录)?)\s*'
     r'(?:排除(?:掉)?|剔除(?:掉)?|去掉|删掉|移除|不要|不算|不计入)|'
-    r'(?:\b(?:exclude|excluding|omit|omitting|without|no|non-)|(?:\band|\bbut|,)\s+not\b(?!\s+(?:only|just)\b))'
-    r'\s*(?:(?:the|any|all|those|experiments?|records?|measurements?|rows?|ones?)\s+){0,3}'
-    r'(?:(?:associated|linked|related|made|recorded)\s+)?(?:(?:only|solely)\s+)?direct(?:ly)?\b',
+    r'(?:(?:\b' + _EN_EXCL_VERB + r'\b|(?:\band|\bbut|,)\s+not\b(?!\s+(?:only|just|solely|exclusively)\b))\s+|\bnon-\s*)'
+    r'(?:(?:the|any|all|those|experiments?|records?|measurements?|rows?|ones?)\s+){0,3}'
+    r'(?:(?:associated|linked|related|made|recorded)\s+)?(?:(?:only|solely|exclusively)\s+)?direct(?:ly)?\b',
     re.I,
 )
 _ONLY_DIRECT = re.compile(
     r'(?<!不)(?:仅|只)(?:要|看|查|列出?|保留|含|算|限(?:于|定为))?\s*直接|'
-    r'\b(?<!not\s)(?:only|solely)\s+(?:the\s+)?direct(?:ly)?\b|\bdirect[-\s]+only\b',
+    r'\b(?<!not\s)(?:only|solely|exclusively)\s+(?:the\s+)?direct(?:ly)?\b|\bdirect(?:ly)?[-\s]+(?:only|exclusively)\b',
     re.I,
 )
 _ONLY_CONTEXT = re.compile(
     r'(?<!不)(?:仅|只)(?:要|看|查|列出?|保留|含|算|限(?:于|定为))?\s*(?:经(?:由|过)?|通过)?\s*' + _ZH_CONTEXT_TERM + r'|'
-    r'\b(?<!not\s)(?:only|solely)\s+(?:the\s+)?(?:(?:via|through)\s+(?:(?:a|an|the|its|their)\s+)?)?' + _EN_CONTEXT_TERM + r'\b|'
-    r'\b' + _EN_CONTEXT_TERM + r'[-\s]+only\b',
+    r'\b(?<!not\s)(?:only|solely|exclusively)\s+(?:the\s+)?(?:(?:associated|linked|related)\s+)?(?:(?:via|through)\s+(?:(?:a|an|the|its|their)\s+)?)?'
+    + _EN_CONTEXT_TERM + r'\b|'
+    r'\b' + _EN_CONTEXT_TERM + r'[-\s]+(?:only|exclusively)\b',
     re.I,
 )
 _POS_DIRECT = re.compile(
@@ -361,14 +364,28 @@ _ALL_RANGE_CUE = re.compile(
 _NO_PAGINATION = re.compile(
     r'(?:不要|不需要|别|不用|无需|不能|不可|勿|不)\s*(?:只|仅|先){0,2}\s*'
     r'(?:看|给|列|列出|返回|展示|显示|按|分|停在)?\s*'
-    r'(?:分页|分批|按页|(?:第一|第\s*1\s*|首|一)(?:批|页))|'
+    r'(?:(?:分页|分批|按页)(?:看|浏览|返回|显示|展示|列出)?'
+    r'(?:\s*(?:或|或者|、|和|以及|而)?\s*(?:只|仅|先){1,2}\s*(?:看|给|列|列出|返回|展示|显示)?\s*(?:第一|第\s*1\s*|首|一)(?:批|页))?|'
+    r'(?:第一|第\s*1\s*|首|一)(?:批|页))|'
     r"\b(?:do\s+not|don['’]t|never|avoid|without|no)\s+(?:(?:only|just)\s+)?"
     r'(?:(?:use|apply|browse|show|list|return|display|stop\s+at|limit(?:\s+it)?\s+to)\s+)?'
     r'(?:(?:only|just)\s+)?(?:the\s+)?'
-    r'(?:paginat(?:e|ed|ing|ion)|by\s+page|page\s+by\s+page|one\s+(?:page|batch)\s+at\s+a\s+time|'
+    r'(?:(?:paginat(?:e|ed|ing|ion)|by\s+page|page\s+by\s+page|one\s+(?:page|batch)\s+at\s+a\s+time)'
+    r'(?:\s+(?:and|or)\s+(?:(?:only|just)\s+)?(?:(?:show|list|return|display|fetch|get|give|view|load|limit(?:\s+it)?\s+to)\s+)?'
+    r'(?:(?:only|just)\s+)?(?:the\s+)?(?:first|initial|one|single)\s+(?:page|batch))?|'
     r'(?:first|initial|one|single)\s+(?:page|batch))\b|'
     r'\bnot\s+(?:paginated|(?:only|just)\s+(?:the\s+)?(?:first|initial|one|single)\s+(?:page|batch))\b|'
     r'\bbeyond\s+(?:the\s+)?(?:first|initial)\s+(?:page|batch)\b',
+    re.I,
+)
+_REMOVED_CONDITION_CLAUSE = re.compile(
+    r'(?:去掉|删除|删掉|移除|撤掉|取消|(?:不再|不用(?:再)?|不要(?:再)?)(?:限制|按|筛选))\s*'
+    r'(?:(?:(?!(?:保留|只保留|仅保留|改成|改为|换成|新增|加上|添加|同时|但是?|，|,|。|；|;|！|!|？|\?|\r|\n)).){1,48})|'
+    r'(?:把|将)\s*(?:(?:(?!(?:保留|只保留|仅保留|改成|改为|换成|新增|加上|添加|，|,|。|；|;|！|!|？|\?|\r|\n)).){1,48})'
+    r'(?:去掉|删除|删掉|移除|撤掉|取消)|'
+    r'\b(?:drop(?:ping)?|remov(?:e|ing)|delet(?:e|ing)|clear(?:ing)?|'
+    r'no\s+longer\s+(?:filter(?:ing)?\s+(?:on|by)|requir(?:e|ing)|restrict(?:ing)?\s+(?:on|by)))\s+'
+    r'(?:(?:(?!(?:\b(?:while|and\s+(?:(?:only|just)\s+)?(?:keep|retain|add|set|filter|require)|but|keep(?:ing)?|retain(?:ing)?)\b|[,.;!?\r\n])).){1,60})',
     re.I,
 )
 _BATCH_RANGE_CUE = re.compile(
@@ -490,8 +507,7 @@ def _is_union_scope_override(message: str) -> bool:
     cleaned = _DOUBLE_NEGATION.sub(' ', after_display)
     if _EXCL_CONTEXT.search(cleaned) or _EXCL_DIRECT.search(cleaned):
         return False
-    after_excl = _EXCL_CONTEXT.sub(' ', _EXCL_DIRECT.sub(' ', cleaned))
-    if _ONLY_DIRECT.search(after_excl) or _ONLY_CONTEXT.search(after_excl):
+    if _ONLY_DIRECT.search(cleaned) or _ONLY_CONTEXT.search(cleaned):
         return False
     return bool(_UNION_SCOPE.search(after_display))
 
@@ -509,7 +525,7 @@ def _expected_association_scope(message: str) -> set[str] | Literal['conflict'] 
     only_ctx = bool(_ONLY_CONTEXT.search(after_excl))
     if (excl_ctx and excl_dir) or (only_dir and only_ctx) or (excl_ctx and only_ctx) or (excl_dir and only_dir):
         return 'conflict'
-    if re.search(r'(?:排除|剔除|不要|\b(?:exclude|excluding|omit|without)\b)[^，,。；;.!?\r\n]{0,16}(?:两类|\bboth\b)', cleaned, re.I):
+    if re.search(r'(?:排除|剔除|不要|去掉|移除|\b' + _EN_EXCL_VERB + r'\b)[^，,。；;.!?\r\n]{0,16}(?:两类|\bboth\b)', cleaned, re.I):
         return 'conflict'
     if excl_ctx:
         return {'direct-records'}
@@ -741,6 +757,18 @@ def _check_layer1_capabilities(
         bad_fields = [f for f in call.fields if f not in allowed_fields]
         if bad_fields:
             return FeedbackRetry({'fields': f'Unsupported object_details fields for {call.target.type}: {", ".join(bad_fields)}.'})
+        if (call.target.type == 'experiment'
+                and bool(call.recordId and call.recordId.strip())
+                and (not call.fields or set(call.fields) == {'records'})
+                and call.segment == 1
+                and any(col in _MEASUREMENT_PROJECTION_COLUMNS for col in call.display.columns)):
+            return FeedbackRetry({
+                'tool_column_mismatch': (
+                    'object_details returns raw field dumps without structured measurement facts or unit column issues. '
+                    'Switch to record_measurements while preserving the experiment target (including mode="name" and match), '
+                    'recordId, and display columns.'
+                ),
+            })
 
     elif isinstance(call, CatalogSearchCall):
         if call.field not in CATALOG_FIELDS[call.entityKind]:
@@ -1056,7 +1084,8 @@ def _check_layer3_asymmetric(
 
     semantic_l3 = clean_semantic_text(l3_text)
     semantic_msg = clean_semantic_text(message)
-    msg_dual, msg_comp = _count_effective_comparisons(semantic_msg)
+    comp_source = _REMOVED_CONDITION_CLAUSE.sub(' ', semantic_msg) if from_incremental else semantic_msg
+    msg_dual, msg_comp = _count_effective_comparisons(comp_source)
     if origin_l3 is not None:
         orig_dual, orig_comp = _count_effective_comparisons(clean_semantic_text(origin_l3))
         dual_count = max(msg_dual, orig_dual)

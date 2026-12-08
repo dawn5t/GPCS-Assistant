@@ -1629,3 +1629,241 @@ def test_b04_default_all_range_multipage_search_revision_and_explicit_batch_pagi
         assert r2['experimentSearch']['coverage']['complete'] is True
         assert r2['experimentSearch']['coverage']['seenCount'] == 65
         assert len(r2['experimentSearch']['items']) == 25
+
+
+def test_b05_record_measurements_contains_lookup_guards_object_details_and_preserves_facts_and_anchor():
+    from assistant.application.conversation.Conversation import QueryState
+    from assistant.application.qa import ActionGuard
+    from assistant.application.query.AgentProtocol import DisplaySpec, GroundedTarget, ObjectDetailsCall
+
+    # 1. Layer 1 retains raw record field dumps without measurement projection columns, multi-field, or segment > 1
+    target_exp = GroundedTarget(mode='id', type='experiment', source='user_text', id='12')
+    for allowed_call in (
+        ObjectDetailsCall(target=target_exp, fields=['records'], recordId='R1'),
+        ObjectDetailsCall(target=target_exp, fields=['records', 'name'], recordId='R1', display=DisplaySpec(columns=['value'])),
+        ObjectDetailsCall(target=target_exp, fields=['records'], recordId='R1', segment=2, display=DisplaySpec(columns=['value'])),
+    ):
+        outcome = ActionGuard.check_terminal(allowed_call, '查看实验 12 的记录 R1 原始字段', None, QueryState())
+        assert isinstance(outcome, ActionGuard.ExecuteTerminal), outcome
+
+    # 2. End-to-end: model misroutes partial-name record measurement to object_details -> Layer 1 corrects to record_measurements
+    #    Turn 1 uses ONLY /api/experiment/view + /api/experiment/summaries (0 detail reads); Turn 2 button click (0 model calls)
+    #    returns structured facts, empty-unit columnIssues, and preserves #experiment-records source anchor eligibility.
+    def gpcs_b05(req: httpx.Request) -> httpx.Response:
+        path = req.url.path
+        if path == '/api/experiment/view' and req.url.params.get('filter') == 'name#SynthRec':
+            return httpx.Response(200, json={'items': [
+                {'ID': 101, 'name': 'SynthRec Alpha'},
+                {'ID': 102, 'name': 'SynthRec Beta'},
+            ]})
+        if path == '/api/experiment/summaries':
+            return httpx.Response(200, json={
+                'generation': 'g-b05',
+                'items': [
+                    {'ID': 101, 'name': 'SynthRec Alpha', 'recordCount': 1},
+                    {'ID': 102, 'name': 'SynthRec Beta', 'recordCount': 1},
+                ],
+            })
+        if path == '/api/experiment/detail/101':
+            return httpx.Response(200, json={
+                'ID': 101,
+                'name': 'SynthRec Alpha',
+                'methodID': 3,
+                'records': [{'ID': 'R1', 'name': 'OD600', 'value': 0.4125, 'unit': '', 'sampleID': 'S1'}],
+            })
+        return _base_gpcs(req)
+
+    wrong_obj_details = {'action': {
+        'kind': 'object_details',
+        'target': {'mode': 'name', 'type': 'experiment', 'source': 'user_text', 'value': 'SynthRec', 'match': 'contains'},
+        'fields': ['records'],
+        'recordId': 'R1',
+        'display': {'columns': ['measurementName', 'value', 'unit', 'source']},
+    }}
+    fixed_rec_meas = {'action': {
+        'kind': 'record_measurements',
+        'target': {'mode': 'name', 'type': 'experiment', 'source': 'user_text', 'value': 'SynthRec', 'match': 'contains'},
+        'recordId': 'R1',
+        'display': {'columns': ['measurementName', 'value', 'unit', 'source']},
+    }}
+    client, gpcs_log, model_log = _make_app(gpcs_b05, [wrong_obj_details, fixed_rec_meas])
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = client.post('/assistant/query', json=dict(
+            requestId='b05-1', scopeKey='fixture', locale='zh',
+            message='查名称包含 SynthRec 的实验里记录 R1 的测量名称、保存数值、单位和来源，匹配多场先列候选。',
+        )).json()
+        assert r1['status'] == 'clarification' and len(model_log) == 2
+        assert {(c['type'], c['id']) for c in r1['candidates']} == {('experiment', '101'), ('experiment', '102')}
+        assert any(p == '/api/experiment/summaries' for p, _ in gpcs_log)
+        assert not any(p.startswith('/api/experiment/detail/') for p, _ in gpcs_log)
+
+        cid101 = next(c['candidateId'] for c in r1['candidates'] if c['id'] == '101')
+        r2 = client.post('/assistant/query', json=dict(
+            requestId='b05-2', scopeKey='fixture', locale='zh',
+            conversationId=r1['conversationId'],
+            message='选第一个',
+            selection={'candidateId': cid101},
+        )).json()
+        assert r2['status'] == 'answer' and len(model_log) == 2
+        assert len(r2['facts']) == 1 and r2['facts'][0]['experimentId'] == '101'
+        assert r2['facts'][0]['recordId'] == 'R1' and r2['facts'][0]['value'] == 0.4125
+        assert any(ci['column'] == 'unit' and ci['state'] == 'empty' for ci in r2['display']['columnIssues'])
+        assert any(s['entityType'] == 'experiment' and s['entityId'] == '101' for s in r2['sources'])
+
+
+def test_b06_english_drop_remove_direct_and_compound_neutral_context_terms():
+    from assistant.application.qa.ActionGuard import _expected_association_scope
+
+    for ctx_msg in (
+        'Show experiments linked exclusively via higher-level owning objects (dropping direct links).',
+        'List experiments associated via higher-level owning objects, removing direct links.',
+        'List experiments for part 48, dropping direct records.',
+        'List experiments for part 48, removing direct associations.',
+        'List experiments linked exclusively via higher-level owning entities.',
+    ):
+        assert _expected_association_scope(ctx_msg) == {'context-records'}, ctx_msg
+
+    for dir_msg in (
+        'Show experiments with exclusively direct links (removing higher-level owning objects).',
+        'Show experiments with direct-only links, dropping higher-level owning objects.',
+    ):
+        assert _expected_association_scope(dir_msg) == {'direct-records'}, dir_msg
+
+    for union_msg in (
+        'List experiments with both direct links and links via higher-level owning objects.',
+        'List experiments for part 48 showing experiment ID and higher-level owning object column.',
+    ):
+        assert _expected_association_scope(union_msg) is None, union_msg
+
+    for conflict_msg in (
+        'For part 48, drop both relationship kinds.',
+        'For part 48, remove both association kinds.',
+    ):
+        assert _expected_association_scope(conflict_msg) == 'conflict', conflict_msg
+
+    # End-to-end 2-turn English scope switch: direct-records -> context-records in 1 model call with columns preserved
+    t1_direct = {'action': {
+        'kind': 'part_experiments',
+        'target': {'mode': 'id', 'type': 'part', 'source': 'user_text', 'id': '48'},
+        'relationshipKinds': ['direct-records'],
+        'display': {'columns': ['experimentId', 'name', 'source']},
+    }}
+    t2_switch = {'action': {
+        'kind': 'revise_active_query',
+        'basis': 'active',
+        'relationshipKinds': ['context-records'],
+    }}
+    client, gpcs_log, model_log = _make_app(_base_gpcs, [t1_direct, t2_switch])
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = client.post('/assistant/query', json=dict(
+            requestId='b06-1', scopeKey='fixture', locale='en',
+            message='List direct-only experiments for part 48 with experiment ID, name, and source.',
+        )).json()
+        assert r1['status'] == 'answer' and len(model_log) == 1
+        gpcs_log.clear()
+        r2 = client.post('/assistant/query', json=dict(
+            requestId='b06-2', scopeKey='fixture', locale='en',
+            conversationId=r1['conversationId'],
+            message='Switch to experiments linked exclusively via higher-level owning objects (dropping direct links), keeping the same columns.',
+        )).json()
+        assert r2['status'] == 'answer' and len(model_log) == 2
+        assert r2['appliedQuery']['relationshipKinds'] == ['context-records']
+        assert r2['display']['columns'] == ['experimentId', 'name', 'source']
+        assert any(p == '/api/part/48/experiments' and dict(params).get('relation') == 'context' for p, params in gpcs_log)
+
+
+def test_b07_compound_negated_pagination_passes_one_shot():
+    from assistant.application.qa import ActionGuard
+    from assistant.application.qa.ActionGuard import _expected_result_range
+
+    for all_msg in (
+        '不要分页只看首批',
+        '别分批仅列第一页',
+        '无需分批仅返回首页',
+        '不要分页或只看第一批',
+        '别按页只列第 1 页',
+        'do not paginate and only return the first batch',
+        "don't paginate or show only the first page",
+    ):
+        assert _expected_result_range(ActionGuard.clean_semantic_text(all_msg)) == 'all', all_msg
+
+    for batch_msg in (
+        '不要分页，但先只看第一批',
+        'do not paginate, but show only the first page',
+    ):
+        assert _expected_result_range(ActionGuard.clean_semantic_text(batch_msg)) == 'batch', batch_msg
+
+    # End-to-end 1-shot single-turn execution without range_mismatch retry
+    search_reply = {'action': {
+        'kind': 'experiment_search',
+        'conditions': [{'field': 'Medium', 'op': 'eq', 'value': 'YPD', 'scope': 'record'}],
+    }}
+    client, _, model_log = _make_app(_base_gpcs, [search_reply])
+    with client:
+        client.get('/assistant/capabilities')
+        r1 = client.post('/assistant/query', json=dict(
+            requestId='b07-1', scopeKey='fixture', locale='zh',
+            message='查记录级条件 Medium = YPD 的实验，不要分页只看首批。',
+        )).json()
+        assert r1['status'] == 'answer' and len(model_log) == 1
+
+
+def test_b08_cross_turn_removed_condition_clause_does_not_trigger_potential_dropped_condition():
+    from assistant.application.conversation.Conversation import ActiveTask, QueryState
+    from assistant.application.qa import ActionGuard
+    from assistant.application.query.AgentProtocol import ExperimentSearchCall
+    from assistant.application.query.QueryPlan import Condition
+
+    # 1. End-to-end 2-turn Chinese & English condition removal passes in 1 model call (zero potential_dropped_condition)
+    t1_two = {'action': {
+        'kind': 'experiment_search',
+        'conditions': [
+            {'field': 'Medium', 'op': 'eq', 'value': 'YPD', 'scope': 'record'},
+            {'field': 'Temperature', 'op': 'gte', 'value': 30, 'unit': 'C', 'scope': 'record'},
+        ],
+    }}
+    t2_drop_temp = {'action': {
+        'kind': 'revise_active_query',
+        'basis': 'active',
+        'removeConditions': [{'field': 'Temperature'}],
+    }}
+    for req_prefix, locale, turn2_msg in (
+        ('b08-zh1', 'zh', '去掉温度 >= 30 C 这条限制，保留培养基等于 YPD。'),
+        ('b08-zh2', 'zh', '把温度 >= 30 C 删掉，保留培养基 = YPD。'),
+        ('b08-en1', 'en', 'Drop Temperature >= 30 C while keeping Medium equals YPD.'),
+        ('b08-en2', 'en', 'Remove Temperature >= 30 C and keep Medium = YPD.'),
+    ):
+        client, _, model_log = _make_app(_base_gpcs, [t1_two, t2_drop_temp])
+        with client:
+            client.get('/assistant/capabilities')
+            r1 = client.post('/assistant/query', json=dict(
+                requestId=f'{req_prefix}-1', scopeKey='fixture', locale=locale,
+                message='Find experiments with Medium = YPD and Temperature >= 30 C.',
+            )).json()
+            assert r1['status'] == 'answer' and len(model_log) == 1
+            r2 = client.post('/assistant/query', json=dict(
+                requestId=f'{req_prefix}-2', scopeKey='fixture', locale=locale,
+                conversationId=r1['conversationId'],
+                message=turn2_msg,
+            )).json()
+            assert r2['status'] == 'answer' and len(model_log) == 2
+
+    # 2. Safety retention: if Turn 2 drops one condition AND adds/keeps TWO conditions, omitting one STILL flags potential_dropped_condition
+    base_state = QueryState(active_task=ActiveTask(
+        status='executed',
+        base_call=ExperimentSearchCall(conditions=[
+            Condition(field='Medium', op='eq', value='YPD', scope='record'),
+            Condition(field='Temperature', op='gte', value=30, unit='C', scope='record'),
+        ]),
+    ))
+    only_medium = ExperimentSearchCall(conditions=[Condition(field='Medium', op='eq', value='YPD', scope='record')])
+    o_missing = ActionGuard.check_terminal(
+        only_medium,
+        'Remove Temperature >= 30 C and keep Medium = YPD and Time >= 2 h.',
+        None,
+        base_state,
+        from_incremental=True,
+    )
+    assert isinstance(o_missing, ActionGuard.FeedbackRetry) and 'potential_dropped_condition' in o_missing.issues
