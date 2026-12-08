@@ -18,7 +18,7 @@ def test_format_request_preserves_current_experiment_method_target():
     def model(req):
         proposal={'action':{'tool':'experiment_method','target':{'mode':'reference','reference':'page','type':'experiment'}},'presentation':{'columns':[]},'requirements':[]}
         return httpx.Response(200,json={'choices':[{'message':{'content':model_content(req, proposal)},'finish_reason':'stop'}]})
-    config=Settings(access_mode='shared',scope_confirmed=True,scope_key='fixture',gpcs_url='http://fixture',model_url='http://model/v1',model_name='fixture')
+    config=Settings(access_mode='shared',scope_confirmed=True,scope_key='fixture',query_orchestrator_mode='legacy',gpcs_url='http://fixture',model_url='http://model/v1',model_name='fixture')
     with TestClient(create_app(config,gpcs_transport=httpx.MockTransport(upstream),model_transport=httpx.MockTransport(model))) as client:
         client.get('/assistant/capabilities')
         answer=client.post('/assistant/query',json={'requestId':'p1','scopeKey':'fixture','message':'这项实验登记的方法编号是什么？请列成表并附来源。','pageObject':{'type':'experiment','id':'79'}}).json()
@@ -30,6 +30,7 @@ def planned_client(proposals, upstream, **settings):
     proposals=iter(proposals)
     def model(req):
         return httpx.Response(200,json={'choices':[{'message':{'content':model_content(req, next(proposals))},'finish_reason':'stop'}]})
+    settings.setdefault('query_orchestrator_mode', 'legacy')
     config=Settings(access_mode='shared',scope_confirmed=True,scope_key='fixture',gpcs_url='http://fixture',model_url='http://model/v1',model_name='fixture', **settings)
     return TestClient(create_app(config,gpcs_transport=httpx.MockTransport(upstream),model_transport=httpx.MockTransport(model)))
 
@@ -517,6 +518,7 @@ def test_temporary_model_error_prompts_retry_without_asking_for_known_fields():
         return httpx.Response(200, json={'items': []})
 
     config = Settings(access_mode='shared', scope_confirmed=True, scope_key='fixture',
+                      query_orchestrator_mode='legacy',
                       gpcs_url='http://fixture', model_url='http://model/v1', model_name='fixture')
     app = create_app(config, gpcs_transport=httpx.MockTransport(upstream),
                      model_transport=httpx.MockTransport(unavailable))
@@ -1402,7 +1404,7 @@ def test_schema_repair_explains_name_used_as_numeric_identifier():
         if req.url.path=='/api/part/detail/58':
             return httpx.Response(200,json={'ID':58,'name':'RBS-Alpha'})
         return httpx.Response(404)
-    config=Settings(access_mode='shared',scope_confirmed=True,scope_key='fixture',gpcs_url='http://fixture',model_url='http://model/v1',model_name='fixture')
+    config=Settings(access_mode='shared',scope_confirmed=True,scope_key='fixture',query_orchestrator_mode='legacy',gpcs_url='http://fixture',model_url='http://model/v1',model_name='fixture')
     with TestClient(create_app(config,gpcs_transport=httpx.MockTransport(upstream),model_transport=httpx.MockTransport(model))) as client:
         answer=send(client,'元件 RBS-Alpha 的信息')
     assert answer['status']=='answer'
@@ -1518,7 +1520,7 @@ def test_empty_column_reference_repair_identifies_the_parameter_and_keeps_tool()
     def upstream(req):
         if req.url.path=='/api/part/view': return httpx.Response(200,json={'items':[]})
         return httpx.Response(200,json={'ID':91,'name':'E','records':[],'methodID':0})
-    config=Settings(access_mode='shared',scope_confirmed=True,scope_key='fixture',gpcs_url='http://fixture',model_url='http://model/v1',model_name='fixture')
+    config=Settings(access_mode='shared',scope_confirmed=True,scope_key='fixture',query_orchestrator_mode='legacy',gpcs_url='http://fixture',model_url='http://model/v1',model_name='fixture')
     with TestClient(create_app(config,gpcs_transport=httpx.MockTransport(upstream),model_transport=httpx.MockTransport(model))) as client:
         answer=send(client,'这项实验登记的方法编号是什么？',pageObject={'type':'experiment','id':'91'})
     assert answer['experimentMethod']['registrationState']=='unregistered'

@@ -17,6 +17,7 @@ def _config() -> Settings:
         access_mode='shared',
         scope_confirmed=True,
         scope_key='fixture',
+        query_orchestrator_mode='legacy',
         gpcs_url='http://fixture',
         model_url='http://model/v1',
         model_name='fixture',

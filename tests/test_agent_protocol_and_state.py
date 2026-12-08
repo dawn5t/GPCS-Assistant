@@ -156,6 +156,8 @@ def test_closed_enums_map_cleanly_to_bilingual_i18n():
 
 
 def test_settings_effective_model_calls_policy():
+    assert Settings(_env_file=None).query_orchestrator_mode == 'v2'
+    assert _settings().effective_model_calls() == 4
     assert _settings(query_orchestrator_mode='legacy').effective_model_calls() == 2
     assert _settings(query_orchestrator_mode='legacy', model_calls=1, max_model_calls=4).effective_model_calls() == 1
     assert _settings(query_orchestrator_mode='v2').effective_model_calls() == 4

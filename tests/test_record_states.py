@@ -21,7 +21,8 @@ def test_exact_record_retains_row_and_distinct_missing_value_state(values, state
                               'recordId': 'r-1'}, 'presentation': {'columns': ['recordId', 'value', 'unit', 'source']}}
         return httpx.Response(200, json={'choices': [{'message': {'content': json.dumps(proposal)}, 'finish_reason': 'stop'}]})
 
-    config = Settings(access_mode='shared', scope_confirmed=True, scope_key='fixture', gpcs_url='http://fixture',
+    config = Settings(access_mode='shared', scope_confirmed=True, scope_key='fixture',
+                      query_orchestrator_mode='legacy', gpcs_url='http://fixture',
                       model_url='http://model/v1', model_name='fixture')
     with TestClient(create_app(config, gpcs_transport=httpx.MockTransport(upstream), model_transport=httpx.MockTransport(model))) as client:
         client.get('/assistant/capabilities')

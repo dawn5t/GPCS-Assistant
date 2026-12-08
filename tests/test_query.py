@@ -5,6 +5,7 @@ from assistant.Settings import Settings
 
 
 def configured(**kw):
+    kw.setdefault('query_orchestrator_mode', 'legacy')
     return Settings(access_mode='shared', scope_confirmed=True, scope_key='fixture-v1', gpcs_url='http://fixture', **kw)
 
 

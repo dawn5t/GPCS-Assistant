@@ -233,4 +233,4 @@ npm.cmd run dev -- --host 127.0.0.1 --port 5181 --strictPort
 
 联调代理需转发 `DELETE /assistant/conversations/{id}`，保留请求的 Cookie 和 scopeKey，并转发响应状态码及响应头。在网页中创建并删除一个隔离测试会话，确认删除在页面刷新和助手重启后仍生效。
 
-查询编排在服务启动时读取 `GPCS_ASSISTANT_QUERY_ORCHESTRATOR_MODE`，可选 `legacy`（默认）或 `v2`。`v2` 规划循环最多使用 `GPCS_ASSISTANT_MAX_AGENT_STEPS` 步（1–3，默认 3），动态会话上下文受 `GPCS_ASSISTANT_DYNAMIC_CONTEXT_CHARS` 约束（512–32768，默认 4096）。`GPCS_ASSISTANT_MAX_MODEL_CALLS` 可设为 1–4；`v2` 留空时默认 4（规划仍不超过 `GPCS_ASSISTANT_MAX_AGENT_STEPS`，第 4 次仅用于 `measurements` 已核实结果的可选摘要），`legacy` 沿用 `GPCS_ASSISTANT_MODEL_CALLS`（默认 2）。整轮共享调用数与原截止时间。对照使用独立进程和历史库。回退时先结束在途请求，切换为 legacy 并重启；新建活动会话，按当前权限读取原历史。
+查询编排在服务启动时读取 `GPCS_ASSISTANT_QUERY_ORCHESTRATOR_MODE`，可选 `v2`（默认）或 `legacy`。`v2` 规划循环最多使用 `GPCS_ASSISTANT_MAX_AGENT_STEPS` 步（1–3，默认 3），动态会话上下文受 `GPCS_ASSISTANT_DYNAMIC_CONTEXT_CHARS` 约束（512–32768，默认 4096）。`GPCS_ASSISTANT_MAX_MODEL_CALLS` 可设为 1–4；`v2` 留空时默认 4（规划仍不超过 `GPCS_ASSISTANT_MAX_AGENT_STEPS`，第 4 次仅用于 `measurements` 已核实结果的可选摘要），`legacy` 沿用 `GPCS_ASSISTANT_MODEL_CALLS`（默认 2）。整轮共享调用数与原截止时间。对照使用独立进程和历史库。回退时先结束在途请求，切换为 legacy 并重启；新建活动会话，按当前权限读取原历史。

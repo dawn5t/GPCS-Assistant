@@ -49,6 +49,7 @@ def planned_app(factory, config, **kwargs):
     # Preserve the caller-owned settings object: some tests change budgets after startup.
     config.model_url = config.model_url or HttpUrl('http://fixture-model/v1')
     config.model_name = config.model_name or 'frozen-plan'
+    config.query_orchestrator_mode = 'legacy'
     return factory(config, model_transport=httpx.MockTransport(respond), **kwargs)
 
 

@@ -53,6 +53,7 @@ def test_identical_experiment_id_columns_keep_the_requested_result_grain(record_
         return httpx.Response(200, json={'choices': [{'message': {'content': model_content(req, content)}, 'finish_reason': 'stop'}]})
 
     config = Settings(_env_file=None, access_mode='shared', scope_confirmed=True, scope_key='fixture',
+                      query_orchestrator_mode='legacy',
                       gpcs_url='http://fixture', model_url='http://model/v1', model_name='fixture')
     with TestClient(create_app(config, gpcs_transport=httpx.MockTransport(upstream),
                               model_transport=httpx.MockTransport(model))) as client:
@@ -89,6 +90,7 @@ def test_only_context_experiment_measurements_require_clarifying_the_result_scop
         return httpx.Response(200, json={'choices': [{'message': {'content': model_content(req, content)}, 'finish_reason': 'stop'}]})
 
     config = Settings(_env_file=None, access_mode='shared', scope_confirmed=True, scope_key='fixture',
+                      query_orchestrator_mode='legacy',
                       gpcs_url='http://fixture', model_url='http://model/v1', model_name='fixture')
     with TestClient(create_app(config, gpcs_transport=httpx.MockTransport(upstream),
                               model_transport=httpx.MockTransport(model))) as client:
@@ -134,7 +136,7 @@ def test_part_association_with_measurement_columns_reads_facts_on_first_question
             if kinds is not None:
                 content['action']['relationshipKinds'] = kinds
         return httpx.Response(200,json={'choices':[{'message':{'content':model_content(req, content)},'finish_reason':'stop'}]})
-    config=Settings(_env_file=None,access_mode='shared',scope_confirmed=True,scope_key='fixture',gpcs_url='http://fixture',model_url='http://model/v1',model_name='fixture')
+    config=Settings(_env_file=None,access_mode='shared',scope_confirmed=True,scope_key='fixture',query_orchestrator_mode='legacy',gpcs_url='http://fixture',model_url='http://model/v1',model_name='fixture')
     with TestClient(create_app(config,gpcs_transport=httpx.MockTransport(upstream),model_transport=httpx.MockTransport(model))) as client:
         client.get('/assistant/capabilities')
         response=client.post('/assistant/query',json={'requestId':'compound','scopeKey':'fixture','message':question})
@@ -177,7 +179,7 @@ def test_part_measurement_relation_filter_survives_tool_repair(kind,value,wordin
         if wording == 'chinese':
             proposal['requirements']=[{'quote':'元件12','role':'target','path':'action.target.id'},{'quote':relation,'role':'filter','path':'action.relationshipKinds[0]'}]
         return httpx.Response(200,json={'choices':[{'message':{'content':model_content(req, proposal)},'finish_reason':'stop'}]})
-    config=Settings(_env_file=None,access_mode='shared',scope_confirmed=True,scope_key='fixture',gpcs_url='http://fixture',model_url='http://model/v1',model_name='fixture')
+    config=Settings(_env_file=None,access_mode='shared',scope_confirmed=True,scope_key='fixture',query_orchestrator_mode='legacy',gpcs_url='http://fixture',model_url='http://model/v1',model_name='fixture')
     with TestClient(create_app(config,gpcs_transport=httpx.MockTransport(upstream),model_transport=httpx.MockTransport(model))) as client:
         client.get('/assistant/capabilities')
         if wording == 'chinese':
@@ -206,7 +208,7 @@ def test_invalid_measurement_relationship_selection_never_reads_data(kinds):
     def model(req):
         proposal={'action':{'tool':'measurements','target':{'mode':'id','type':'part','id':'12'},'relationshipKinds':kinds}}
         return httpx.Response(200,json={'choices':[{'message':{'content':model_content(req, proposal)},'finish_reason':'stop'}]})
-    config=Settings(_env_file=None,access_mode='shared',scope_confirmed=True,scope_key='fixture',gpcs_url='http://fixture',model_url='http://model/v1',model_name='fixture')
+    config=Settings(_env_file=None,access_mode='shared',scope_confirmed=True,scope_key='fixture',query_orchestrator_mode='legacy',gpcs_url='http://fixture',model_url='http://model/v1',model_name='fixture')
     with TestClient(create_app(config,gpcs_transport=httpx.MockTransport(upstream),model_transport=httpx.MockTransport(model))) as client:
         client.get('/assistant/capabilities')
         response=client.post('/assistant/query',json={'requestId':'invalid','scopeKey':'fixture','message':'Measurements for part 12'})

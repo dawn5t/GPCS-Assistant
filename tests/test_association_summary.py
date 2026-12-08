@@ -37,7 +37,7 @@ def fixture(total=105, override=None, history_path=None, columns=None, kinds=Non
         if requirements:
             p['requirements'] = requirements
         return httpx.Response(200,json={'choices':[{'message':{'content':model_content(req, p)},'finish_reason':'stop'}]})
-    config=Settings(_env_file=None,access_mode='shared',scope_confirmed=True,scope_key='fixture',gpcs_url='http://fixture',model_url='http://model/v1',model_name='fixture', **({'history_path':history_path} if history_path else {}))
+    config=Settings(_env_file=None,access_mode='shared',scope_confirmed=True,scope_key='fixture',query_orchestrator_mode='legacy',gpcs_url='http://fixture',model_url='http://model/v1',model_name='fixture', **({'history_path':history_path} if history_path else {}))
     return TestClient(create_app(config,gpcs_transport=httpx.MockTransport(upstream),model_transport=httpx.MockTransport(model))),calls,state
 
 

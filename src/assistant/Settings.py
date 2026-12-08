@@ -68,7 +68,7 @@ class Settings(BaseSettings):
     gpcs_concurrency: int = Field(default=3, ge=1)
     # Legacy orchestrator per-turn model call limit; v2 uses effective_model_calls().
     model_calls: int = Field(default=2, ge=1, le=2)
-    query_orchestrator_mode: Literal['legacy', 'v2'] = 'legacy'
+    query_orchestrator_mode: Literal['legacy', 'v2'] = 'v2'
     max_agent_steps: int = Field(default=3, ge=1, le=3)
     # Optional explicit cap for v2 turns; defaults to 4 via effective_model_calls()
     # while planning steps remain capped by max_agent_steps (3), reserving the 4th

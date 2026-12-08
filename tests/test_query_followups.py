@@ -24,6 +24,7 @@ def scenario_client(proposals, upstream, **options):
         ]})
 
     config = Settings(access_mode='shared', scope_confirmed=True, scope_key='fixture',
+                      query_orchestrator_mode='legacy',
                       gpcs_url='http://fixture', model_url='http://model/v1', model_name='fixture')
     return TestClient(create_app(config, gpcs_transport=httpx.MockTransport(upstream),
                                  model_transport=httpx.MockTransport(model)), **options)
