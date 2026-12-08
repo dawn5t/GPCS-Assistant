@@ -1718,6 +1718,7 @@ def test_b06_english_drop_remove_direct_and_compound_neutral_context_terms():
     for ctx_msg in (
         'Show experiments linked exclusively via higher-level owning objects (dropping direct links).',
         'List experiments associated via higher-level owning objects, removing direct links.',
+        'List experiments associated via a higher-level owning entity, dropping direct links.',
         'List experiments for part 48, dropping direct records.',
         'List experiments for part 48, removing direct associations.',
         'List experiments linked exclusively via higher-level owning entities.',
@@ -1727,12 +1728,17 @@ def test_b06_english_drop_remove_direct_and_compound_neutral_context_terms():
     for dir_msg in (
         'Show experiments with exclusively direct links (removing higher-level owning objects).',
         'Show experiments with direct-only links, dropping higher-level owning objects.',
+        'Show experiments for part 48, dropping any links via higher-level owning objects.',
     ):
         assert _expected_association_scope(dir_msg) == {'direct-records'}, dir_msg
 
     for union_msg in (
         'List experiments with both direct links and links via higher-level owning objects.',
         'List experiments for part 48 showing experiment ID and higher-level owning object column.',
+        'List experiments for part 48 showing experiment ID and higher-level owning entity column.',
+        'List experiments for part 48, not exclusively direct records, but also via higher-level owning objects.',
+        'List experiments for part 48, not exclusively direct, but also via higher-level contexts.',
+        'List experiments for part 48, not solely direct records, also via genetic context.',
     ):
         assert _expected_association_scope(union_msg) is None, union_msg
 
@@ -1783,6 +1789,7 @@ def test_b07_compound_negated_pagination_passes_one_shot():
         '别分批仅列第一页',
         '无需分批仅返回首页',
         '不要分页或只看第一批',
+        '不要分页并且只看第一页',
         '别按页只列第 1 页',
         'do not paginate and only return the first batch',
         "don't paginate or show only the first page",
@@ -1850,20 +1857,84 @@ def test_b08_cross_turn_removed_condition_clause_does_not_trigger_potential_drop
             )).json()
             assert r2['status'] == 'answer' and len(model_log) == 2
 
-    # 2. Safety retention: if Turn 2 drops one condition AND adds/keeps TWO conditions, omitting one STILL flags potential_dropped_condition
+    # 2. Safety retention: unpunctuated conjunctions / replacement / range-bound / >3 conditions MUST NOT be swallowed
+    base_conds = (
+        Condition(field='Medium', op='eq', value='YPD', scope='record'),
+        Condition(field='Temperature', op='gte', value=30, unit='C', scope='record'),
+    )
     base_state = QueryState(active_task=ActiveTask(
         status='executed',
-        base_call=ExperimentSearchCall(conditions=[
-            Condition(field='Medium', op='eq', value='YPD', scope='record'),
-            Condition(field='Temperature', op='gte', value=30, unit='C', scope='record'),
-        ]),
+        base_call=ExperimentSearchCall(conditions=list(base_conds)),
     ))
     only_medium = ExperimentSearchCall(conditions=[Condition(field='Medium', op='eq', value='YPD', scope='record')])
-    o_missing = ActionGuard.check_terminal(
-        only_medium,
+    for soft_drop_msg in (
         'Remove Temperature >= 30 C and keep Medium = YPD and Time >= 2 h.',
+        'Remove Temperature >= 30 C and use Time >= 2 h.',
+        'Drop Temperature >= 30 C and switch to Time >= 2 h.',
+        'Remove Temperature >= 30 C and apply Time >= 2 h.',
+        'Drop Temperature >= 30 C and change pH = 7.',
+        '去掉温度 >= 30 C 且要求时间 >= 2 h',
+        '去掉温度 >= 30 C 并增加时间 >= 2 h',
+        '去掉温度 >= 30 C 只查培养基 = YPD 和时间 >= 2 h',
+    ):
+        o_missing = ActionGuard.check_terminal(
+            only_medium, soft_drop_msg, None, base_state,
+            from_incremental=True, base_conditions=base_conds,
+        )
+        assert isinstance(o_missing, ActionGuard.FeedbackRetry) and 'potential_dropped_condition' in o_missing.issues, soft_drop_msg
+
+    # When the added condition IS emitted alongside the inherited condition, 1-shot passes
+    medium_and_time = ExperimentSearchCall(conditions=[
+        Condition(field='Medium', op='eq', value='YPD', scope='record'),
+        Condition(field='Time', op='gte', value=2, unit='h', scope='record'),
+    ])
+    o_added_ok = ActionGuard.check_terminal(
+        medium_and_time,
+        'Remove Temperature >= 30 C and use Time >= 2 h.',
         None,
         base_state,
         from_incremental=True,
+        base_conditions=base_conds,
     )
-    assert isinstance(o_missing, ActionGuard.FeedbackRetry) and 'potential_dropped_condition' in o_missing.issues
+    assert isinstance(o_added_ok, ActionGuard.ExecuteTerminal)
+
+    # Hard Tier 5 (range_bound_dropped) must still catch dropped upper bound after removal phrase
+    half_range = ExperimentSearchCall(conditions=[Condition(field='Temperature', op='gte', value=30, unit='C', scope='record')])
+    for range_drop_msg in (
+        'Remove Medium = YPD and use Temperature 30-37 C.',
+        'Drop Medium = YPD and update Temperature to 30-37 C.',
+        '去掉 Medium = YPD 并设温度 30-37 C',
+        '去掉 Medium = YPD 且要求温度在 30-37 C 之间',
+    ):
+        o_range = ActionGuard.check_terminal(
+            half_range, range_drop_msg, None, base_state,
+            from_incremental=True, base_conditions=base_conds,
+        )
+        assert isinstance(o_range, ActionGuard.FeedbackRetry) and 'range_bound_dropped' in o_range.issues, range_drop_msg
+
+    # Hard Tier 2 (conditions_limit > 3) must still fire when 4 active conditions follow a removal clause
+    three_conds = ExperimentSearchCall(conditions=[
+        Condition(field='Time', op='gte', value=2, unit='h', scope='record'),
+        Condition(field='pH', op='eq', value=7, scope='record'),
+        Condition(field='Medium', op='eq', value='YPD', scope='record'),
+    ])
+    o_limit = ActionGuard.check_terminal(
+        three_conds,
+        '去掉温度限制且时间 >= 2 h 且 pH = 7 且浓度 >= 5 mM 且培养基 = YPD',
+        None,
+        base_state,
+        from_incremental=True,
+        base_conditions=base_conds,
+    )
+    assert isinstance(o_limit, ActionGuard.FeedbackRetry) and 'conditions_limit' in o_limit.issues
+
+    # Removing a dual-bound English range ("between 30 and 37 C") still strips cleanly without firing range_bound_dropped
+    o_drop_between = ActionGuard.check_terminal(
+        only_medium,
+        'Drop Temperature between 30 and 37 C and keep Medium = YPD.',
+        None,
+        base_state,
+        from_incremental=True,
+        base_conditions=base_conds,
+    )
+    assert isinstance(o_drop_between, ActionGuard.ExecuteTerminal)

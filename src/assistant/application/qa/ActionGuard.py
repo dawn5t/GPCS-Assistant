@@ -133,7 +133,7 @@ _ZH_CONTEXT_TERM = r'(?:(?:遗传|生物)?背景|上下文|上级项|所属对�
 _EN_CONTEXT_TERM = (
     r'(?:(?:(?:genetic|biological|higher[-\s]+level|owning)\s+){0,2}'
     r'(?:contexts?|backgrounds?|indirect\w*)|'
-    r'(?:(?:higher[-\s]+level|owning)\s+){1,2}(?:objects?|entities|items?))'
+    r'(?:(?:higher[-\s]+level|owning)\s+){1,2}(?:objects?|entit(?:y|ies)|items?))'
 )
 _EN_EXCL_VERB = r'(?:exclude|excluding|omit|omitting|without|no|drop|dropping|remove|removing)'
 
@@ -145,9 +145,9 @@ _COLUMN_CONTEXT = re.compile(
     r"\b(?:omit(?:ting)?|exclud(?:e|es|ing)|hid(?:e|ing)|remov(?:e|es|ing)|drop(?:ping)?|"
     r"(?:do\s+not|don['’]t)\s+(?:show|include|display))\s+(?:the\s+)?"
     r'(?:(?:genetic|biological|higher[-\s]+level|owning)\s+){0,2}'
-    r'(?:backgrounds?|contexts?|objects?|entities|items?|direct|relationship)[^,.;!?\r\n]{0,24}\b(?:column|header|heading|field)s?\b|'
+    r'(?:backgrounds?|contexts?|objects?|entit(?:y|ies)|items?|direct|relationship)[^,.;!?\r\n]{0,24}\b(?:column|header|heading|field)s?\b|'
     r'\b(?:(?:genetic|biological|higher[-\s]+level|owning)\s+){0,2}'
-    r'(?:backgrounds?|contexts?|objects?|entities|items?|direct|relationship)(?:\s+(?:type|kind|link|association|relation))?\s+'
+    r'(?:backgrounds?|contexts?|objects?|entit(?:y|ies)|items?|direct|relationship)(?:\s+(?:type|kind|link|association|relation))?\s+'
     r'(?:column|header|heading)s?\b',
     re.I,
 )
@@ -268,7 +268,7 @@ _DOUBLE_NEGATION = re.compile(
 _UNION_SCOPE = re.compile(
     r'(?:两类|两种|双方|二者)(?:关联|关系)?(?:都|均|全部|一起|全要|包括|包含|算)|'
     r'(?:不仅|不止|(?:不要|并非|不是)\s*(?:只|仅))[^。；;！？!?\r\n]{0,24}(?:也|还|都)|'
-    r'\bnot\s+(?:only|just)\b[^.!?\r\n]{0,36}\b(?:also|too|as\s+well|but)\b|'
+    r'\bnot\s+(?:only|just|solely|exclusively)\b[^.!?\r\n]{0,48}\b(?:also|too|as\s+well|but)\b|'
     r'\bboth\s+(?:(?:relationship|association)\s+)?(?:kinds?|types?|scopes?)\b|'
     r'\b(?<!not\s)includ(?:e|es|ing)\s+both(?:\s+(?:(?:relationship|association)\s+)?'
     r'(?:kinds?|types?|scopes?|associations?|relationships?|links?|direct\w*|' + _EN_CONTEXT_TERM + r'|of\s+them)\b|(?=\s*(?:[,.;!?)]|$)))|'
@@ -286,7 +286,7 @@ _EXCL_CONTEXT = re.compile(
     r'(?:(?:把|将)\s*)?(?:(?:经(?:由|过)?|通过)?\s*' + _ZH_CONTEXT_TERM + r'(?:关联|关系|记录|测量)?(?:的)?(?:实验|记录|测量)?)\s*'
     r'(?:排除(?:掉)?|剔除(?:掉)?|去掉|删掉|移除|不要|不算|不计入)|'
     r'(?:\b' + _EN_EXCL_VERB + r'\b|(?:\band|\bbut|,)\s+not\b(?!\s+(?:only|just|solely|exclusively)\b))'
-    r'\s+(?:(?:the|any|all|those|experiments?|records?|measurements?|rows?|ones?)\s+){0,3}'
+    r'\s+(?:(?:the|any|all|those|experiments?|records?|measurements?|rows?|links?|associations?|ones?)\s+){0,3}'
     r'(?:(?:associated|linked|related|made|recorded)\s+)?(?:(?:only|solely|exclusively)\s+)?(?:(?:via|through)\s+)?(?:(?:a|an|the|its|their)\s+)?'
     + _EN_CONTEXT_TERM + r'\b',
     re.I,
@@ -296,7 +296,7 @@ _EXCL_DIRECT = re.compile(
     r'(?:(?:把|将)\s*)?(?:直接(?:关联|记录|测量|引用|挂(?:载|在))?(?:的)?(?:实验|记录|测量)?|直连(?:的)?(?:实验|记录)?)\s*'
     r'(?:排除(?:掉)?|剔除(?:掉)?|去掉|删掉|移除|不要|不算|不计入)|'
     r'(?:(?:\b' + _EN_EXCL_VERB + r'\b|(?:\band|\bbut|,)\s+not\b(?!\s+(?:only|just|solely|exclusively)\b))\s+|\bnon-\s*)'
-    r'(?:(?:the|any|all|those|experiments?|records?|measurements?|rows?|ones?)\s+){0,3}'
+    r'(?:(?:the|any|all|those|experiments?|records?|measurements?|rows?|links?|associations?|ones?)\s+){0,3}'
     r'(?:(?:associated|linked|related|made|recorded)\s+)?(?:(?:only|solely|exclusively)\s+)?direct(?:ly)?\b',
     re.I,
 )
@@ -365,7 +365,7 @@ _NO_PAGINATION = re.compile(
     r'(?:不要|不需要|别|不用|无需|不能|不可|勿|不)\s*(?:只|仅|先){0,2}\s*'
     r'(?:看|给|列|列出|返回|展示|显示|按|分|停在)?\s*'
     r'(?:(?:分页|分批|按页)(?:看|浏览|返回|显示|展示|列出)?'
-    r'(?:\s*(?:或|或者|、|和|以及|而)?\s*(?:只|仅|先){1,2}\s*(?:看|给|列|列出|返回|展示|显示)?\s*(?:第一|第\s*1\s*|首|一)(?:批|页))?|'
+    r'(?:\s*(?:或|或者|、|和|以及|而|并(?:且)?|且)?\s*(?:只|仅|先){1,2}\s*(?:看|给|列|列出|返回|展示|显示)?\s*(?:第一|第\s*1\s*|首|一)(?:批|页))?|'
     r'(?:第一|第\s*1\s*|首|一)(?:批|页))|'
     r"\b(?:do\s+not|don['’]t|never|avoid|without|no)\s+(?:(?:only|just)\s+)?"
     r'(?:(?:use|apply|browse|show|list|return|display|stop\s+at|limit(?:\s+it)?\s+to)\s+)?'
@@ -380,12 +380,18 @@ _NO_PAGINATION = re.compile(
 )
 _REMOVED_CONDITION_CLAUSE = re.compile(
     r'(?:去掉|删除|删掉|移除|撤掉|取消|(?:不再|不用(?:再)?|不要(?:再)?)(?:限制|按|筛选))\s*'
-    r'(?:(?:(?!(?:保留|只保留|仅保留|改成|改为|换成|新增|加上|添加|同时|但是?|，|,|。|；|;|！|!|？|\?|\r|\n)).){1,48})|'
-    r'(?:把|将)\s*(?:(?:(?!(?:保留|只保留|仅保留|改成|改为|换成|新增|加上|添加|，|,|。|；|;|！|!|？|\?|\r|\n)).){1,48})'
+    r'(?:(?:(?!(?:且|并(?:且)?|同时|但是?|不过|而是|只(?:看|查|要|留)|仅(?:看|查|要|留)|'
+    r'保留|改|换|新?增|加|添|设|要求|限制为|，|,|。|；|;|！|!|？|\?|\r|\n)).){1,48})|'
+    r'(?:把|将)\s*(?:(?:(?!(?:且|并(?:且)?|同时|但是?|不过|而是|只(?:看|查|要|留)|仅(?:看|查|要|留)|'
+    r'保留|改|换|新?增|加|添|设|要求|限制为|，|,|。|；|;|！|!|？|\?|\r|\n)).){1,48})'
     r'(?:去掉|删除|删掉|移除|撤掉|取消)|'
     r'\b(?:drop(?:ping)?|remov(?:e|ing)|delet(?:e|ing)|clear(?:ing)?|'
     r'no\s+longer\s+(?:filter(?:ing)?\s+(?:on|by)|requir(?:e|ing)|restrict(?:ing)?\s+(?:on|by)))\s+'
-    r'(?:(?:(?!(?:\b(?:while|and\s+(?:(?:only|just)\s+)?(?:keep|retain|add|set|filter|require)|but|keep(?:ing)?|retain(?:ing)?)\b|[,.;!?\r\n])).){1,60})',
+    r'(?:(?:(?!(?:\band\b(?!\s+\d+(?:\.\d+)?\b)|'
+    r'\b(?:while|but|instead|then|with|only|just|keep(?:ing)?|retain(?:ing)?|'
+    r'us(?:e|ing)|apply(?:ing)?|add(?:ing)?|set(?:ting)?|switch(?:ing)?|'
+    r'chang(?:e|ing)|updat(?:e|ing)|replac(?:e|ing)|requir(?:e|ing)|restrict(?:ing)?|filter(?:ing)?)\b|'
+    r'[,.;!?\r\n])).){1,60})',
     re.I,
 )
 _BATCH_RANGE_CUE = re.compile(
@@ -1069,6 +1075,7 @@ def _check_layer3_asymmetric(
     *,
     from_selection: bool,
     from_incremental: bool,
+    base_conditions: tuple[Condition, ...],
     step: int,
     prior_soft_codes: frozenset[str],
 ) -> GuardOutcome | None:
@@ -1156,10 +1163,19 @@ def _check_layer3_asymmetric(
     has_confirm = bool(step >= 1 and call.confirmationNote and call.confirmationNote.strip())
 
     if isinstance(call, ExperimentSearchCall):
-        if effective_comp_count > len(call.conditions) and not (has_confirm and 'potential_dropped_condition' in prior_soft_codes):
+        if from_incremental and base_conditions:
+            base_keys = {(c.field.casefold(), c.op, str(c.value).casefold()) for c in base_conditions}
+            accounted = sum(
+                1 for c in call.conditions
+                if (c.field.casefold(), c.op, str(c.value).casefold()) not in base_keys
+                or _value_grounded(c.value, comp_source)
+            )
+        else:
+            accounted = len(call.conditions)
+        if effective_comp_count > accounted and not (has_confirm and 'potential_dropped_condition' in prior_soft_codes):
             soft_issues['potential_dropped_condition'] = (
-                f'The request appears to contain {effective_comp_count} comparison constraints, but only {len(call.conditions)} '
-                'condition(s) were emitted. Include every stated filter, or confirm via confirmationNote if extra comparisons were non-filter prose.'
+                f'The request appears to contain {effective_comp_count} comparison constraints, but only {accounted} '
+                'matching condition(s) were emitted. Include every stated filter, or confirm via confirmationNote if extra comparisons were non-filter prose.'
             )
             soft_codes.add('potential_dropped_condition')
 
@@ -1262,6 +1278,7 @@ def check_terminal(
         session,
         from_selection=from_selection,
         from_incremental=from_incremental,
+        base_conditions=base_conditions,
         step=step,
         prior_soft_codes=prior_soft_codes,
     )
@@ -1309,6 +1326,8 @@ def converge_issues(
     if 'scope_contradiction' in codes:
         return ClarifyAction('relationship', 'association_scope', message)
     if codes & {'tool_column_mismatch', 'search_result_kind_unsupported'}:
+        if isinstance(last_call, ObjectDetailsCall):
+            return ClarifyAction('target', 'record_experiment', message, missing_target='experiment')
         return ClarifyAction('result_kind', 'association_grain', message)
     if codes & {
         'page_id_copied',
