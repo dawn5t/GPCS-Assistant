@@ -359,20 +359,26 @@ _ALL_RANGE_CUE = re.compile(
     re.I,
 )
 _NO_PAGINATION = re.compile(
-    r'(?:不要|不需要|别|不用|无需|不能|不可|勿|不)\s*(?:只|仅)?\s*(?:看|给|列|列出|返回|展示|显示|按|分)?\s*'
-    r'(?:分页|分批|按页|(?:第一|第\s*1|首|一)(?:批|页))|'
-    r"\b(?:do\s+not|don['’]t|never|avoid|without|no)\s+(?:(?:use|apply)\s+)?"
-    r'(?:paginat(?:e|ed|ing|ion)|'
-    r'(?:(?:show|list|return|display|limit(?:\s+it)?\s+to)\s+)?'
-    r'(?:only\s+|just\s+)?(?:the\s+)?(?:first|initial|one|single)\s+(?:page|batch))\b|'
-    r'\bnot\s+(?:only|just)\s+(?:the\s+)?(?:first|initial|one|single)\s+(?:page|batch)\b',
+    r'(?:不要|不需要|别|不用|无需|不能|不可|勿|不)\s*(?:只|仅|先){0,2}\s*'
+    r'(?:看|给|列|列出|返回|展示|显示|按|分|停在)?\s*'
+    r'(?:分页|分批|按页|(?:第一|第\s*1\s*|首|一)(?:批|页))|'
+    r"\b(?:do\s+not|don['’]t|never|avoid|without|no)\s+(?:(?:only|just)\s+)?"
+    r'(?:(?:use|apply|browse|show|list|return|display|stop\s+at|limit(?:\s+it)?\s+to)\s+)?'
+    r'(?:(?:only|just)\s+)?(?:the\s+)?'
+    r'(?:paginat(?:e|ed|ing|ion)|by\s+page|page\s+by\s+page|one\s+(?:page|batch)\s+at\s+a\s+time|'
+    r'(?:first|initial|one|single)\s+(?:page|batch))\b|'
+    r'\bnot\s+(?:paginated|(?:only|just)\s+(?:the\s+)?(?:first|initial|one|single)\s+(?:page|batch))\b|'
+    r'\bbeyond\s+(?:the\s+)?(?:first|initial)\s+(?:page|batch)\b',
     re.I,
 )
 _BATCH_RANGE_CUE = re.compile(
-    r'(?:先|只|仅)(?:看|给|列|列出|返回|展示|显示)?\s*(?:第一|第\s*1|首|一)(?:批|页)|'
-    r'(?:第一|第\s*1|首)(?:批|页)(?:就行|即可|就好|足矣)|'
+    r'(?:先|只|仅)(?:看|给|列|列出|返回|展示|显示)?\s*(?:第一|第\s*1\s*|首|一)(?:批|页)|'
+    r'(?:第一|第\s*1\s*|首)(?:批|页)(?:就行|即可|就好|足矣)|'
     r'(?<!不)(?:按页|分页|分批)(?:看|浏览|显示|返回|展示|查看|列出)|'
-    r'\b(?:only\s+(?:the\s+)?|just\s+(?:the\s+)?)?(?:first|initial)\s+(?:page|batch)\b|'
+    r'\b(?:only\s+(?:the\s+)?|just\s+(?:the\s+)?)?(?:first|initial)\s+page\b|'
+    r'\b(?:(?:only|just)\s+(?:the\s+)?|'
+    r'(?:show|list|return|display|fetch|get|give|view|load|limit(?:\s+it)?\s+to)\s+(?:only\s+|just\s+)?(?:the\s+)?)'
+    r'(?:first|initial)\s+batch\b|'
     r'\b(?:first|initial|one|single)\s+(?:page|batch)\s+only\b|'
     r'\b(?:paginat(?:e|ed)|by\s+page|page\s+by\s+page|one\s+(?:page|batch)\s+at\s+a\s+time)\b',
     re.I,
@@ -526,10 +532,11 @@ def _expected_association_scope(message: str) -> set[str] | Literal['conflict'] 
 
 def _expected_result_range(semantic_text: str) -> Literal['batch', 'all'] | None:
     """Return an explicit requested range when the text unambiguously asks for batch-only or full results."""
+    has_no_pagination = bool(_NO_PAGINATION.search(semantic_text))
     without_neg_page = _NO_PAGINATION.sub(' ', semantic_text)
     if _BATCH_RANGE_CUE.search(without_neg_page):
         return 'batch'
-    if _ALL_RANGE_CUE.search(semantic_text):
+    if has_no_pagination or _ALL_RANGE_CUE.search(semantic_text):
         return 'all'
     return None
 

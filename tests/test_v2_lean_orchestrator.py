@@ -1375,41 +1375,54 @@ def test_b04_default_all_range_multipage_search_revision_and_explicit_batch_pagi
     assert SearchAction(tool='experiment_search').resultRange == 'batch'
     assert 'default resultRange="all"' in PromptBuilder.SYSTEM_INSTRUCTION
 
-    # 2. Range-cue detection & symmetric guard (ordinary, all, batch-only, negated pagination, mixed)
+    # 2. Range-cue detection & symmetric guard (ordinary, domain terms, all/no-pagination, batch-only, mixed)
     for neutral_msg in (
         '查宿主标签为 SynthHost、培养基为 YPD 的实验，按编号、名称、来源列成表',
         'Find experiments with host SynthHost and Medium = YPD.',
-        '不要分页，查宿主标签为 SynthHost 的实验',
-        '不需要分页，列出培养基为 YPD 的实验',
-        '不要只看第一页，查宿主标签为 SynthHost 的实验',
-        'Do not paginate, list experiments with Medium = YPD.',
-        'Not just the first page, show experiments with Medium = YPD.',
-        'Without pagination, find experiments with Medium = YPD.',
+        'Find experiments where Batch = first batch.',
+        'Find experiments from the initial batch with Medium = YPD.',
     ):
         assert _expected_result_range(ActionGuard.clean_semantic_text(neutral_msg)) is None, neutral_msg
 
     for all_msg in (
         '查全部培养基是 YPD 的实验',
         '列出所有匹配结果',
+        '不要分页，查宿主标签为 SynthHost 的实验',
+        '不需要分页，列出培养基为 YPD 的实验',
+        '不要只看第一页，查宿主标签为 SynthHost 的实验',
+        '不要先看第一页，查培养基为 YPD 的实验',
+        '别只先看第一批，查全部实验',
         '不要分页，列出全部培养基是 YPD 的实验',
         'List all matching results with Medium = YPD.',
         'Return the complete list of experiments.',
+        'Do not paginate, list experiments with Medium = YPD.',
+        'Do not show page by page for experiments with Medium = YPD.',
+        "Don't browse page by page, list experiments with Medium = YPD.",
+        'Do not only show the first page of experiments with Medium = YPD.',
+        'Not just the first page, show experiments with Medium = YPD.',
+        'Without pagination, find experiments with Medium = YPD.',
+        'List experiments for part 48; do not stop at the first page.',
+        'List experiments beyond the first page for part 48.',
+        'For part 48, show experiments (not paginated).',
     ):
         assert _expected_result_range(ActionGuard.clean_semantic_text(all_msg)) == 'all', all_msg
 
     for batch_msg in (
         '先看第一批培养基是 YPD 的实验',
         '查宿主为 SynthHost 的实验，只看第一页',
+        '查宿主为 SynthHost 的实验，只看第 1 页',
         '查所有培养基是 YPD 的实验，先只看第一批',
         '查宿主为 SynthHost 的实验，第一页就行',
+        '查宿主为 SynthHost 的实验，第 1 页就行',
         '分页看培养基是 YPD 的实验',
         'Show only the first page of experiments with Medium = YPD.',
+        'Show the first batch of experiments with Medium = YPD.',
         'Find all experiments with Medium = YPD, first batch only.',
         'List experiments with Medium = YPD one page at a time.',
     ):
         assert _expected_result_range(ActionGuard.clean_semantic_text(batch_msg)) == 'batch', batch_msg
 
-    # Cross-turn awaiting_slot: explicit Turn 2 range overrides Turn 1 range; omitted Turn 2 range preserves Turn 1
+    # Cross-turn awaiting_slot: explicit Turn 2 range or no-pagination overrides Turn 1; omitted Turn 2 preserves Turn 1
     awaiting_batch = QueryState(active_task=ActiveTask(
         status='awaiting_slot',
         base_call=ExperimentSearchCall(conditions=[Condition(field='Temperature', op='gt', value=30)]),
@@ -1417,6 +1430,7 @@ def test_b04_default_all_range_multipage_search_revision_and_explicit_batch_pagi
         origin_question='查温度大于 30 的实验，先只看第一页',
     ))
     all_search = ExperimentSearchCall(conditions=[Condition(field='Temperature', op='gt', value=30, unit='C')])
+    batch_search = ExperimentSearchCall(conditions=[Condition(field='Temperature', op='gt', value=30, unit='C')], resultRange='batch')
     o_keep_batch = ActionGuard.check_terminal(
         all_search, '摄氏度', None, awaiting_batch,
         origin_question='查温度大于 30 的实验，先只看第一页\n摄氏度', from_incremental=True,
@@ -1427,6 +1441,16 @@ def test_b04_default_all_range_multipage_search_revision_and_explicit_batch_pagi
         origin_question='查温度大于 30 的实验，先只看第一页\n摄氏度，把全部结果都列出来', from_incremental=True,
     )
     assert isinstance(o_override_all, ActionGuard.ExecuteTerminal)
+    o_cancel_page = ActionGuard.check_terminal(
+        all_search, '摄氏度，不要分页', None, awaiting_batch,
+        origin_question='查温度大于 30 的实验，先只看第一页\n摄氏度，不要分页', from_incremental=True,
+    )
+    assert isinstance(o_cancel_page, ActionGuard.ExecuteTerminal)
+    o_cancel_page_reject_batch = ActionGuard.check_terminal(
+        batch_search, '摄氏度，不要分页', None, awaiting_batch,
+        origin_question='查温度大于 30 的实验，先只看第一页\n摄氏度，不要分页', from_incremental=True,
+    )
+    assert isinstance(o_cancel_page_reject_batch, ActionGuard.FeedbackRetry) and 'range_mismatch' in o_cancel_page_reject_batch.issues
 
     def _make_search_items(start_id: int, count: int, conds: list[dict]) -> list[dict]:
         return [
