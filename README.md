@@ -1,6 +1,6 @@
 # GPCS Assistant
 
-GPCS Assistant answers questions about parts, experiments, measurements, and methods with links to the underlying GPCS records. An opt-in local preview also supports experiment upload and readback QC from the GPCS-Web panel. [Experiment upload setup](docs/deployment.md#实验录入-v1-本机预览)
+GPCS Assistant answers questions about parts, experiments, measurements, and methods with links to the underlying GPCS records. Optional experiment upload and readback QC can also be enabled separately from the GPCS-Web panel. [Data upload setup](docs/upload-deployment.md)
 
 ## Getting started
 
@@ -8,6 +8,8 @@ Use Python 3.11 or later. Copy `.env.example` to `.env` in the repository root a
 
 ## Documentation
 
+- [Deployment guide](docs/deployment.md)
+- [Data upload setup (optional)](docs/upload-deployment.md)
 - [API reference](docs/api.md)
 - [Architecture](docs/architecture.md)
 
