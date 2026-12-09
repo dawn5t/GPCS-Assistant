@@ -86,7 +86,7 @@ async def method_search(
         search.matches[:] = [item for item in search.matches if item.name.strip().casefold() == keyword.strip().casefold()]
     generation = _title_generation(search.matches, search.complete)
     if state is not None and state.generation != generation:
-        raise Failure(409, 'search_changed', 'Method catalog changed between pages.')
+        raise Failure(409, 'search_changed', 'Method catalog changed between pages.', message_key='index_changed')
 
     lines = [text(result['answerLanguage'], 'method_title_heading')]
     if not all_results and state is None:

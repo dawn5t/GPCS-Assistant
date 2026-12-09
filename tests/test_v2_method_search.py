@@ -332,6 +332,20 @@ def test_v2_method_title_search_paginates_across_http_budget_with_zero_model_con
         )
         assert conflict.status_code == 409
         assert conflict.json()['code'] == 'search_changed'
+        assert '方法' in conflict.json()['message']
+        # Reusing the cleared cursor after search_changed returns 409 page_expired
+        reused = client.post(
+            '/assistant/query',
+            json={
+                'requestId': 'drift3',
+                'scopeKey': SCOPE,
+                'conversationId': fresh['conversationId'],
+                'message': '酵母相关的方法有哪些？',
+                'pageCursor': fresh['methodSearch']['nextCursor'],
+            },
+        )
+        assert reused.status_code == 409
+        assert reused.json()['code'] == 'page_expired'
 
 
 def test_v2_method_title_search_incomplete_catalog_emits_no_dead_cursor():

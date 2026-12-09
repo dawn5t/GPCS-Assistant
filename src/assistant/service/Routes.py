@@ -101,6 +101,7 @@ def register_routes(app, config, assistant, conversations, history, *, gpcs_tran
         try:
             owner = history_owner(request, scopeKey)
             epoch = conversations.authorization_epoch
+            conversations.flush_pending_revoke()
             listing, first_turns, statuses = history.list(owner, scopeKey, offset)
             await verify_history(history_gpcs(), first_turns)
             conversations.verify_authorization(epoch)
@@ -118,6 +119,7 @@ def register_routes(app, config, assistant, conversations, history, *, gpcs_tran
         try:
             owner = history_owner(request, scopeKey)
             epoch = conversations.authorization_epoch
+            conversations.flush_pending_revoke()
             detail, first_turn, persisted_status = history.detail(owner, cid, scopeKey, before)
             await verify_history(history_gpcs(), [*detail.turns, first_turn])
             conversations.verify_authorization(epoch)

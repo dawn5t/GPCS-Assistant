@@ -8,11 +8,11 @@ and safe fallback reconstruction from archived turns for pre-upgrade histories.
 from dataclasses import dataclass, field
 import json
 import logging
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import TypeAdapter, ValidationError
 
-from assistant.application.conversation.Reply import ReplyOptions
+from assistant.application.conversation.Reply import ReplyOptions, ResponseStyle
 from assistant.application.query.AgentProtocol import ConditionOp, ConditionScope, TerminalCall
 from assistant.application.query.Associations import AssociationState
 from assistant.application.query.AssociationSummary import SummaryState
@@ -29,26 +29,24 @@ from assistant.application.query.QueryPlan import (
     UnverifiedDraft,
 )
 from assistant.contracts.Contracts import HistoryTurn, Query
+from assistant.domain.Entities import ENTITY_KINDS, TARGET_KINDS
 
 logger = logging.getLogger(__name__)
+
+TurnStatus = Literal['answer', 'empty', 'partial', 'sources_only', 'clarification', 'unsupported', 'failed']
 
 STATE_SCHEMA_VERSION = 1
 _RECENT_TURNS_LIMIT = 6
 _TERMINAL_CALL_ADAPTER = TypeAdapter(TerminalCall)
-_VALID_TARGET_KINDS: frozenset[str] = frozenset(('part', 'experiment', 'method', 'context', 'sample'))
-_VALID_ENTITY_KINDS: frozenset[str] = frozenset(('part', 'experiment', 'method', 'context'))
-_VALID_TURN_STATUSES: frozenset[str] = frozenset((
-    'answer', 'empty', 'partial', 'sources_only', 'clarification', 'unsupported', 'failed',
-))
-_VALID_MISSING_SLOTS: frozenset[str] = frozenset((
-    'target', 'record', 'result_kind', 'relationship', 'condition', 'unit',
-))
-_VALID_CONDITION_OPS: frozenset[str] = frozenset(('eq', 'contains', 'gt', 'gte', 'lt', 'lte'))
-_VALID_CONDITION_SCOPES: frozenset[str] = frozenset(('record', 'experiment', 'effective'))
-_VALID_DATA_INTENTS: frozenset[str] = frozenset((
-    'part_experiments', 'measurements', 'record_measurements', 'experiment_method',
-    'method_detail', 'method_search', 'overview', 'fields', 'find', 'search', 'catalog',
-))
+_VALID_TARGET_KINDS: frozenset[str] = frozenset(TARGET_KINDS)
+_VALID_ENTITY_KINDS: frozenset[str] = frozenset(ENTITY_KINDS)
+_VALID_TURN_STATUSES: frozenset[str] = frozenset(get_args(TurnStatus))
+_VALID_MISSING_SLOTS: frozenset[str] = frozenset(get_args(MissingSlot))
+_VALID_CONDITION_OPS: frozenset[str] = frozenset(get_args(ConditionOp))
+_VALID_CONDITION_SCOPES: frozenset[str] = frozenset(get_args(ConditionScope))
+_VALID_DATA_INTENTS: frozenset[str] = frozenset(get_args(DataIntent))
+_VALID_RESPONSE_STYLES: frozenset[str] = frozenset(get_args(ResponseStyle))
+_VALID_METHOD_CONTENTS: frozenset[str] = frozenset(('registration', 'steps'))
 
 
 @dataclass
@@ -86,9 +84,6 @@ class PendingClarification:
     condition_field: str | None = None
     failed_target: Target | Literal['ambiguous'] | None = None
     condition_options: tuple[str, str] | None = None
-
-
-TurnStatus = Literal['answer', 'empty', 'partial', 'sources_only', 'clarification', 'unsupported', 'failed']
 
 
 @dataclass(frozen=True)
@@ -354,7 +349,11 @@ def _encode_pending_choice(choice: PendingChoice | None) -> dict | None:
         'question': choice.question,
         'intent': choice.intent,
         'candidates': ordered_candidates,
-        'reply': {'language': choice.reply.language, 'style': choice.reply.style},
+        'reply': {
+            'language': choice.reply.language,
+            'style': choice.reply.style,
+            'methodContent': choice.reply.methodContent,
+        },
         'plan': choice.plan.model_dump(mode='json') if choice.plan is not None else None,
         'scopes': dict(choice.scopes),
         'methodDirectory': choice.method_directory,
@@ -387,7 +386,12 @@ def _decode_pending_choice(raw: object) -> PendingChoice | None:
         raise ValueError('PendingChoice.reply invalid.')
     lang = raw_reply.get('language', 'zh')
     style = raw_reply.get('style', 'default')
-    if lang not in ('zh', 'en') or style not in ('default', 'brief'):
+    method_content = raw_reply.get('methodContent', 'registration')
+    if (
+        lang not in ('zh', 'en')
+        or style not in _VALID_RESPONSE_STYLES
+        or method_content not in _VALID_METHOD_CONTENTS
+    ):
         raise ValueError('PendingChoice.reply fields invalid.')
     raw_plan = raw.get('plan')
     plan = QueryPlan.model_validate(raw_plan) if raw_plan is not None else None
@@ -406,7 +410,7 @@ def _decode_pending_choice(raw: object) -> PendingChoice | None:
         question=question,
         intent=intent,
         candidates=candidates,
-        reply=ReplyOptions(language=lang, style=style),
+        reply=ReplyOptions(language=lang, style=style, methodContent=method_content),
         plan=plan,
         scopes=dict(raw_scopes),
         method_directory=method_directory,
@@ -454,8 +458,8 @@ def serialize_query_state(state: QueryState, *, max_bytes: int) -> str | None:
         prose = payload['activeTask']['originQuestion']
         while prose and len(encoded.encode('utf-8')) > max_bytes:
             excess = len(encoded.encode('utf-8')) - max_bytes
-            # Trim aggressively from the head while keeping the tail intact.
-            drop = max(1, min(len(prose), excess))
+            # Trim conservatively in characters (UTF-8 CJK characters are up to 3 bytes each).
+            drop = max(1, min(len(prose), (excess + 2) // 3))
             prose = prose[drop:]
             payload['activeTask']['originQuestion'] = prose
             encoded = _dump_json(payload)

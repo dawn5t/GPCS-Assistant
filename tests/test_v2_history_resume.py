@@ -502,8 +502,12 @@ def test_v2_revocation_persists_across_restart_isolates_scopes_and_handles_sqlit
     )
     with TestClient(app) as client:
         client.get('/assistant/capabilities')
+        # Create TWO pre-revoke conversations to verify multi-item GET /conversations flushes cleanly
         a1 = client.post('/assistant/query', json={'requestId': 'r1', 'scopeKey': SCOPE, 'message': '查看元件32'}).json()
         cid = a1['conversationId']
+        a1_second = client.post('/assistant/query', json={'requestId': 'r1-b', 'scopeKey': SCOPE, 'message': '查看元件32'}).json()
+        cid_second = a1_second['conversationId']
+        assert cid_second != cid
         owner = client.cookies.get('gpcs_assistant_browser')
 
         acquired, release = Event(), Event()
@@ -537,8 +541,13 @@ def test_v2_revocation_persists_across_restart_isolates_scopes_and_handles_sqlit
                 release.set()
                 lock_future.result(3)
 
-        # After lock clears, revocation flushes to DB and persists across restart
+        # After lock clears, GET /conversations (multi-item) flushes revocation BEFORE listing so EVERY pre-revoke item is False
+        listing = client.get('/assistant/conversations', params={'scopeKey': SCOPE}).json()
+        by_cid = {item['conversationId']: item['resumable'] for item in listing['items']}
+        assert by_cid[cid] is False
+        assert by_cid[cid_second] is False
         assert client.get(f'/assistant/conversations/{cid}', params={'scopeKey': SCOPE}).json()['resumable'] is False
+        assert client.get(f'/assistant/conversations/{cid_second}', params={'scopeKey': SCOPE}).json()['resumable'] is False
         # Brand-new conversation created after recovery is resumable
         post_recover = client.post(
             '/assistant/query',
@@ -675,3 +684,150 @@ def test_v2_state_json_utf8_bytes_are_counted_against_history_body_bytes(tmp_pat
         ans = tight.post('/assistant/query', json={'requestId': 'p1', 'scopeKey': SCOPE, 'message': '查看元件32'}).json()
         assert 'history_not_saved' in {n['code'] for n in ans['notices']}
         assert tight.get('/assistant/conversations', params={'scopeKey': SCOPE}).json()['total'] == 0
+
+
+def test_v2_session_state_roundtrip_preserves_calibration_experiment_conditions_ids_names_and_steps():
+    from assistant.application.conversation.Reply import ReplyOptions
+    from assistant.application.conversation.SessionState import (
+        ActiveTask,
+        CandidateDigest,
+        PendingChoice,
+        QueryState,
+        TurnDigest,
+        deserialize_query_state,
+        serialize_query_state,
+    )
+    from assistant.application.query.AgentProtocol import ObjectDetailsCall, GroundedTarget
+    from assistant.application.query.QueryPlan import ObjectAction, Presentation, QueryPlan, Target
+
+    call = ObjectDetailsCall(target=GroundedTarget(mode='id', type='calibration', source='user_text', id='12'))
+    plan = QueryPlan(
+        action=ObjectAction(tool='experiment_method', target=Target(mode='id', type='experiment', id='7')),
+        presentation=Presentation(format='default'),
+    )
+    state = QueryState(
+        current={'type': 'calibration', 'id': '12', 'name': 'Cal12'},
+        active_task=ActiveTask(
+            status='awaiting_candidate',
+            base_call=call,
+            bound_target={'type': 'calibration', 'id': '12'},
+            missing_target='calibration',
+            origin_page={'type': 'calibration', 'id': '12'},
+            origin_question='查看校准12',
+        ),
+        recent_turns=[
+            TurnDigest(
+                turn=1,
+                user_message='查看校准12',
+                page_object={'type': 'calibration', 'id': '12'},
+                status='clarification',
+                tool='object_details',
+                summary_hint='请选择',
+                verified_entities=({'type': 'calibration', 'id': '12'},),
+                offered_candidates=(
+                    CandidateDigest(candidate_id='cand-cal', entity_type='calibration', entity_id='12', name='Cal12'),
+                ),
+            ),
+        ],
+        pending=PendingChoice(
+            question='只列实验编号和名称，查看步骤',
+            intent='experiment_conditions',
+            candidates={'cand-cal': {'type': 'calibration', 'id': '12', 'name': 'Cal12'}},
+            reply=ReplyOptions(language='zh', style='ids_names', methodContent='steps'),
+            plan=plan,
+            terminal_call=call,
+        ),
+    )
+    raw = serialize_query_state(state, max_bytes=65536)
+    assert raw is not None
+    restored = deserialize_query_state(raw)
+    assert restored is not None
+    assert restored.current == {'type': 'calibration', 'id': '12', 'name': 'Cal12'}
+    assert restored.active_task is not None and restored.active_task.missing_target == 'calibration'
+    assert restored.pending is not None
+    assert restored.pending.intent == 'experiment_conditions'
+    assert restored.pending.reply == ReplyOptions(language='zh', style='ids_names', methodContent='steps')
+    assert restored.pending.plan == plan
+
+    # Trimming under tight max_bytes keeps valid JSON and never mutates the live state
+    orig_turns = list(state.recent_turns)
+    trimmed_raw = serialize_query_state(state, max_bytes=len(raw.encode('utf-8')) - 20)
+    assert state.recent_turns == orig_turns
+    if trimmed_raw is not None:
+        assert len(trimmed_raw.encode('utf-8')) <= len(raw.encode('utf-8')) - 20
+        assert deserialize_query_state(trimmed_raw) is not None
+
+    # Corrupted and future-version payloads degrade cleanly to None
+    assert deserialize_query_state('{"version": 999}') is None
+    assert deserialize_query_state('{broken') is None
+
+
+def test_v2_delete_scope_mismatch_and_corrupt_snapshot_fallback(tmp_path):
+    db_path = tmp_path / 'corrupt_delete.sqlite3'
+    seen_payloads: list[dict] = []
+
+    def model(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode('utf-8'))
+        seen_payloads.append(json.loads(body['messages'][1]['content']))
+        return _model_reply({
+            'kind': 'object_details',
+            'target': {'mode': 'id', 'type': 'part', 'source': 'user_text', 'id': '32'},
+        })
+
+    with TestClient(
+        create_app(
+            _configured(db_path),
+            gpcs_transport=httpx.MockTransport(_upstream),
+            model_transport=httpx.MockTransport(model),
+        )
+    ) as first:
+        first.get('/assistant/capabilities')
+        cid_corrupt = first.post('/assistant/query', json={'requestId': 'd1', 'scopeKey': SCOPE, 'message': '查看元件32'}).json()['conversationId']
+        cid_deleted = first.post('/assistant/query', json={'requestId': 'd2', 'scopeKey': SCOPE, 'message': '查看元件32'}).json()['conversationId']
+        owner = first.cookies.get('gpcs_assistant_browser')
+        assert first.delete(f'/assistant/conversations/{cid_deleted}', params={'scopeKey': SCOPE}).status_code == 200
+
+    # Corrupt state_json to an unsupported version on disk; resume must safely rebuild from archived turns
+    with sqlite3.connect(db_path) as db:
+        db.execute('UPDATE conversations SET state_json = ? WHERE id = ?', ('{"version": 99}', cid_corrupt))
+
+    with TestClient(
+        create_app(
+            _configured(db_path),
+            gpcs_transport=httpx.MockTransport(_upstream),
+            model_transport=httpx.MockTransport(model),
+        )
+    ) as second:
+        second.cookies.set('gpcs_assistant_browser', owner)
+        # Deleted conversation cannot resume
+        deleted_resp = second.post(
+            '/assistant/query',
+            json={'requestId': 'd-after', 'scopeKey': SCOPE, 'conversationId': cid_deleted, 'message': '查看元件32'},
+        )
+        assert deleted_resp.status_code == 409
+        assert deleted_resp.json()['code'] == 'conversation_expired'
+
+        # Corrupted snapshot falls back cleanly to turn rebuild and keeps currentObject
+        seen_payloads.clear()
+        rebuilt_resp = second.post(
+            '/assistant/query',
+            json={'requestId': 'c-after', 'scopeKey': SCOPE, 'conversationId': cid_corrupt, 'message': '再看一遍'},
+        )
+        assert rebuilt_resp.status_code == 200
+        assert seen_payloads[0]['currentObject'] == {'type': 'part', 'id': '32'}
+
+    # Wrong scopeKey cannot resume
+    with TestClient(
+        create_app(
+            _configured(db_path, scope_key='different-scope'),
+            gpcs_transport=httpx.MockTransport(_upstream),
+            model_transport=httpx.MockTransport(model),
+        )
+    ) as other_scope:
+        other_scope.cookies.set('gpcs_assistant_browser', owner)
+        wrong_scope = other_scope.post(
+            '/assistant/query',
+            json={'requestId': 'ws-1', 'scopeKey': 'different-scope', 'conversationId': cid_corrupt, 'message': '查看元件32'},
+        )
+        assert wrong_scope.status_code == 409
+        assert wrong_scope.json()['code'] == 'conversation_expired'

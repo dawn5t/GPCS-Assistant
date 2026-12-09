@@ -75,7 +75,7 @@ class Conversations:
                 return query.pending_page.reply.language
         return reply_options(body.message, body.locale).language
 
-    def _flush_pending_revoke(self) -> bool:
+    def flush_pending_revoke(self) -> bool:
         if not self._db_revoke_pending:
             return True
         try:
@@ -124,10 +124,11 @@ class Conversations:
         if self.config.query_orchestrator_mode != 'v2':
             return False
         if self._db_revoke_pending:
-            flushed = self._flush_pending_revoke()
-            if not flushed and cid not in self._post_revoke_cids:
+            was_post_revoke = cid in self._post_revoke_cids
+            flushed = self.flush_pending_revoke()
+            if not flushed and not was_post_revoke:
                 return False
-            if flushed and persisted is not None and cid not in self._post_revoke_cids:
+            if flushed and persisted is not None and not was_post_revoke:
                 return False
         status = persisted
         if status is None:
@@ -178,11 +179,15 @@ class Conversations:
         is_new_conversation = False
         if cid:
             s = self.sessions.get(cid)
-            if not s or s.owner != owner or s.scope != body.scopeKey:
+            if s is not None and (s.owner != owner or s.scope != body.scopeKey):
+                raise Failure(409, 'conversation_expired', 'Conversation is missing, expired, or does not match owner/scope.')
+            if s is None:
                 if self.config.query_orchestrator_mode != 'v2':
                     raise Failure(409, 'conversation_expired', 'Conversation is missing, expired, or does not match owner/scope.')
-                if self._db_revoke_pending and not self._flush_pending_revoke() and cid not in self._post_revoke_cids:
-                    raise Failure(409, 'conversation_expired', 'Conversation session was revoked.')
+                if self._db_revoke_pending:
+                    was_post_revoke = cid in self._post_revoke_cids
+                    if not self.flush_pending_revoke() and not was_post_revoke:
+                        raise Failure(409, 'conversation_expired', 'Conversation session was revoked.')
                 ctx = self.history.load_resume_context(owner, cid, body.scopeKey)
                 if ctx is None:
                     raise Failure(409, 'conversation_expired', 'Conversation is missing, expired, or does not match owner/scope.')
