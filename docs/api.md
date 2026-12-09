@@ -106,7 +106,7 @@ GET 恢复草稿，POST `/edit` 接收完整字段和 `version`，POST `/confirm
 
 ## 2. 会话与请求
 
-活动对话采用服务端短时内存会话，完整成功回答另存本机 SQLite 历史。会话绑定可信身份和 scopeKey，闲置 30 分钟失效，最近 6 轮结果留在内存，并保留当前对象选择，每个身份最多 5 个会话。初版部署单进程。进程重启后旧 conversationId 追问返回 conversation_expired，历史仍可读取，网页可复制旧问题开始新会话。对话状态存对象编号和简短问句，证据每轮重新读取。
+活动对话采用服务端短时内存会话，完整成功回答另存本机 SQLite 历史。会话绑定可信身份和 scopeKey，闲置 30 分钟后内存释放，最近 6 轮结果留在内存，每个身份最多保活 5 个内存会话。默认 `v2` 编排模式下，本机 SQLite 同时持久化版本化会话状态快照（并兼容升级前无快照历史按近期轮次重建），因此闲置超时、内存淘汰或服务重启后，只要未触发授权撤销且未达单会话 100 轮上限，用户仍可用原 conversationId 继续对话；显式回退到 `legacy` 模式时仍仅限当前进程内存续聊，重启后旧 conversationId 返回 conversation_expired。对话状态只存结构化对象编号与任务摘要，证据每轮重新读取。
 
 POST /assistant/query 的请求示例使用合成编号。
 
@@ -136,7 +136,7 @@ selection 统一为 {"candidateId": "本轮服务生成的随机标识"}。candi
 
 普通明确的问题一次规划即可执行。遇到条件、范围或接续冲突时，最多再核对一次原问和已确认信息。用户可以用简短回复补上等待的对象或结果粒度，也可以修改最近实际执行的一项条件。例如，助手询问一条记录所属的实验时，在同一会话补上实验编号或名称即可继续查询原记录。已有候选列表时，数字选择对应列表顺位。服务端保留其余已核验参数，并重新核对访问范围及取数结果。
 
-对话接续依据活动会话中的最近查询和待补信息。换题或改动取数条件后，旧候选与页游标失效。会话过期或服务重启后，可以查看已保存回答或重新提问。
+对话接续依据活动会话或 `v2` 持久化会话状态中的最近查询、当前对象与待补信息。换题或改动取数条件后，旧候选与页游标失效。上游分页游标（`pageCursor`）不跨重启保留，服务重启后使用旧游标返回 `409 page_expired`；已撤销授权或达到 100 轮上限的会话只读保留历史，网页可复制旧问题放入新会话重新提问。
 
 元件关联查询按请求的行决定读取方式。实验清单用 `part_experiments` 汇总去重。询问“哪些实验的测量记录直接引用这个元件”仍是实验清单。逐条测量、测量名、原值及单位使用 `measurements`，即使只展示每条记录所属的实验编号。服务端对不符的范围和粒度提供一次修正机会。DOI 等未知展示列单独标记不可提供。
 
@@ -158,7 +158,7 @@ selection 统一为 {"candidateId": "本轮服务生成的随机标识"}。candi
 
 ### Methods 查询
 
-`pageObject`、来源及候选支持 method 类型，capabilities 的可读类型包含 method。支持任意页面按编号、完整名称查询方法，按标题关键词查找方法，以及读取指定实验登记的方法。方法标题查询最多展示 `name_candidate_limit` 个经详情复核的结果（默认8个），目录未查完或超过展示限制返回 partial；完整查完标题但无匹配返回 empty，不推断步骤正文也无匹配。
+`pageObject`、来源及候选支持 method 类型，capabilities 的可读类型包含 method。支持任意页面按编号、完整名称查询方法，按标题关键词查找方法，以及读取指定实验登记的方法。询问某主题或物种有哪些「实验方法 / 测量方法 / protocols」时按方法目录检索，区别于筛选实验列表的 `experiment_search`。在 `v2` 默认全量范围（`resultRange="all"`）下，方法标题检索在本轮 HTTP 预算内逐条复核全部匹配方法；若匹配数超出本轮预算，返回 `status="partial"` 与 `methodSearch`（含确定性 `generation` 与 `nextCursor`），支持通过 `pageCursor` 零模型续页（目录内容变动返回 `409 search_changed`）。显式请求首批（`resultRange="batch"`）或 `legacy` 模式继续最多展示 `name_candidate_limit` 个经详情复核的结果（默认 8 个）；目录未查完或超过展示限制返回 partial，完整查完标题但无匹配返回 empty，不推断步骤正文也无匹配。
 
 询问实验使用了哪个方法时，返回 `experimentMethod` 登记结果，包含实验和方法的核实来源；明确请求步骤时才返回方法正文，并令 experimentMethod 为 null。登记结果不依赖模型摘要，不因模型不可用而添加降级提示。
 
@@ -174,7 +174,7 @@ selection 统一为 {"candidateId": "本轮服务生成的随机标识"}。candi
 
 方法详情保留操作顺序和正文 Markdown，包括段落、表格；元数据标题按文字转义。步骤正文受 `method_text_chars` 约束（默认10000字符），按完整步骤边界展示，无法容纳的步骤保留标题与详情提示，返回 partial。前端复用安全 Markdown 渲染及链接过滤。来源按经核实的 method 编号链接到 `/method/:ID`。
 
-实验登记 `methodID` 为空时返回 empty 并保留实验来源；已登记方法详情不存在、超时或暂不可用时返回 partial，保留已核实的实验来源。401/403 仍拒绝整轮证据并撤销相关内存状态。直接方法查询在无可核对来源时使用原有错误响应。method 来源和候选进入现有缓存、历史、标题与访问范围复核；重启后归档可读，活动会话过期，旧历史格式沿用现有默认值。
+实验登记 `methodID` 为空时返回 empty 并保留实验来源；已登记方法详情不存在、超时或暂不可用时返回 partial，保留已核实的实验来源。401/403 仍拒绝整轮证据并撤销当前范围的活动会话与持久化续聊状态。直接方法查询在无可核对来源时使用原有错误响应。method 来源和候选进入现有缓存、历史、标题与访问范围复核；重启后归档可读，默认 `v2` 模式下未撤销会话可继续追问，旧历史格式沿用现有默认值。
 
 ### 可见字段读取
 
@@ -244,7 +244,7 @@ selection 统一为 {"candidateId": "本轮服务生成的随机标识"}。candi
 
 旧历史缺少 answerLanguage、responseStyle 或 experimentMethod 时，读取分别使用 zh、default 和 null，不回写原 JSON。升级与回退须按[运行部署](deployment.md#查询版本升级与回退)配套保留历史副本；旧版程序不保证能读取新增请求字段。
 
-resumable 只反映当前进程 RAM 中该会话是否仍有效；闲置达到 30 分钟、被容量回收或服务重启后为 false。读取不延长闲置时间、不重建 RAM。有效会话可继续用原 conversationId 追问，页面及样本选择规则不变；只读历史可复制问题开始新会话，不恢复长期模型记忆。Cookie 丢失后无法定位原浏览器历史，Cookie 也不能授予 GPCS 数据权限。
+在默认 `v2` 模式下，只要会话归属与范围匹配、未被显式 `401`/`403` 授权撤销且未达到单会话 100 轮上限，`resumable` 即为 `true`（即使内存闲置 30 分钟淘汰或服务重启后仍可无缝续聊，并兼容升级前无状态快照的旧历史按近期轮次重建上下文；读取历史本身仍不调用模型，也不延长内存闲置时间）。显式回退至 `legacy` 模式时，`resumable` 仅反映当前进程内存是否有效，闲置 30 分钟、容量回收或服务重启后为 `false`。不可续聊的历史仍可查看，并可通过网页将旧问题放入新会话。Cookie 丢失后无法定位原浏览器历史，Cookie 也不能授予 GPCS 数据权限。
 
 `DELETE /assistant/conversations/{conversationId}?scopeKey=demo-scope-v1` 返回 `{conversationId, deleted:true}`。只删除本 Cookie、本范围的归档及对应 RAM，不访问 GPCS 或模型，因此上游暂时不可达时也能清理本地。正在处理的会话返回 409 turn_in_progress，删除后旧 conversationId 不能继续查询，迟到结果不能重建已删除会话。没有对应归档或属于其他 Cookie 均为 404 conversation_not_found；范围变化为 409 scope_changed。配置尚未授权时仍拒绝删除。
 
@@ -272,7 +272,7 @@ resumable 只反映当前进程 RAM 中该会话是否仍有效；闲置达到 3
 | experimentMethod | 对象或 null；实验所用方法的登记结果，结构与来源要求见 Methods 查询。旧历史缺省为 null |
 | experimentSearch | 对象或 null；宿主与条件查询的实验列表、方法登记及分页覆盖，见相应查询章节 |
 | visibleFields | 对象或 null；当前可读字段或片段、页码及表示方式，见可见字段读取 |
-| methodSearch | 对象或 null；方法正文搜索的 page、pageSize、total、hasMore、generation、queryId 和 nextCursor |
+| methodSearch | 对象或 null；方法正文搜索或标题续页的 page、pageSize、total、hasMore、generation、queryId 和 nextCursor |
 | display | 对象或 null，含 format、columns、sourcePlacement、unavailableColumns 和 columnIssues。网页和 Markdown 使用同一组列、来源位置和逐单元格缺失原因。 |
 | appliedQuery | 对象或 null；实际执行的宿主匹配方式、条件及作用范围、AND/同记录要求和关系类型，用于展示本次筛选说明 |
 | presentation | text或measurements，默认为text；只有明确数据回答才能启用无摘要时的事实表回退，旧JSON不从facts猜测意图 |

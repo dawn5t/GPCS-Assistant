@@ -1,10 +1,24 @@
 """Read and present GPCS method records within the current query budget."""
+from dataclasses import dataclass
+from hashlib import sha256
+import json
 from urllib.parse import quote, urlsplit
+from uuid import uuid4
 
 from assistant.infrastructure.GPCSClient import GPCS
 from assistant.contracts.Failure import Failure
 from assistant.application.query.Retrieval import notice, literal
 from assistant.i18n.Catalog import text
+
+
+@dataclass(frozen=True)
+class MethodTitlePageState:
+    token: str
+    query_id: str
+    offset: int
+    page: int
+    total: int
+    generation: str
 
 
 async def method_detail(gpcs: GPCS, result, identity: str, *, expected_name: str | None = None) -> None:
@@ -48,22 +62,91 @@ async def method_detail(gpcs: GPCS, result, identity: str, *, expected_name: str
     result.update(status='partial' if partial else 'answer', summary='\n\n'.join(lines))
 
 
-async def method_search(gpcs: GPCS, result, keyword: str, *, exact: bool = False) -> None:
+def _title_generation(matches: list, complete: bool) -> str:
+    payload = json.dumps(
+        {'complete': complete, 'items': [[item.id, item.name] for item in matches]},
+        ensure_ascii=False,
+        separators=(',', ':'),
+    )
+    return sha256(payload.encode('utf-8')).hexdigest()
+
+
+async def method_search(
+    gpcs: GPCS,
+    result,
+    keyword: str,
+    *,
+    exact: bool = False,
+    all_results: bool = False,
+    state: MethodTitlePageState | None = None,
+    query_id: str | None = None,
+) -> MethodTitlePageState | None:
     search = await gpcs.search_name('method', keyword)
     if exact:
-        search.matches[:] = [item for item in search.matches if item.name.strip().casefold()==keyword.strip().casefold()]
-    partial = not search.complete or len(search.matches) > gpcs.config.name_candidate_limit
+        search.matches[:] = [item for item in search.matches if item.name.strip().casefold() == keyword.strip().casefold()]
+    generation = _title_generation(search.matches, search.complete)
+    if state is not None and state.generation != generation:
+        raise Failure(409, 'search_changed', 'Method catalog changed between pages.')
+
     lines = [text(result['answerLanguage'], 'method_title_heading')]
-    for match in search.matches[:gpcs.config.name_candidate_limit]:
+    if not all_results and state is None:
+        partial = not search.complete or len(search.matches) > gpcs.config.name_candidate_limit
+        for match in search.matches[:gpcs.config.name_candidate_limit]:
+            method = await gpcs.method(match.id, expected_name=match.name)
+            result['sources'].append(dict(sourceId=f'method:{method.ID}', entityType='method', entityId=str(method.ID), label=method.name))
+            lines.append(text(result['answerLanguage'], 'method_link', name=literal(method.name), identity=method.ID, identity2=method.ID))
+        if not search.matches:
+            lines.append(text(result['answerLanguage'], 'method_title_empty'))
+        notice(result, 'method_title_match', text(result['answerLanguage'], 'method_title_match'))
+        if partial:
+            notice(result, 'name_search_partial', text(result['answerLanguage'], 'methods_partial', count=len(result['sources'])))
+        result.update(status='partial' if partial else 'answer' if search.matches else 'empty', summary='\n\n'.join(lines))
+        return None
+
+    offset = state.offset if state is not None else 0
+    page_number = (state.page + 1) if state is not None else 1
+    active_query_id = state.query_id if state is not None else (query_id or '')
+    pending_matches = search.matches[offset:]
+    remaining_budget = max(0, gpcs.http_limit - gpcs.calls)
+    if pending_matches and remaining_budget == 0:
+        raise Failure(422, 'tool_budget', 'HTTP call budget exhausted before verifying matched methods.')
+    selected = pending_matches[:remaining_budget]
+    for match in selected:
         method = await gpcs.method(match.id, expected_name=match.name)
         result['sources'].append(dict(sourceId=f'method:{method.ID}', entityType='method', entityId=str(method.ID), label=method.name))
         lines.append(text(result['answerLanguage'], 'method_link', name=literal(method.name), identity=method.ID, identity2=method.ID))
     if not search.matches:
         lines.append(text(result['answerLanguage'], 'method_title_empty'))
     notice(result, 'method_title_match', text(result['answerLanguage'], 'method_title_match'))
+
+    next_offset = offset + len(selected)
+    has_more = next_offset < len(search.matches)
+    partial = has_more or not search.complete
     if partial:
         notice(result, 'name_search_partial', text(result['answerLanguage'], 'methods_partial', count=len(result['sources'])))
-    result.update(status='partial' if partial else 'answer' if search.matches else 'empty', summary='\n\n'.join(lines))
+
+    next_state: MethodTitlePageState | None = None
+    if has_more or state is not None:
+        if has_more:
+            next_state = MethodTitlePageState(
+                token=str(uuid4()),
+                query_id=active_query_id,
+                offset=next_offset,
+                page=page_number,
+                total=len(search.matches),
+                generation=generation,
+            )
+        result['methodSearch'] = dict(
+            page=page_number,
+            pageSize=len(selected),
+            total=len(search.matches),
+            hasMore=has_more,
+            generation=generation,
+            queryId=active_query_id or None,
+            nextCursor=next_state.token if next_state is not None else None,
+        )
+    result.update(status='partial' if partial else 'answer' if result['sources'] else 'empty', summary='\n\n'.join(lines))
+    return next_state
 
 
 async def experiment_method(gpcs: GPCS, result, identity: str, *, expected_name: str | None = None, steps: bool = False) -> None:

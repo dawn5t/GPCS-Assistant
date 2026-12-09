@@ -120,6 +120,17 @@ GuardOutcome = (
 
 _RECORD_ONLY_COLUMNS = frozenset(('recordId', 'measurementName', 'value', 'unit'))
 _MEASUREMENT_PROJECTION_COLUMNS = frozenset(('measurementName', 'value', 'unit'))
+# High-precision method-catalog phrasing (e.g. "酵母的实验方法有哪些", "yeast experimental methods")
+# versus genuine experiment-discovery queries that mention experiments or registered usage.
+_METHOD_CATALOG_INTENT = re.compile(
+    r'(?:实验方法|测量方法|检测方法|操作方法|\bexperimental\s+methods?\b|\bprotocols?\b)',
+    re.I,
+)
+_EXPERIMENT_DISCOVERY_CUE = re.compile(
+    r'(?:实验(?!方法)|实验清单|实验列表|实验数据集|实验名称|实际用|用了|使用|采用|登记|'
+    r'\bexperiments?\b|\bassays?\b|\bused\s+(?:in|by)\b|\bregistered\b|\bexperimentId\b)',
+    re.I,
+)
 _RESERVED_CATALOG_CHARS = re.compile(r'[,=<>@#\x00-\x1f\x7f-\x9f]')
 _INTERNAL_CODE_RE = re.compile(r'^[a-z0-9_]+(?:\.[a-zA-Z0-9_\[\]]+)+$|^[a-z]+_[a-z0-9_]+$')
 
@@ -797,6 +808,16 @@ def _check_layer1_capabilities(
             return FeedbackRetry({
                 'search_result_kind_unsupported': 'experiment_search returns matching experiments (resultKind="experiments"), not individual measurement rows.',
             })
+        if not call.conditions and len(call.hosts) == 1:
+            semantic_q = clean_semantic_text(question)
+            if _METHOD_CATALOG_INTENT.search(semantic_q) and not _EXPERIMENT_DISCOVERY_CUE.search(semantic_q):
+                return FeedbackRetry({
+                    'tool_mismatch': (
+                        'The user is asking which experimental methods/protocols exist in the GPCS method catalog '
+                        '("实验方法" is a compound noun meaning method/protocol), not asking to search experiments by host. '
+                        'Switch to method_search(searchIn="title", match="contains", term=...) using the literal topic/organism word from the user request.'
+                    ),
+                })
         valid_groups = set(HOST_GROUP_ALIASES.values())
         for host in call.hosts:
             if host.match == 'group' and host.value not in valid_groups:
@@ -1325,6 +1346,8 @@ def converge_issues(
         )
     if 'scope_contradiction' in codes:
         return ClarifyAction('relationship', 'association_scope', message)
+    if 'tool_mismatch' in codes:
+        return ClarifyAction('target', 'target', message, missing_target='method')
     if codes & {'tool_column_mismatch', 'search_result_kind_unsupported'}:
         if isinstance(last_call, ObjectDetailsCall):
             return ClarifyAction('target', 'record_experiment', message, missing_target='experiment')

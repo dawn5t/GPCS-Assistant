@@ -101,11 +101,13 @@ def register_routes(app, config, assistant, conversations, history, *, gpcs_tran
         try:
             owner = history_owner(request, scopeKey)
             epoch = conversations.authorization_epoch
-            listing, first_turns = history.list(owner, scopeKey, offset)
+            listing, first_turns, statuses = history.list(owner, scopeKey, offset)
             await verify_history(history_gpcs(), first_turns)
             conversations.verify_authorization(epoch)
             for item in listing.items:
-                item.resumable = conversations.resumable(owner, item.conversationId, scopeKey)
+                item.resumable = conversations.resumable(
+                    owner, item.conversationId, scopeKey, persisted=statuses.get(item.conversationId)
+                )
             return listing
         except Failure as exc:
             return history_error(exc, locale)
@@ -116,10 +118,10 @@ def register_routes(app, config, assistant, conversations, history, *, gpcs_tran
         try:
             owner = history_owner(request, scopeKey)
             epoch = conversations.authorization_epoch
-            detail, first_turn = history.detail(owner, cid, scopeKey, before)
+            detail, first_turn, persisted_status = history.detail(owner, cid, scopeKey, before)
             await verify_history(history_gpcs(), [*detail.turns, first_turn])
             conversations.verify_authorization(epoch)
-            detail.resumable = conversations.resumable(owner, cid, scopeKey)
+            detail.resumable = conversations.resumable(owner, cid, scopeKey, persisted=persisted_status)
             return detail
         except Failure as exc:
             return history_error(exc, locale)

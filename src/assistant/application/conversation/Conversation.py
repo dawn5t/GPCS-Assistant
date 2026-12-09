@@ -1,128 +1,48 @@
-"""Single-process bounded sessions and idempotent in-flight tasks."""
+"""
+Single-process bounded sessions, idempotent in-flight tasks, and v2 SQLite resume.
+
+Re-exports pure session-state models from SessionState for caller compatibility.
+"""
+
 import asyncio
+from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
-from collections.abc import Awaitable, Callable
-from typing import Literal
-from assistant.contracts.Contracts import Answer, Notice, Query
-from assistant.infrastructure.History import History
-from assistant.application.query.AgentProtocol import ConditionOp, ConditionScope, TerminalCall
-from assistant.application.query.QueryPlan import DataIntent
-from assistant.Settings import Settings
-from assistant.application.query.QueryPlan import (
-    MissingSlot,
-    PlannedQuery,
-    PlanUnverified,
-    QueryPlan,
-    SessionObject,
-    Target,
-    TargetKind,
-    UnverifiedDraft,
-)
-from assistant.application.query.Associations import AssociationState
-from assistant.application.query.AssociationSummary import SummaryState
-from assistant.application.query.Pagination import SearchPageState
-from assistant.application.conversation.Reply import ReplyOptions, reply_options
-from assistant.i18n.Catalog import Language, text
 from uuid import uuid4
+
+from assistant.application.conversation.Reply import ReplyOptions, reply_options
+from assistant.application.conversation.SessionState import (
+    ActiveTask,
+    CandidateDigest,
+    PendingChoice,
+    PendingClarification,
+    PendingQuery,
+    QueryState,
+    TurnDigest,
+    TurnStatus,
+    deserialize_query_state,
+    rebuild_query_state_from_turns,
+    serialize_query_state,
+)
+from assistant.application.query.QueryPlan import PlanUnverified, SessionObject
+from assistant.contracts.Contracts import Answer, Notice, Query
 from assistant.contracts.Failure import Failure
+from assistant.i18n.Catalog import Language, text
+from assistant.infrastructure.History import History, PersistedConversationStatus
+from assistant.Settings import Settings
 
-@dataclass
-class PendingChoice:
-    question: str
-    intent: DataIntent
-    candidates: dict[str, SessionObject]
-    reply: ReplyOptions = field(default_factory=ReplyOptions)
-    plan: QueryPlan | None = None
-    scopes: dict[str, Literal['page', 'previous']] = field(default_factory=dict)
-    method_directory: bool = False
-    terminal_call: TerminalCall | None = None
-
-@dataclass
-class PendingQuery:
-    token: str
-    plan: QueryPlan
-    reply: ReplyOptions
-    kind: Literal['experiment_search', 'part_experiments', 'fields', 'method_search']
-    state: SearchPageState | AssociationState | SummaryState | None = None
-    query_id: str = ''
-    generation: str | None = None
-
-
-
-@dataclass(frozen=True)
-class PendingClarification:
-    question: str
-    missing: MissingSlot
-    target: TargetKind | None = None
-    page: SessionObject | None = None
-    plan: QueryPlan | None = None
-    previous: SessionObject | None = None
-    revision_base: PlannedQuery | None = None
-    condition_field: str | None = None
-    failed_target: Target | Literal['ambiguous'] | None = None
-    condition_options: tuple[str, str] | None = None
-
-
-TurnStatus = Literal['answer', 'empty', 'partial', 'sources_only', 'clarification', 'unsupported', 'failed']
-
-
-@dataclass(frozen=True)
-class CandidateDigest:
-    candidate_id: str
-    entity_type: TargetKind
-    entity_id: str
-    name: str
-    experiment_id: str | None = None
-    sample_id: str | None = None
-    reference_scope: Literal['page', 'previous'] | None = None
-
-
-@dataclass(frozen=True)
-class ActiveTask:
-    status: Literal['awaiting_slot', 'awaiting_candidate', 'executed', 'failed']
-    base_call: TerminalCall | None
-    bound_target: SessionObject | None = None
-    missing_slots: tuple[MissingSlot, ...] = ()
-    missing_target: TargetKind | None = None
-    condition_field: str | None = None
-    condition_options: tuple[str, ...] = ()
-    condition_op: ConditionOp | None = None
-    condition_scope: ConditionScope | None = None
-    origin_page: SessionObject | None = None
-    origin_question: str = ''
-    requested_field_map: tuple[tuple[str, str], ...] = ()
-
-
-@dataclass(frozen=True)
-class TurnDigest:
-    turn: int
-    user_message: str
-    page_object: SessionObject | None
-    status: TurnStatus
-    tool: str | None
-    summary_hint: str
-    verified_entities: tuple[SessionObject, ...] = ()
-    offered_candidates: tuple[CandidateDigest, ...] = ()
-
-
-@dataclass
-class QueryState:
-    pending: PendingChoice | None = None
-    related: list[SessionObject] = field(default_factory=list)
-    current: SessionObject | None = None
-    page: SessionObject | None = None
-    pending_page: PendingQuery | None = None
-    clarification: PendingClarification | None = None
-    last_query: PlannedQuery | None = None
-    failed_request: Query | None = None
-    failed_plan: PlannedQuery | None = None
-    failed_draft: UnverifiedDraft | None = None
-    attempting_plan: PlannedQuery | None = None
-    active_task: ActiveTask | None = None
-    last_executed_task: ActiveTask | None = None
-    recent_turns: list[TurnDigest] = field(default_factory=list)
-    attempting_task: ActiveTask | None = None
+__all__ = [
+    'ActiveTask',
+    'CandidateDigest',
+    'Conversations',
+    'PendingChoice',
+    'PendingClarification',
+    'PendingQuery',
+    'QueryState',
+    'Session',
+    'TurnDigest',
+    'TurnStatus',
+]
 
 
 @dataclass
@@ -135,12 +55,15 @@ class Session:
     busy: bool = False
     query: QueryState = field(default_factory=QueryState)
 
+
 class Conversations:
     def __init__(self, config: Settings, clock: Callable[[], float], history: History) -> None:
         self.config, self.clock, self.history = config, clock, history
         self.sessions: dict[str, Session] = {}
-        self.initial: dict[tuple[str,str,str],str] = {}
+        self.initial: dict[tuple[str, str, str], str] = {}
         self.authorization_epoch: int = 0
+        self._db_revoke_pending: bool = False
+        self._post_revoke_cids: set[str] = set()
 
     def reply_language(self, owner: str | None, body: Query) -> Language:
         session = self.sessions.get(body.conversationId) if body.conversationId else None
@@ -152,54 +75,145 @@ class Conversations:
                 return query.pending_page.reply.language
         return reply_options(body.message, body.locale).language
 
+    def _flush_pending_revoke(self) -> bool:
+        if not self._db_revoke_pending:
+            return True
+        try:
+            self.history.revoke_all(self.config.scope_key, exclude_ids=frozenset(self._post_revoke_cids))
+        except Failure:
+            return False
+        self._db_revoke_pending = False
+        self._post_revoke_cids.clear()
+        return True
+
     def revoke_all(self) -> None:
         # Every in-flight historical read must observe a concurrent revocation.
         self.authorization_epoch += 1
         self.sessions.clear()
         self.initial.clear()
+        self._post_revoke_cids.clear()
+        try:
+            self.history.revoke_all(self.config.scope_key)
+            self._db_revoke_pending = False
+        except Failure:
+            # Never block in-memory revocation on a transient SQLite lock;
+            # keep denying pre-revoke resume until the DB flush commits.
+            self._db_revoke_pending = True
 
     def verify_authorization(self, expected_epoch: int) -> None:
         if self.authorization_epoch != expected_epoch:
             raise Failure(403, 'forbidden', 'Upstream authorization was revoked while reading.')
 
-    def resumable(self, owner: str, cid: str, scope: str) -> bool:
+    def resumable(
+        self,
+        owner: str,
+        cid: str,
+        scope: str,
+        *,
+        persisted: PersistedConversationStatus | None = None,
+    ) -> bool:
         session = self.sessions.get(cid)
-        return bool(session and session.owner == owner and session.scope == scope
-                    and (session.busy or self.clock() - session.touched < self.config.session_ttl))
+        if (
+            session
+            and session.owner == owner
+            and session.scope == scope
+            and (session.busy or self.clock() - session.touched < self.config.session_ttl)
+        ):
+            # RAM session is authoritative while live; never fall through to SQLite.
+            return len(session.turns) + len(session.expired) < self.config.conversation_turns
+        if self.config.query_orchestrator_mode != 'v2':
+            return False
+        if self._db_revoke_pending:
+            flushed = self._flush_pending_revoke()
+            if not flushed and cid not in self._post_revoke_cids:
+                return False
+            if flushed and persisted is not None and cid not in self._post_revoke_cids:
+                return False
+        status = persisted
+        if status is None:
+            try:
+                status = self.history.resumable_info(owner, cid, scope)
+            except Failure:
+                return False
+        return bool(status is not None and not status.revoked and status.turn_count < self.config.conversation_turns)
 
     def delete(self, owner: str, cid: str, scope: str) -> None:
         session = self.sessions.get(cid)
         if session and session.owner == owner and session.scope == scope and session.busy:
-            raise Failure(409, 'turn_in_progress', 'Cannot delete a conversation while a turn is in progress.',
-                          message_key='turn_in_progress_delete')
+            raise Failure(
+                409,
+                'turn_in_progress',
+                'Cannot delete a conversation while a turn is in progress.',
+                message_key='turn_in_progress_delete',
+            )
         self.history.delete(owner, cid, scope)
         self.sessions.pop(cid, None)
+        self._post_revoke_cids.discard(cid)
         self.initial = {key: value for key, value in self.initial.items() if value != cid}
 
-    async def run(self, owner: str, body: Query, execute: Callable[[Query,str,QueryState],Awaitable[Answer]], verify_cached: Callable[[Answer | None],Awaitable[None]]) -> Answer:
+    def _evict_for_capacity(self, owner: str) -> None:
+        owned = [(i, s) for i, s in self.sessions.items() if s.owner == owner]
+        if len(owned) >= self.config.owner_sessions:
+            idle = [(i, s) for i, s in owned if not s.busy]
+            if not idle:
+                raise Failure(429, 'session_limit', 'Browser active conversation limit reached.')
+            del self.sessions[min(idle, key=lambda pair: pair[1].touched)[0]]
+        if len(self.sessions) >= self.config.service_sessions:
+            raise Failure(429, 'service_busy', 'Service active conversation limit reached.')
+
+    async def run(
+        self,
+        owner: str,
+        body: Query,
+        execute: Callable[[Query, str, QueryState], Awaitable[Answer]],
+        verify_cached: Callable[[Answer | None], Awaitable[None]],
+    ) -> Answer:
         now = self.clock()
-        for cid,s in list(self.sessions.items()):
-            if not s.busy and now-s.touched >= self.config.session_ttl:
+        for cid, s in list(self.sessions.items()):
+            if not s.busy and now - s.touched >= self.config.session_ttl:
                 del self.sessions[cid]
-        self.initial = {k:v for k,v in self.initial.items() if v in self.sessions}
-        key = (owner,body.scopeKey,body.requestId)
+        self.initial = {k: v for k, v in self.initial.items() if v in self.sessions}
+        key = (owner, body.scopeKey, body.requestId)
         cid = body.conversationId or self.initial.get(key)
+        is_new_conversation = False
         if cid:
             s = self.sessions.get(cid)
-            if not s or s.owner!=owner or s.scope!=body.scopeKey:
-                raise Failure(409, 'conversation_expired', 'Conversation is missing, expired, or does not match owner/scope.')
+            if not s or s.owner != owner or s.scope != body.scopeKey:
+                if self.config.query_orchestrator_mode != 'v2':
+                    raise Failure(409, 'conversation_expired', 'Conversation is missing, expired, or does not match owner/scope.')
+                if self._db_revoke_pending and not self._flush_pending_revoke() and cid not in self._post_revoke_cids:
+                    raise Failure(409, 'conversation_expired', 'Conversation session was revoked.')
+                ctx = self.history.load_resume_context(owner, cid, body.scopeKey)
+                if ctx is None:
+                    raise Failure(409, 'conversation_expired', 'Conversation is missing, expired, or does not match owner/scope.')
+                # Validate restored requestId, turn cap, and stale pageCursor before evicting live sessions.
+                if body.requestId in ctx.existing_request_ids:
+                    raise Failure(409, 'request_expired', 'Cached turn result has been evicted.')
+                if ctx.turn_count >= self.config.conversation_turns:
+                    raise Failure(409, 'conversation_limit', 'Conversation turn limit reached.')
+                if body.pageCursor:
+                    raise Failure(409, 'page_expired', 'Pagination cursor does not match active state.')
+                restored_query = (
+                    deserialize_query_state(ctx.state_json)
+                    if ctx.state_json is not None
+                    else None
+                )
+                if restored_query is None:
+                    restored_query = rebuild_query_state_from_turns(ctx.recent_turns)
+                self._evict_for_capacity(owner)
+                s = self.sessions[cid] = Session(
+                    owner,
+                    body.scopeKey,
+                    now,
+                    expired=set(ctx.existing_request_ids),
+                    query=restored_query,
+                )
         else:
-            owned = [(i,s) for i,s in self.sessions.items() if s.owner==owner]
-            if len(owned)>=self.config.owner_sessions:
-                idle = [(i,s) for i,s in owned if not s.busy]
-                if not idle:
-                    raise Failure(429, 'session_limit', 'Browser active conversation limit reached.')
-                del self.sessions[min(idle,key=lambda pair:pair[1].touched)[0]]
-            if len(self.sessions)>=self.config.service_sessions:
-                raise Failure(429, 'service_busy', 'Service active conversation limit reached.')
+            self._evict_for_capacity(owner)
             cid = str(uuid4())
-            s = self.sessions[cid] = Session(owner,body.scopeKey,now)
+            s = self.sessions[cid] = Session(owner, body.scopeKey, now)
             self.initial[key] = cid
+            is_new_conversation = True
         fingerprint = body.model_dump_json(exclude={'conversationId'})
         if body.requestId in s.expired:
             raise Failure(409, 'request_expired', 'Cached turn result has been evicted.')
@@ -226,10 +240,11 @@ class Conversations:
             return answer
         if s.busy:
             raise Failure(409, 'turn_in_progress', 'Previous turn is still in progress.')
-        if len(s.turns)+len(s.expired)>=self.config.conversation_turns:
+        if len(s.turns) + len(s.expired) >= self.config.conversation_turns:
             raise Failure(409, 'conversation_limit', 'Conversation turn limit reached.')
         s.busy = True
         epoch = self.authorization_epoch
+
         async def work() -> Answer:
             proposed = deepcopy(s.query)
             try:
@@ -237,7 +252,7 @@ class Conversations:
                 # history stay owned by the live session.
                 try:
                     async with asyncio.timeout(self.config.turn_timeout_seconds):
-                        answer = await execute(body,cid,proposed)
+                        answer = await execute(body, cid, proposed)
                 except TimeoutError:
                     raise Failure(504, 'query_timeout', 'Turn execution timed out.') from None
                 if self.sessions.get(cid) is not s:
@@ -248,11 +263,35 @@ class Conversations:
                 if proposed.failed_request is None:
                     proposed.failed_draft = None
                 s.query = proposed
+                state_json = (
+                    serialize_query_state(proposed, max_bytes=self.config.history_state_bytes)
+                    if self.config.query_orchestrator_mode == 'v2'
+                    else None
+                )
+                pending_revoke = self._db_revoke_pending
+                exclude_ids = frozenset(self._post_revoke_cids | ({cid} if is_new_conversation else set()))
                 try:
-                    self.history.append(owner, body, answer)
+                    self.history.append(
+                        owner,
+                        body,
+                        answer,
+                        state_json=state_json,
+                        revoke_scope=self.config.scope_key if pending_revoke else None,
+                        exclude_revoked_ids=exclude_ids if pending_revoke else frozenset(),
+                    )
+                    if pending_revoke:
+                        self._db_revoke_pending = False
+                        self._post_revoke_cids.clear()
                 except Failure as exc:
-                    answer.notices.append(Notice(code='history_not_saved',
-                        text=text(answer.answerLanguage, 'history_not_saved') + (text(answer.answerLanguage, 'history_full') if exc.code == 'history_full' else '')))
+                    if is_new_conversation and self._db_revoke_pending:
+                        self._post_revoke_cids.add(cid)
+                    answer.notices.append(
+                        Notice(
+                            code='history_not_saved',
+                            text=text(answer.answerLanguage, 'history_not_saved')
+                            + (text(answer.answerLanguage, 'history_full') if exc.code == 'history_full' else ''),
+                        )
+                    )
                 return answer
             except Failure as exc:
                 # The browser waiter can be cancelled while this shielded task continues.
@@ -267,11 +306,14 @@ class Conversations:
                         if self.config.query_orchestrator_mode == 'v2':
                             if proposed.attempting_task is not None:
                                 s.query.active_task = replace(proposed.attempting_task, status='failed')
-                            elif (s.query.active_task is None
-                                  or s.query.active_task.status not in ('awaiting_slot', 'awaiting_candidate')):
+                            elif (
+                                s.query.active_task is None
+                                or s.query.active_task.status not in ('awaiting_slot', 'awaiting_candidate')
+                            ):
                                 origin_page: SessionObject | None = (
                                     {'type': body.pageObject.type, 'id': body.pageObject.id}
-                                    if body.pageObject is not None else None
+                                    if body.pageObject is not None
+                                    else None
                                 )
                                 s.query.active_task = ActiveTask(
                                     status='failed',
@@ -280,17 +322,22 @@ class Conversations:
                                     origin_question=body.message[:2000],
                                 )
                         exc.retry_conversation = cid
-                elif (exc.code in ('source_changed', 'search_changed') and body.pageCursor
-                      and s.query.pending_page and body.pageCursor == s.query.pending_page.token):
+                elif (
+                    exc.code in ('source_changed', 'search_changed')
+                    and body.pageCursor
+                    and s.query.pending_page
+                    and body.pageCursor == s.query.pending_page.token
+                ):
                     s.query.pending_page = None
                 raise
             finally:
-                s.busy=False
-                s.touched=self.clock()
-        task=asyncio.create_task(work())
-        s.turns[body.requestId]=(fingerprint,task)
-        while len(s.turns)>self.config.history_limit:
-            old=next(iter(s.turns))
+                s.busy = False
+                s.touched = self.clock()
+
+        task = asyncio.create_task(work())
+        s.turns[body.requestId] = (fingerprint, task)
+        while len(s.turns) > self.config.history_limit:
+            old = next(iter(s.turns))
             del s.turns[old]
             s.expired.add(old)
         answer = await asyncio.shield(task)

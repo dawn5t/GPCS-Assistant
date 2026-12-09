@@ -8,6 +8,7 @@ from assistant.application.conversation.Reply import ReplyOptions
 from assistant.application.qa.Validation import resolve_reference
 from assistant.application.query.Associations import AssociationState
 from assistant.application.query.AssociationSummary import SummaryState
+from assistant.application.query.Methods import MethodTitlePageState
 from assistant.application.query.Pagination import SearchPageState, search_pages
 from assistant.application.query.QueryPlan import (
     ExperimentSearch, ObjectAction, QueryPlan, SearchAction, SearchCondition, SessionObject, Target,
@@ -205,6 +206,26 @@ def save_method_search_page(
             generation=method_search['generation'],
         )
         method_search.update(queryId=query_id, nextCursor=token)
+    else:
+        session.pending_page = None
+
+
+def save_method_title_page(
+    session: QueryState,
+    proposal: QueryPlan,
+    options: ReplyOptions,
+    state: MethodTitlePageState | None,
+) -> None:
+    if state is not None:
+        session.pending_page = PendingQuery(
+            state.token,
+            proposal.model_copy(deep=True),
+            options,
+            'method_search',
+            state=state,
+            query_id=state.query_id,
+            generation=state.generation,
+        )
     else:
         session.pending_page = None
 

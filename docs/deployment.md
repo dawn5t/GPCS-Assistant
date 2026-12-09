@@ -109,7 +109,8 @@ GPCS_ASSISTANT_MODEL_API_KEY=
 | `VISIBLE_TEXT_CHARS`、`METHOD_TEXT_CHARS` | `10000` / `10000` | 可见字段与方法步骤单段展示字符上限（100–30000） |
 | `HISTORY_PATH` | `var/history.sqlite3` | 本机 SQLite 历史文件路径（相对工作目录） |
 | `HISTORY_OWNER_CONVERSATIONS`、`HISTORY_SERVICE_CONVERSATIONS` | `100` / `1000` | 单浏览器 / 全服务归档会话上限（满额后拒绝新归档，不自动删旧记录） |
-| `HISTORY_BODY_BYTES` | `134217728` | 全部归档正文逻辑字节上限（128 MiB） |
+| `HISTORY_BODY_BYTES` | `134217728` | 全部归档正文与持久化会话快照总字节上限（128 MiB） |
+| `HISTORY_STATE_BYTES` | `65536` | 单会话持久化 `v2` 状态快照 UTF-8 字节上限（>= 4096；超限时按优先级裁剪近期轮次后再回退重建） |
 | `HISTORY_HTTP_LIMIT`、`HISTORY_TIMEOUT_SECONDS` | `512` / `120` | 单次历史列表/详情权限复核独立预算 |
 | `CHAT_REPLY_CHARS` | `500` | 受控轻量回复字符上限（100–4000） |
 
@@ -147,7 +148,7 @@ location ^~ /assistant/ {
 
 - 历史库基于 Python 标准库 `sqlite3`，与单 worker 进程配合使用；服务运行账户需对 `HISTORY_PATH` 所在目录有读写权限（SQLite 会产生 journal/WAL 伴随文件），该目录必须置于私有存储且禁止挂入静态文件服务。
 - 备份请使用 SQLite `backup` 接口，或先停止助手进程再拷贝主文件及伴随文件，避免运行中只拷贝主文件导致事务不一致。
-- 活动会话保存在进程内存中，重启后清空；已归档的历史保留在 SQLite 中可只读回看。历史读取会实时复核当前上游权限。
+- 默认 `v2` 模式下，已归档历史与轻量化会话状态快照共同保存在 SQLite 中，闲置淘汰或服务重启后仍可继续追问（上游分页游标不跨重启保留，触发 `401`/`403` 授权撤销的会话会标记为不可续聊）；显式回退至 `legacy` 模式时仅保留当前内存会话。所有历史读取均实时复核当前上游权限。
 
 ---
 

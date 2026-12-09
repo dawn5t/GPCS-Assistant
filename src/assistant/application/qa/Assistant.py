@@ -41,7 +41,7 @@ from assistant.application.query.Associations import AssociationState, associati
 from assistant.application.query.AssociationSummary import summary_page
 from assistant.application.query.Fields import catalog_fields, method_body_search, visible_fields
 from assistant.application.query.Measurements import record_measurements
-from assistant.application.query.Methods import experiment_method, method_detail, method_search
+from assistant.application.query.Methods import MethodTitlePageState, experiment_method, method_detail, method_search
 from assistant.application.query.QueryPlan import (
     CatalogAction, DataIntent, DialogueAction, MethodAction, NameRef, ObjectAction, PlannedQuery,
     QueryPlan, SearchAction, SessionObject, Target, TargetKind,
@@ -848,7 +848,18 @@ class Assistant:
                 query_id = pending.query_id if body.pageCursor else body.requestId
                 Continuation.save_method_search_page(session, result, proposal, options, query_id)
             else:
-                await method_search(gpcs, result, action.term, exact=action.match == 'exact')
+                title_state = pending.state if (body.pageCursor and pending is not None and isinstance(pending.state, MethodTitlePageState)) else None
+                query_id = pending.query_id if (body.pageCursor and pending is not None) else body.requestId
+                next_state = await method_search(
+                    gpcs,
+                    result,
+                    action.term,
+                    exact=action.match == 'exact',
+                    all_results=action.resultRange == 'all',
+                    state=title_state,
+                    query_id=query_id,
+                )
+                Continuation.save_method_title_page(session, proposal, options, next_state)
             Continuation.enforce_continuation_limit(session, result, self.config.continuation_state_bytes)
             if v2_mode:
                 _commit_v2_turn(

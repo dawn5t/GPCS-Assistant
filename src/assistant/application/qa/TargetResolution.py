@@ -149,6 +149,17 @@ async def resolve_selection(
     choice = session.pending
     obj = choice.candidates.get(selection) if choice else None
     if obj is None:
+        if (
+            choice is None
+            and session.recent_turns
+            and session.recent_turns[-1].status == 'clarification'
+            and any(c.candidate_id == selection for c in session.recent_turns[-1].offered_candidates)
+        ):
+            raise Failure(
+                409,
+                'candidate_changed',
+                'Historical clarification candidate is no longer active; please query again.',
+            )
         raise Failure(422, 'invalid_request', 'Selected candidate does not belong to the active choice.')
     question = choice.question
     options = choice.reply

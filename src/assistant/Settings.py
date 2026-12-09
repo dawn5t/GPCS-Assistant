@@ -60,6 +60,9 @@ class Settings(BaseSettings):
     history_owner_conversations: int = Field(default=100, ge=1)
     history_service_conversations: int = Field(default=1000, ge=1)
     history_body_bytes: int = Field(default=128 * 1024 * 1024, ge=1)
+    # UTF-8 byte cap for a single persisted v2 session state snapshot in SQLite;
+    # overflow trims recent_turns, last_executed_task, then origin_question before falling back to rebuild.
+    history_state_bytes: int = Field(default=65536, ge=4096)
     # Twenty turns with twenty distinct entities each, plus title checks and probe.
     history_http_limit: int = Field(default=512, ge=1)
     history_timeout_seconds: float = Field(default=120, gt=0, allow_inf_nan=False)
