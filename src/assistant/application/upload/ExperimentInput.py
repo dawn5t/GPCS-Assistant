@@ -152,7 +152,14 @@ def _compute_advisories(
 ) -> list[SampleStatisticsAdvisory]:
     advisories: list[SampleStatisticsAdvisory] = []
     all_conditions = set(profile.recordConditions) | set(profile.globalConditions)
-    is_flowqc = 'DataSource' in all_conditions
+    is_flowqc = any(
+        item.name == 'DataSource' and item.value == 'FlowQC_RPU processed workbooks' and item.unit == ''
+        for item in global_environment
+    ) or any(
+        item.name == 'DataSource' and item.value == 'FlowQC_RPU processed workbooks' and item.unit == ''
+        for record in records
+        for item in record.environment
+    )
 
     if not is_flowqc:
         missing: list[str] = []
@@ -325,7 +332,8 @@ def prepare_experiment(filename: str, data: bytes, profile: UploadProfile,
                     text = raw_target.strip()
                     if text == '':
                         if (len(part_ids) == 0 and not unresolved_part_aliases) or (
-                            len(part_ids) == 1 and non_empty_part_cells == 1 and not unresolved_part_aliases
+                            non_empty_part_cells == 1
+                            and (len(part_ids) == 1 or len(unresolved_part_aliases) == 1)
                         ):
                             quantities[field] = Quantity(name=field, unit='', value='')
                             raw[field] = ''
@@ -364,6 +372,10 @@ def prepare_experiment(filename: str, data: bytes, profile: UploadProfile,
         if ('SampleQC' in quantities and quantities['SampleQC'].value == 'pass'
                 and 'QCReason' in quantities and quantities['QCReason'].value != ''):
             add_issue('QCReason', 'conflicting_sample_qc', 'QCReason must be empty when SampleQC is pass.')
+        if ('ReplicateGroup' in quantities and 'BiologicalReplicateGroup' in quantities
+                and quantities['ReplicateGroup'].value != quantities['BiologicalReplicateGroup'].value):
+            add_issue('BiologicalReplicateGroup', 'invalid_value',
+                      'ReplicateGroup and BiologicalReplicateGroup must match on the same row.')
 
         if len(issues) != issue_count or context is None:
             continue
@@ -465,7 +477,7 @@ def prepare_experiment(filename: str, data: bytes, profile: UploadProfile,
 def _quantity(name: str, value: str, unit: str | None) -> tuple[Quantity, str]:
     text = value.strip()
     if unit is None:
-        if not text or text in CORE_NULL_TEXT or not text[0].isalpha():
+        if not text or _is_literal_none(text) or not text[0].isalpha():
             raise ValueError('Unsupported text value.')
         return Quantity(name=name, unit='', value=text), text
     match = NUMERIC.fullmatch(text)

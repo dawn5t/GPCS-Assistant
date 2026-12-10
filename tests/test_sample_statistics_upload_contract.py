@@ -533,3 +533,65 @@ def test_batch_contract_placeholder_guard_excel_remapping_and_target_part_rewrit
         assert [row['RBS'] for row in uploaded_rows] == ['31', '31', 'None']
         assert [row['TargetPartID'] for row in uploaded_rows] == ['31', '31', '']
 
+
+def test_review_r1_datasource_advisory_precision_literal_none_and_replicate_group_conflict():
+    # 1. Non-FlowQC DataSource MUST still emit missing_contract_columns and custom_metric_unmarked
+    custom_ds = _contract_profile(
+        measures={'FLUO': 'AU'},
+        recordConditions={'Medium': None},
+        globalConditions={'DataSource': None},
+    )
+    prep_custom = prepare_experiment(
+        'custom_ds.csv',
+        _csv_bytes(custom_ds.columns, [['R1', 'S1', 'MG1655', 'Ra005', '12.5', 'M9', 'PlateReader_2026', 'include']]),
+        custom_ds, 10,
+    )
+    assert prep_custom.issues == []
+    assert {a.code for a in prep_custom.sample_statistics_advisories} == {
+        'missing_contract_columns', 'custom_metric_unmarked',
+    }
+
+    # Exact FlowQC DataSource suppresses generic contract advisories
+    prep_flowqc = prepare_experiment(
+        'flowqc_ds.csv',
+        _csv_bytes(custom_ds.columns, [['R1', 'S1', 'MG1655', 'Ra005', '12.5', 'M9', 'FlowQC_RPU processed workbooks', 'include']]),
+        custom_ds, 10,
+    )
+    assert prep_flowqc.issues == []
+    assert prep_flowqc.sample_statistics_advisories == []
+
+    # 2. Uppercase 'NONE' in text contract column rejected; conflicting ReplicateGroup vs BiologicalReplicateGroup rejected
+    conflict_prof = _contract_profile(
+        recordConditions={
+            'BiologicalReplicate': '',
+            'SampleQC': None,
+            'NormalizationScope': None,
+            'ReplicateGroup': None,
+            'BiologicalReplicateGroup': None,
+            'Medium': None,
+        },
+    )
+    bad = prepare_experiment(
+        'edge.csv',
+        _csv_bytes(conflict_prof.columns, [
+            ['R1', 'S1', 'MG1655', 'Ra005', '0.5', '1', 'pass', 'NONE', 'blkA', 'blkB', 'M9', 'biological', 'include'],
+        ]),
+        conflict_prof, 10,
+    )
+    locations = {(i.location, i.code) for i in bad.issues}
+    assert ('CSV!8:2', 'invalid_value') in locations  # NormalizationScope="NONE"
+    assert ('CSV!10:2', 'invalid_value') in locations  # ReplicateGroup != BiologicalReplicateGroup
+
+    # 3. Single-part unmapped alias with empty TargetPartID reports only unknown_part (no redundant invalid_target_part_id)
+    mp = _contract_profile(
+        partColumns=['Promoter', 'RBS'],
+        recordConditions={'BiologicalReplicate': '', 'SampleQC': None, 'TargetPartID': '', 'Medium': None},
+    )
+    unmapped_single = prepare_experiment(
+        'single_unmapped.csv',
+        _csv_bytes(mp.columns, [['R1', 'S1', 'MG1655', 'UnmappedProm', '', '0.5', '1', 'pass', '', 'M9', 'biological', 'include']]),
+        mp, 10,
+    )
+    assert [i.code for i in unmapped_single.issues] == ['unknown_part']
+
+
