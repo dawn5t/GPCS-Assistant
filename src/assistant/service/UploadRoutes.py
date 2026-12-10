@@ -100,6 +100,7 @@ def register_upload_routes(app: FastAPI, config: Settings, upload: ExperimentUpl
                            requestId=draft.request_id, receipt=_result(receipt) if receipt else None,
                            previousReceipts=[_result(prior) for prior in drafts.previous_receipts(draft)],
                            missingReferences=draft.missing_references, linkedReferences=draft.linked_references,
+                           sampleStatisticsAdvisories=draft.sample_statistics_advisories,
                            clarification=clarification)
 
     @app.post(f'{DRAFTS}/{{draft_id}}', response_model=DraftResult, openapi_extra=FILE_REQUEST)

@@ -332,6 +332,13 @@ UPLOAD_REPORT_ORIGINS: dict[str, str] = {
     'catalog': 'Matched existing catalog record; registration provenance unconfirmed',
 }
 
+UPLOAD_REPORT_ADVISORY_CODES: dict[str, str] = {
+    'missing_contract_columns': 'Missing sample statistics contract columns',
+    'multipart_without_target_part': 'Multi-part construct without TargetPartID',
+    'non_biological_replicate_basis': 'Non-biological replicate basis',
+    'custom_metric_unmarked': 'Custom strength metric unmarked',
+}
+
 UPLOAD_REPORTS: dict[str, str] = {
     'html_lang': 'en',
     'common.target_library': 'Target library',
@@ -364,6 +371,8 @@ UPLOAD_REPORTS: dict[str, str] = {
     'common.byte_size': 'Size (bytes)',
     'common.section.metadata_readback': 'Metadata readback',
     'common.section.issues': 'Preflight and readback issues',
+    'common.section.sample_statistics_advisories': 'Sample statistics readiness advisories',
+    'common.col.missing_fields': 'Missing fields',
     'common.section.confirmed_contract': 'Confirmed registration specification and input',
     'batch.title': 'Batch Upload QC',
     'batch.view_receipt': 'View receipt and verification scope',

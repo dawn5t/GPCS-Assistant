@@ -15,7 +15,7 @@ from assistant.application.upload.BatchPlan import BatchPlan
 from assistant.contracts.Batch import BatchItem, BatchPrepare, BatchPreview, BatchPreviewReference, BatchResult
 from assistant.contracts.Draft import DraftVersionRequest
 from assistant.contracts.Upload import UploadIssue
-from assistant.i18n.Catalog import Language, report_item_kind, report_status, report_text
+from assistant.i18n.Catalog import Language, report_advisory_label, report_item_kind, report_status, report_text
 from assistant.infrastructure.BatchStore import BatchConflict, BatchInputRejected, BatchLimit, BatchNotFound, BatchStore
 from assistant.service.UploadAccess import REPORT_HEADERS, UPLOAD_ROOT, UploadAccess, json_request
 from assistant.service.UploadFile import FILE_REQUEST, read_upload_file
@@ -157,9 +157,24 @@ def _experiment_review(preview: BatchPreview, items: list[BatchItem], *, languag
         f'<dd>{preview.sourceId} {escape(preview.sourceIdLocation or "")}</dd>'
         if preview.sourceId is not None else ''
     )
+    advisories = ''
+    if preview.sampleStatisticsAdvisories:
+        adv_rows = ''.join(
+            f'<tr><td>{escape(report_advisory_label(language, item.code))}</td>'
+            f'<td>{escape(", ".join(item.missingFields)) or "—"}</td><td>{escape(item.detail)}</td></tr>'
+            for item in preview.sampleStatisticsAdvisories
+        )
+        advisories = (
+            f'<h3>{report_text(language, "common.section.sample_statistics_advisories")}</h3>'
+            f'<table><thead><tr><th>{report_text(language, "common.col.code")}</th>'
+            f'<th>{report_text(language, "common.col.missing_fields")}</th>'
+            f'<th>{report_text(language, "common.col.detail")}</th></tr></thead>'
+            f'<tbody>{adv_rows}</tbody></table>'
+        )
     return f"""<section><h2>{report_text(language, "batch.section.experiment_review")}</h2>
 <dl><dt>{report_text(language, "batch.label.experiment")}</dt><dd>{escape(preview.name)}</dd><dt>{report_text(language, "common.author")}</dt><dd>{escape(preview.author)}</dd>
 <dt>{report_text(language, "common.date")}</dt><dd>{escape(preview.date)}</dd><dt>{report_text(language, "batch.label.measurement_count")}</dt><dd>{preview.measurementCount}</dd>{source}</dl>
+{advisories}
 <table><thead><tr><th>{report_text(language, "common.col.record")}</th><th>{report_text(language, "common.col.sample")}</th><th>{report_text(language, "common.source")}</th><th>{report_text(language, "common.col.measurement")}</th><th>{report_text(language, "batch.col.numeric_value")}</th><th>{report_text(language, "batch.col.unit")}</th><th>{report_text(language, "batch.col.context_short")}</th><th>{report_text(language, "batch.col.part")}</th></tr></thead>
 <tbody>{rows}</tbody></table></section>"""
 

@@ -37,6 +37,7 @@ class _Submission:
         completed = receipt.model_copy(update={
             'expected': frozen.expected, 'locations': frozen.locations, 'objects': frozen.objects,
             'exclusions': frozen.exclusions,
+            'sample_statistics_advisories': frozen.sample_statistics_advisories,
             'payload_sha256': hashlib.sha256(metadata_json.encode() + b'\0' + formal).hexdigest(),
         })
         return cls(completed, frozen, formal, metadata_json)
@@ -64,6 +65,7 @@ class ExperimentUpload:
             updated = receipt.model_copy(update={
                 'status': 'blocked', 'issues': prepared.issues, 'expected': prepared.expected,
                 'locations': prepared.locations, 'exclusions': prepared.exclusions, 'objects': prepared.objects,
+                'sample_statistics_advisories': prepared.sample_statistics_advisories,
             })
             return self.receipts.save(updated, previous=receipt)
         return await self._register(receipt, _Submission.prepare(receipt, frozen))
@@ -106,6 +108,7 @@ class ExperimentUpload:
         return prepared, FrozenExperiment(
             formal_csv=prepared.csv.decode('utf-8'), metadata=metadata, spec=spec, expected=prepared.expected,
             exclusions=prepared.exclusions, locations=prepared.locations, objects=prepared.objects,
+            sample_statistics_advisories=prepared.sample_statistics_advisories,
         )
 
     def _new_receipt(self, request_id: str, filename: str, source: bytes, profile: UploadProfile, *,

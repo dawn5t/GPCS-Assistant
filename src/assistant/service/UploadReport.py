@@ -2,7 +2,7 @@
 
 from html import escape
 
-from assistant.i18n.Catalog import Language, report_status, report_text
+from assistant.i18n.Catalog import Language, report_advisory_label, report_status, report_text
 from assistant.infrastructure.UploadReceipt import Receipt
 
 
@@ -69,6 +69,20 @@ def render_report(receipt: Receipt, origin: str, *, language: Language = 'zh') -
         f' <a href="{escape(origin)}/experiment/{receipt.experiment_id}">{report_text(language, "experiment.open_detail")}</a>'
         if receipt.experiment_id else ''
     )
+    advisories = ''
+    if receipt.sample_statistics_advisories:
+        adv_rows = ''.join(
+            f'<tr><td>{escape(report_advisory_label(language, item.code))}</td>'
+            f'<td>{escape(", ".join(item.missingFields)) or "—"}</td><td>{escape(item.detail)}</td></tr>'
+            for item in receipt.sample_statistics_advisories
+        )
+        advisories = (
+            f'<h2>{report_text(language, "common.section.sample_statistics_advisories")}</h2>'
+            f'<table><thead><tr><th>{report_text(language, "common.col.code")}</th>'
+            f'<th>{report_text(language, "common.col.missing_fields")}</th>'
+            f'<th>{report_text(language, "common.col.detail")}</th></tr></thead>'
+            f'<tbody>{adv_rows}</tbody></table>'
+        )
     summary = escape(report_text(
         language,
         'experiment.summary',
@@ -93,6 +107,7 @@ code, td {{ overflow-wrap: anywhere; }} h2 {{ margin-top: 2rem; }}
 <dt>{report_text(language, "experiment.payload_sha256")}</dt><dd><code>{receipt.payload_sha256 or '—'}</code></dd></dl>
 <p>{summary}</p>
 {revision}
+{advisories}
 <h2>{report_text(language, "common.section.issues")}</h2>
 <table><thead><tr><th>{report_text(language, "common.col.location")}</th><th>{report_text(language, "common.col.code")}</th><th>{report_text(language, "common.col.detail")}</th></tr></thead><tbody>{issues}</tbody></table>
 <h2>{report_text(language, "experiment.section.exclusions")}</h2>

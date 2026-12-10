@@ -9,7 +9,9 @@ from pydantic import BaseModel, Field
 
 from assistant.contracts.Draft import DraftChange
 from assistant.contracts.DraftReferences import LinkedReference, ReferenceIdentity
-from assistant.contracts.Upload import ExcludedRecord, ExperimentData, PositiveID, TargetObject, UploadIssue, UploadStatus
+from assistant.contracts.Upload import (
+    ExcludedRecord, ExperimentData, PositiveID, SampleStatisticsAdvisory, TargetObject, UploadIssue, UploadStatus,
+)
 
 
 class Receipt(BaseModel):
@@ -33,6 +35,7 @@ class Receipt(BaseModel):
     locations: dict[str, str] = Field(default_factory=dict)
     objects: dict[str, dict[str, TargetObject]] = Field(default_factory=dict)
     linked_references: list[LinkedReference] = Field(default_factory=list)
+    sample_statistics_advisories: list[SampleStatisticsAdvisory] = Field(default_factory=list)
     stale_reference: ReferenceIdentity | None = None
 
 

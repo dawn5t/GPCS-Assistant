@@ -57,7 +57,7 @@ authenticated 尚未接入可信身份适配，当前保持不可用；shared �
 
 `needs_review` 表示有待处理的预检问题，`ready` 表示当前版本可以确认，`confirmed` 表示版本已绑定提交，登记和核对结果由回执给出。过期版本返回 409，浏览器读取当前草稿后再决定操作。已确认版本重试沿用原提交编号。未知写入结果继续按原任务回查。
 
-实验草稿同时返回 `missingReferences` 和 `linkedReferences`。缺项包含 `kind`、`alias`、`locations`。方法缺项的 `alias` 为空，元件与遗传背景的别名保留源表字面值。`POST /assistant/experiment-uploads/drafts/{draftId}/link` 接收 `{version, kind, alias, objectDraftId}`。对象草稿必须属于同一可信操作者及目标库，且有已核验的正编号回执。助手回查当前对象身份，再向实验草稿保存新版本和对象报告链接。回填只写草稿，实验登记仍走单独的确认。
+实验草稿同时返回 `missingReferences`、`linkedReferences` 与可选的 `sampleStatisticsAdvisories`。`sampleStatisticsAdvisories` 为非阻断的样本统计就绪提示列表（每项含 `code`、`missingFields`、`detail`），同样随整批预检的 `preview.sampleStatisticsAdvisories` 返回并在 QC 报告页展示，不阻断常规原始数据确认。缺项包含 `kind`、`alias`、`locations`。方法缺项的 `alias` 为空，元件与遗传背景的别名保留源表字面值。`POST /assistant/experiment-uploads/drafts/{draftId}/link` 接收 `{version, kind, alias, objectDraftId}`。对象草稿必须属于同一可信操作者及目标库，且有已核验的正编号回执。助手回查当前对象身份，再向实验草稿保存新版本和对象报告链接。回填只写草稿，实验登记仍走单独的确认。
 
 ### 方法 INPUT 草稿
 

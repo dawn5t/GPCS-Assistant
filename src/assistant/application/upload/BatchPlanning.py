@@ -219,11 +219,14 @@ class BatchPlanning:
 
         # These local markers only let the existing validator check row values before target IDs exist.
         # The plan keeps role/alias bindings and rebuilds the formal CSV using verified IDs at execution.
-        profile = self._validation_profile(refs, metadata)
+        profile, placeholder_part_ids = self._validation_profile(refs, metadata)
         if profile is None:
             return BatchPreparation(items, [_issue('Experiment', 'invalid_metadata', 'The experiment fields do not meet the target limits.')])
-        prepared = await asyncio.to_thread(prepare_experiment, 'normalized.csv', table.csv, profile,
-                                           self.upload.max_rows, self.upload.max_unpacked_bytes)
+        prepared = await asyncio.to_thread(
+            prepare_experiment, 'normalized.csv', table.csv, profile,
+            self.upload.max_rows, self.upload.max_unpacked_bytes,
+            placeholder_part_ids=placeholder_part_ids,
+        )
         if prepared.issues:
             return BatchPreparation(items, [issue.model_copy(update={'location': table.locations.get(issue.location, issue.location)})
                                             for issue in prepared.issues])
@@ -437,11 +440,12 @@ class BatchPlanning:
                 prior.item.locations.extend(ref.item.locations)
         return list(unique.values())
 
-    def _validation_profile(self, refs: list[BatchReference], metadata: dict) -> UploadProfile | None:
+    def _validation_profile(self, refs: list[BatchReference], metadata: dict) -> tuple[UploadProfile | None, frozenset[int]]:
         base = self.upload.profile
         method = base.method
         contexts, parts = {}, {}
         used = {ref.target.id for ref in refs if ref.target}
+        placeholder_part_ids: set[int] = set()
         identity = 1
         for ref in refs:
             if ref.target:
@@ -450,6 +454,8 @@ class BatchPlanning:
                 while identity in used:
                     identity += 1
                 target = TargetObject(id=identity, name=ref.item.name)
+                if ref.item.kind == 'part':
+                    placeholder_part_ids.add(identity)
                 identity += 1
             if ref.item.kind == 'method':
                 method = target
@@ -457,13 +463,14 @@ class BatchPlanning:
                 mapping = parts if ref.item.kind == 'part' else contexts
                 mapping.update(dict.fromkeys(ref.aliases, target))
         try:
-            return UploadProfile.model_validate(base.model_dump() | {
+            validated = UploadProfile.model_validate(base.model_dump() | {
                 'key': self.upload.experiment_key(metadata['name']), 'name': metadata['name'],
                 'author': metadata['author'], 'date': date.fromisoformat(metadata['date']),
                 'method': method, 'parts': parts, 'contexts': contexts,
             })
+            return validated, frozenset(placeholder_part_ids)
         except (ValidationError, ValueError):
-            return None
+            return None, frozenset()
 
     @staticmethod
     def _preview(profile, prepared, refs, locations) -> BatchPreview:
@@ -480,4 +487,5 @@ class BatchPlanning:
                                 parts=[bindings['part'][identity] for identity in row.partIDs])
                 for row in prepared.expected.records]
         return BatchPreview(name=profile.name, author=profile.author, date=profile.date.isoformat(),
-                            measurementCount=len(rows), rows=rows)
+                            measurementCount=len(rows), rows=rows,
+                            sampleStatisticsAdvisories=prepared.sample_statistics_advisories)

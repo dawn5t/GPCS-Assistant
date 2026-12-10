@@ -11,6 +11,17 @@ UploadStatus = Literal[
     'processing', 'blocked', 'reservation_conflict', 'rejected', 'uncertain',
     'awaiting_readback', 'mismatch', 'verified', 'existing',
 ]
+SampleStatisticsAdvisoryCode = Literal[
+    'missing_contract_columns', 'multipart_without_target_part',
+    'non_biological_replicate_basis', 'custom_metric_unmarked',
+]
+
+
+class SampleStatisticsAdvisory(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    code: SampleStatisticsAdvisoryCode
+    missingFields: list[str] = Field(default_factory=list)
+    detail: str
 
 
 class TargetObject(BaseModel):
@@ -138,6 +149,7 @@ class FrozenExperiment(BaseModel):
     exclusions: list[ExcludedRecord]
     locations: dict[str, str]
     objects: dict[str, dict[str, TargetObject]]
+    sample_statistics_advisories: list[SampleStatisticsAdvisory] = Field(default_factory=list)
 
 
 class UploadResult(BaseModel):

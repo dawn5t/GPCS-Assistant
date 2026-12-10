@@ -28,6 +28,8 @@ from assistant.contracts.Upload import (
     ExperimentData,
     Measurement,
     Quantity,
+    SampleStatisticsAdvisory,
+    SampleStatisticsAdvisoryCode,
     TargetObject,
     UploadIssue,
     UploadStatus,
@@ -43,6 +45,7 @@ from assistant.i18n.Catalog import (
     error_text,
     field_label,
     nested_key_label,
+    report_advisory_label,
     report_item_kind,
     report_origin,
     report_status,
@@ -199,6 +202,14 @@ def test_zh_and_en_catalogs_have_matching_keys_and_placeholders():
         assert zh_val.strip() and en_val.strip()
         assert escape(zh_val) == zh_val and escape(en_val) == en_val
         assert not ZH_TEXT_OR_PUNCT.search(en_val), f'Chinese leaked in En.UPLOAD_REPORT_ORIGINS[{origin!r}]'
+
+    advisory_codes = _literal_values(SampleStatisticsAdvisoryCode)
+    assert set(Zh.UPLOAD_REPORT_ADVISORY_CODES) == set(En.UPLOAD_REPORT_ADVISORY_CODES) == advisory_codes
+    for code in advisory_codes:
+        zh_val, en_val = Zh.UPLOAD_REPORT_ADVISORY_CODES[code], En.UPLOAD_REPORT_ADVISORY_CODES[code]
+        assert zh_val.strip() and en_val.strip()
+        assert escape(zh_val) == zh_val and escape(en_val) == en_val
+        assert not ZH_TEXT_OR_PUNCT.search(en_val), f'Chinese leaked in En.UPLOAD_REPORT_ADVISORY_CODES[{code!r}]'
 
 
 def test_all_failure_and_parse_upstream_calls_use_english_details_and_registered_keys():
@@ -362,6 +373,9 @@ def test_catalog_helpers_preserve_contract_wording_and_fallbacks():
     assert report_origin('en', 'acknowledged') == 'GPCS registration response'
     assert report_origin('zh', None) == '—'
     assert report_origin('en', 'unknown') == '—'
+    assert report_advisory_label('zh', 'missing_contract_columns') == Zh.UPLOAD_REPORT_ADVISORY_CODES['missing_contract_columns']
+    assert report_advisory_label('en', 'missing_contract_columns') == En.UPLOAD_REPORT_ADVISORY_CODES['missing_contract_columns']
+    assert report_advisory_label('en', 'unregistered_code') == 'unregistered_code'
 
 
 def test_upload_reports_render_bilingually():
@@ -399,6 +413,11 @@ def test_upload_reports_render_bilingually():
         locations={'1_1': 'A:2'},
         issues=[UploadIssue(location='row:1', code='warn', detail='note')],
         exclusions=[ExcludedRecord(location='row:2', recordId='1_2', reason='qc')],
+        sample_statistics_advisories=[SampleStatisticsAdvisory(
+            code='missing_contract_columns',
+            detail='Add ReplicateBasis, BiologicalReplicate, and SampleQC to enable default sample statistics.',
+            missingFields=['ReplicateBasis', 'BiologicalReplicate', 'SampleQC'],
+        )],
         objects={'part': {'pA': TargetObject(id=7, name='P1')}},
         linked_references=[
             LinkedReference(
@@ -520,9 +539,13 @@ def test_upload_reports_render_bilingually():
             context=BatchPreviewReference(itemId='c1', name='C1', objectId=9),
             parts=[BatchPreviewReference(itemId='p1', name='P1', objectId=7)],
         )],
+        sampleStatisticsAdvisories=[SampleStatisticsAdvisory(
+            code='custom_metric_unmarked',
+            detail='Declare StrengthMetrics or MetricRole if this metric is a strength readout.',
+        )],
     )
     zh_batch = _render_report(batch_result, preview)
     en_batch = _render_report(batch_result, preview, language='en')
-    assert '<html lang="zh-CN">' in zh_batch and '批量录入 QC' in zh_batch and '查看回执与核验范围' in zh_batch
-    assert '<html lang="en">' in en_batch and 'Batch Upload QC' in en_batch and 'View receipt and verification scope' in en_batch
+    assert '<html lang="zh-CN">' in zh_batch and '批量录入 QC' in zh_batch and '查看回执与核验范围' in zh_batch and '样本统计就绪提示' in zh_batch
+    assert '<html lang="en">' in en_batch and 'Batch Upload QC' in en_batch and 'View receipt and verification scope' in en_batch and 'Sample statistics readiness advisories' in en_batch
     assert not ZH_TEXT_OR_PUNCT.search(en_batch)

@@ -332,6 +332,13 @@ UPLOAD_REPORT_ORIGINS: dict[str, str] = {
     'catalog': '按目录核对已有记录，登记来源未确认',
 }
 
+UPLOAD_REPORT_ADVISORY_CODES: dict[str, str] = {
+    'missing_contract_columns': '缺少样本统计契约列',
+    'multipart_without_target_part': '多元件构建未指定目标元件',
+    'non_biological_replicate_basis': '非独立生物学重复声明',
+    'custom_metric_unmarked': '自定义强度指标未显式声明',
+}
+
 UPLOAD_REPORTS: dict[str, str] = {
     'html_lang': 'zh-CN',
     'common.target_library': '目标库',
@@ -364,6 +371,8 @@ UPLOAD_REPORTS: dict[str, str] = {
     'common.byte_size': '字节数',
     'common.section.metadata_readback': '元数据回读',
     'common.section.issues': '预检与回读问题',
+    'common.section.sample_statistics_advisories': '样本统计就绪提示',
+    'common.col.missing_fields': '缺失字段',
     'common.section.confirmed_contract': '确认的登记规格与输入',
     'batch.title': '批量录入 QC',
     'batch.view_receipt': '查看回执与核验范围',

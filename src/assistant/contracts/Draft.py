@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from assistant.contracts.DraftReferences import LinkedReference, MissingReference
-from assistant.contracts.Upload import PositiveID, UploadIssue, UploadResult
+from assistant.contracts.Upload import PositiveID, SampleStatisticsAdvisory, UploadIssue, UploadResult
 
 
 DraftVersion = Annotated[int, Field(strict=True, ge=1)]
@@ -84,4 +84,5 @@ class DraftResult(BaseModel):
     previousReceipts: list[UploadResult] = Field(default_factory=list)
     missingReferences: list[MissingReference] = Field(default_factory=list)
     linkedReferences: list[LinkedReference] = Field(default_factory=list)
+    sampleStatisticsAdvisories: list[SampleStatisticsAdvisory] = Field(default_factory=list)
     clarification: str | None

@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from assistant.contracts.Draft import DraftVersion
 from assistant.contracts.Part import SHA256
-from assistant.contracts.Upload import PositiveID, UploadIssue, UploadStatus
+from assistant.contracts.Upload import PositiveID, SampleStatisticsAdvisory, UploadIssue, UploadStatus
 
 
 BatchStatus = Literal['collecting', 'needs_input', 'ready', 'running', 'complete', 'partial']
@@ -80,6 +80,7 @@ class BatchPreview(BaseModel):
     rows: list[BatchPreviewRow]
     sourceId: int | None = None
     sourceIdLocation: str | None = None
+    sampleStatisticsAdvisories: list[SampleStatisticsAdvisory] = Field(default_factory=list)
 
 
 class BatchResult(BaseModel):

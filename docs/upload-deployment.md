@@ -65,6 +65,15 @@ GPCS Assistant 默认以**纯只读问答**模式运行。只有在管理员显�
 
 对应输入表格（UTF-8 CSV 或含 `Measurements` 工作表的 XLSX）的示例表头为：`ID,Sample,Context,Part,Signal,SourceQC`。
 
+### 样本统计自描述契约模板（`gpcs-sample-v1`）
+
+若希望上传后的实验自动在 GPCS 元件详情页产出样本均值与默认强度，可在 `UPLOAD_PROFILE` 中按以下约定配置契约列（不配置时仍可正常上传，但草稿/整批预检与回执报告会返回非阻断的 `sampleStatisticsAdvisories` 提示）：
+
+- **单元件归一化强度表**：`recordConditions` 配置 `"BiologicalReplicate": ""`（无单位正整数）、`"SampleQC": null`（小写 `pass`、`exclude`、`fail` 或 `exclude:<原因>`；与过滤不入库的 `SourceQC` 不同，`SampleQC=exclude:<原因>` 会入库留痕并在样本统计排除）及可比条件列（如 `Medium`、`Strain`、`Time`、`Addition:IPTG`）；`globalConditions` 配置 `"ReplicateBasis": null`（`biological` / `technical` / `parallel_wells` / `repeated_sampling`）。
+- **多元件构建表（`TargetPartID`）**：`partColumns` 列出完整表达盒各元件列（如 `["Promoter", "RBS", "CDS", "Terminator"]`），在 `recordConditions` 增加 `"TargetPartID": ""`（或 `null`）。数据行可填写本行 `partColumns` 中的元件别名或正整数编号，空白对照行（全部 `partColumns` 留空）留空 `TargetPartID` 即可；整批录入中若目标元件为本批待新建元件，请填写元件别名（不可填临时占位编号），确认执行时将自动解析为真实 GPCS 元件编号。若混合表包含单元件行，同一构建内建议保持一致填写（全部填写或全部留空）。
+- **多靶标 / 自定义强度指标表**：当测量列非默认的 `RPU` / `RRU` / `RTU`（如同时上传 `MEFL` 与 `OD600`）时，在 `globalConditions` 增加 `"StrengthMetrics": null`（如 `"MEFL"` 或 `"RPU;RRU"`），不要对多靶标表使用全局 `MetricRole=strength`。
+- **Core `globalConditions` 注意事项**：Core 仅在全表所有行取值完全一致时持久化全局列，因此随行变化的条件（`Medium`、`Strain`、`Time`、`Addition:*`）须放在 `recordConditions`，仅将全实验恒定的 `ReplicateBasis`、`StrengthMetrics` 放在 `globalConditions`。
+
 ---
 
 ## 整批录入（可选）

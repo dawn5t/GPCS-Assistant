@@ -57,3 +57,7 @@ def report_origin(language: Language, origin: str | None) -> str:
     if origin is None:
         return '—'
     return _CATALOGS[language].UPLOAD_REPORT_ORIGINS.get(origin, '—')
+
+
+def report_advisory_label(language: Language, code: str) -> str:
+    return _CATALOGS[language].UPLOAD_REPORT_ADVISORY_CODES.get(code, code)

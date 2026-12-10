@@ -211,7 +211,9 @@ class ExperimentDrafts:
             )
         if receipt.status == 'blocked' and any(issue.code == 'preflight_changed' for issue in receipt.issues):
             refreshed = (await self._preflight(draft, self.store.source(draft_id), known_stale=receipt.stale_reference)
-                         if receipt.stale_reference else draft.model_copy(update={'frozen': None, 'issues': []}))
+                         if receipt.stale_reference else draft.model_copy(update={
+                             'frozen': None, 'issues': [], 'sample_statistics_advisories': [],
+                         }))
             reopened = _archive_confirmation(refreshed.model_copy(update={
                 'version': draft.version + 1, 'issues': [*receipt.issues, *refreshed.issues],
             }))
@@ -295,9 +297,11 @@ class ExperimentDrafts:
     async def _preflight(self, draft: Draft, source: bytes, *, incoming: LinkedReference | None = None,
                          known_stale: ReferenceIdentity | None = None) -> Draft:
         if not self.upload.approves_profile(draft.profile):
-            return draft.model_copy(update={'frozen': None, 'missing_references': [], 'issues': [
-                UploadIssue(location='GPCS', code='profile_changed', detail=PROFILE_CHANGED_MESSAGE),
-            ]})
+            return draft.model_copy(update={
+                'frozen': None, 'missing_references': [], 'sample_statistics_advisories': [], 'issues': [
+                    UploadIssue(location='GPCS', code='profile_changed', detail=PROFILE_CHANGED_MESSAGE),
+                ],
+            })
         review = await self.references.review(draft.linked_references, incoming=incoming, known_stale=[
             link for link in draft.linked_references if link.identity == known_stale
         ])
@@ -329,4 +333,5 @@ class ExperimentDrafts:
             'method_selection_required': selection_required,
             'frozen': None if review.unavailable or selection_required else frozen,
             'issues': issues, 'missing_references': prepared.missing_references,
+            'sample_statistics_advisories': prepared.sample_statistics_advisories,
         })
