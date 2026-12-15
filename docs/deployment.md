@@ -75,7 +75,19 @@ GPCS_ASSISTANT_MODEL_API_KEY=your_openrouter_api_key
 
 默认端点 `https://openrouter.ai/api/v1`，默认模型 `deepseek/deepseek-v4.1-flash-1017`。
 
-### 3. 自部署模型（OpenAI 兼容或 Ollama）
+### 3. OpenCode Go 套餐
+
+```dotenv
+GPCS_ASSISTANT_MODEL_PROVIDER=opencode_go
+GPCS_ASSISTANT_MODEL_OPENCODE_GO_API_KEY=your_opencode_go_api_key
+```
+
+默认端点 `https://opencode.ai/inference/go/openai/v1`（亦接受兼容旧端点 `https://opencode.ai/zen/go/v1`），默认模型 `deepseek-v4.1-flash`。
+
+- 可通过 `GPCS_ASSISTANT_MODEL_NAME` 切换为 Go 套餐内的其他对话模型 ID（直接填模型 ID，不加 `opencode-go/` 前缀）；套餐中的 decision、embedding 模型以及仅限 OpenCode 客户端内调用的免费聊天模型不适用于当前 `/chat/completions` 问答链路。
+- 该线路使用独立密钥 `MODEL_OPENCODE_GO_API_KEY`（与 DeepSeek / OpenRouter 密钥隔离），自动附加稳定的 `x-opencode-session` 请求头，并默认下发 `reasoning_effort=none` 以关闭思考输出。
+
+### 4. 自部署模型（OpenAI 兼容或 Ollama）
 
 ```dotenv
 GPCS_ASSISTANT_MODEL_PROVIDER=local

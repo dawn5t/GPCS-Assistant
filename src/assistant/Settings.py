@@ -22,7 +22,8 @@ class Settings(BaseSettings):
     model_name: str | None = None
     model_api_key: SecretStr | None = None
     model_deepseek_api_key: SecretStr | None = None
-    model_provider: Literal['local', 'deepseek', 'openrouter'] | None = None
+    model_opencode_go_api_key: SecretStr | None = None
+    model_provider: Literal['local', 'deepseek', 'openrouter', 'opencode_go'] | None = None
     local_model_plan_tokens: int | None = Field(default=None, gt=0)
     local_model_summary_tokens: int | None = Field(default=None, gt=0)
     turn_timeout_seconds: float = Field(default=120, gt=0, allow_inf_nan=False)
@@ -151,11 +152,16 @@ class Settings(BaseSettings):
             allowed = {base, base + '/v1'}
             model = 'deepseek-flash'
             credential = self.model_deepseek_api_key
-        else:
+        elif self.model_provider == 'openrouter':
             base = 'https://openrouter.ai/api/v1'
             allowed = {base}
             model = 'deepseek/deepseek-v4.1-flash-1017'
             credential = self.model_api_key
+        else:
+            base = 'https://opencode.ai/inference/go/openai/v1'
+            allowed = {base, 'https://opencode.ai/zen/go/v1'}
+            model = 'deepseek-v4.1-flash'
+            credential = self.model_opencode_go_api_key
         if self.model_url and str(self.model_url).rstrip('/') not in allowed:
             raise ValueError('Model URL does not match the selected provider.')
         if not credential or not credential.get_secret_value().strip():

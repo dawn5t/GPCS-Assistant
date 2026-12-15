@@ -4,6 +4,7 @@ from collections.abc import Sequence
 import json
 import logging
 from time import perf_counter
+from uuid import uuid4
 
 import httpx
 from pydantic import ValidationError
@@ -14,15 +15,21 @@ logger = logging.getLogger('uvicorn.error')
 # never logged and strictly bounded to protect follow-up prompt budgets.
 MAX_RAW_TEXT_CHARS = 2000
 _ALLOWED_TURN_ROLES = frozenset(('user', 'assistant'))
+_OPENCODE_GO_USER_AGENT = 'gpcs-assistant/0.1'
+_STRICT_FINISH_PROVIDERS = frozenset(('deepseek', 'openrouter', 'opencode_go'))
 
 
 class Model:
-    def __init__(self,config,transport=None,deadline=None,*,request_id=None,call_limit=None):
+    def __init__(self,config,transport=None,deadline=None,*,request_id=None,call_limit=None,session_id=None):
         self.config,self.transport=config,transport
         self.calls=0
         self.call_limit = config.model_calls if call_limit is None else call_limit
         self.deadline=deadline or perf_counter()+config.turn_timeout_seconds
         self.request_id = request_id
+        self.session_id = (
+            session_id.strip() if isinstance(session_id, str) and session_id.strip()
+            else (request_id.strip() if isinstance(request_id, str) and request_id.strip() else f'gpcs-{uuid4().hex}')
+        )
         self.last_failure = None
         self.last_raw_text: str | None = None
         self.validation_errors: list[str] = []
@@ -82,13 +89,22 @@ class Model:
         elif self.config.model_provider == 'openrouter':
             body['reasoning'] = {'enabled': False}
             body['provider'] = {'require_parameters': True}
+        elif self.config.model_provider == 'opencode_go':
+            body['reasoning_effort'] = 'none'
         if self.config.model_provider == 'local' and max_output_tokens is not None:
             if self.config.model_protocol == 'openai':
                 body['max_tokens'] = max_output_tokens
             else:
                 body['options']['num_predict'] = max_output_tokens
         headers={}
-        credential = self.config.model_deepseek_api_key if self.config.model_provider == 'deepseek' else self.config.model_api_key
+        if self.config.model_provider == 'deepseek':
+            credential = self.config.model_deepseek_api_key
+        elif self.config.model_provider == 'opencode_go':
+            credential = self.config.model_opencode_go_api_key
+            headers['User-Agent'] = _OPENCODE_GO_USER_AGENT
+            headers['x-opencode-session'] = self.session_id
+        else:
+            credential = self.config.model_api_key
         if credential:
             headers['Authorization']='Bearer '+credential.get_secret_value()
         try:
@@ -115,7 +131,7 @@ class Model:
                 input_tokens, output_tokens = usage.get('prompt_tokens'), usage.get('completion_tokens')
                 choice = data['choices'][0]
                 finish = choice.get('finish_reason')
-                if finish not in (None, 'stop') or (self.config.model_provider in ('deepseek', 'openrouter') and finish != 'stop'):
+                if finish not in (None, 'stop') or (self.config.model_provider in _STRICT_FINISH_PROVIDERS and finish != 'stop'):
                     failure = 'incomplete_output'
                     return None
                 text = choice['message']['content']

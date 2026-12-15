@@ -625,6 +625,7 @@ class Assistant:
             gpcs.deadline,
             request_id=body.requestId,
             call_limit=self.config.effective_model_calls(),
+            session_id=cid,
         )
         v2_mode = self.config.query_orchestrator_mode == 'v2'
         clarification = session.clarification
